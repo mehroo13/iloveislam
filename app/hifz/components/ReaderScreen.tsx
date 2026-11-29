@@ -578,6 +578,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
            * baseline belongs to the old list too — drop it. */
           pendingPrependRef.current = null;
           prependAnchorRef.current = null;
+          prependScrollTopAtArmRef.current = null;
           if (isContinuous) {
             setTextRange({ start: target, end: target });
             setVisibleText(null);
@@ -752,6 +753,29 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
    * a page appended below the viewport in the same commit (e.g. the
    * landing grow branch) can never be consumed as prepend height. */
   const prependAnchorRef = useRef<{ key: string; top: number } | null>(null);
+  /* scrollTop at the moment a prepend was armed (2026-11-29 WebKit
+   * follow-up): the compensation subtracts movement the browser
+   * already applied (native scroll anchoring, where the engine
+   * honours it despite [overflow-anchor:none] — older iOS ignores
+   * the property), so the shift is never applied twice. Set and
+   * cleared with pendingPrependRef. */
+  const prependScrollTopAtArmRef = useRef<number | null>(null);
+  /* Font-swap re-anchor baseline (2026-11-29 WebKit follow-up,
+   * item e): the topmost ayah and where it sat in the viewport,
+   * with the scrollHeight / scrollTop / textPages identity they
+   * were measured against. Refreshed by check() on every tracked
+   * scroll and by the ResizeObserver effect on every content
+   * change; when scrollHeight moves with scrollTop and textPages
+   * unchanged, the content shifted under a stationary viewport
+   * (a webfont swap) and the observer re-anchors the recorded
+   * ayah to its recorded viewport position. */
+  const fontAnchorRef = useRef<{
+    key: string;
+    viewportTop: number;
+    scrollHeight: number;
+    scrollTop: number;
+    pages: unknown;
+  } | null>(null);
   /* A range-extension fetch in flight (one page at a time — the
    * scroll check must not cascade-load pages while data is still
    * arriving). */
@@ -778,6 +802,17 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     }
     return out;
   }, [textRange, pages]);
+  /* Identity of the loaded continuous pages, for the font-swap
+   * re-anchor (2026-11-29 WebKit follow-up, item e): the
+   * ResizeObserver callback must tell a range/data change (new
+   * baseline) from a content shift under a stationary viewport
+   * (re-anchor). Synced in declaration order before the
+   * continuous scroll effect, so check() reads the fresh identity
+   * when it refreshes the anchor baseline. */
+  const textPagesRef = useRef(textPages);
+  useEffect(() => {
+    textPagesRef.current = textPages;
+  }, [textPages]);
   /* The passage the mic / Listen should use: in a continuous mode
    * the surah the user is actually looking at, on the VISIBLE PAGE
    * ONLY (2026-11-27: the passage used to span the whole loaded
@@ -932,11 +967,14 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
    *  branch must not fire off this position (see check()). */
   const restoreLandingScrollTopRef = useRef<number | null>(null);
   /** Last scrollTop observed on a real (non-programmatic) scroll
-   *  event (2026-11-29 jump-back fix): verifyLanding compares this
-   *  against the landing position, so momentum scrolling after
-   *  touchend — which never moves lastUserScrollRef — is still seen
-   *  as the user having moved away. Updated in the scroll listener
-   *  and stamped with the landing value by doScroll itself. */
+   *  event (2026-11-29 jump-back fix): stamped with the landing
+   *  value by doScroll itself and updated in the scroll listener.
+   *  verifyLanding used to compare this against the landing
+   *  position — it no longer does (2026-11-29 WebKit follow-up):
+   *  on iOS scroll events are deferred during momentum scrolling,
+   *  so the ref is stale at verify time and the live
+   *  mainEl.scrollTop is read instead. Kept as the last observed
+   *  position. */
   const lastObservedScrollTopRef = useRef<number | null>(null);
   /** When (epoch ms) the current restore was armed (2026-11-29):
    *  a gesture after arming but before the landing stamp (a flick
@@ -1315,18 +1353,21 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
        * after touchend — a flick that started before the landing
        * stamp carries the view down after it, and the 1200ms /
        * fonts.ready re-verification would yank it back. Close it
-       * with the observed position: a move DOWN from the landing
-       * position can never be a clamp (clamping only ever lowers
-       * scrollTop), so it is the user by itself; a move UP counts
-       * only when a gesture followed the arming (a clamp can also
-       * move it up). Either signal refuses the re-land. A genuine
-       * stuck restore (topmost wrong, position unmoved) still
-       * re-lands exactly as before. */
-      const observed = lastObservedScrollTopRef.current;
-      const movedDown = landing !== null && observed !== null && observed > landing + 4;
+       * with the LIVE scroll position (2026-11-29 WebKit
+       * follow-up): the observed ref used to serve here, but on
+       * iOS scroll events are deferred during momentum scrolling,
+       * so the ref is stale at verify time — mainEl.scrollTop is
+       * exact regardless of event deferral. A move DOWN from the
+       * landing position can never be a clamp (clamping only ever
+       * lowers scrollTop), so it is the user by itself; a move UP
+       * counts only when a gesture followed the arming (a clamp
+       * can also move it up). Either signal refuses the re-land.
+       * A genuine stuck restore (topmost wrong, position unmoved)
+       * still re-lands exactly as before. */
+      const observed = mainEl.scrollTop;
+      const movedDown = landing !== null && observed > landing + 4;
       const movedUpByUser =
         landing !== null &&
-        observed !== null &&
         observed < landing - 4 &&
         lastUserScrollRef.current > restoreArmedAtRef.current;
       if (!userScrolled && !movedDown && !movedUpByUser && restoreLandingsRef.current < 3) {
@@ -3361,6 +3402,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         // the old list — drop it (see pendingPrependRef).
         pendingPrependRef.current = null;
         prependAnchorRef.current = null;
+        prependScrollTopAtArmRef.current = null;
         setTextRange({ start: page, end: page });
         setVisibleText(null);
         // No scrollTo(0) while a restore is pending: the restore
@@ -3402,6 +3444,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       // the old list — drop it (see pendingPrependRef).
       pendingPrependRef.current = null;
       prependAnchorRef.current = null;
+      prependScrollTopAtArmRef.current = null;
       setTextRange({ start: page, end: page });
       setVisibleText(null);
       // As above: no scrollTo(0) while a restore is pending — the
@@ -3461,6 +3504,10 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       } else if (target === range.start - 1 && target >= 1) {
         textExtendingRef.current = true;
         pendingPrependRef.current = mainEl.scrollHeight;
+        /* Capture scrollTop at arm time (2026-11-29 WebKit
+         * follow-up): the compensation subtracts movement the
+         * browser already applied (see the compensation effect). */
+        prependScrollTopAtArmRef.current = mainEl.scrollTop;
         /* Capture the compensation anchor (2026-11-29): the topmost
          * ayah now, with its document offset. The compensation
          * measures how far this element moved, so only height
@@ -3487,6 +3534,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
              * actually lands). */
             pendingPrependRef.current = null;
             prependAnchorRef.current = null;
+            prependScrollTopAtArmRef.current = null;
           })
           .finally(() => {
             textExtendingRef.current = false;
@@ -3518,6 +3566,19 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         // The visible position moved — persist it (debounced;
         // skipped while a restore scroll is landing, below).
         if (!restoringRef.current) scheduleSave();
+        /* Font-swap re-anchor baseline (2026-11-29 WebKit
+         * follow-up, item e): keep the topmost ayah's viewport
+         * position fresh on every tracked scroll, so the
+         * ResizeObserver effect can tell a content shift under a
+         * stationary viewport from a scroll. */
+        fontAnchorRef.current = {
+          key: cur.ayah ?? '',
+          viewportTop:
+            topmost.getBoundingClientRect().top - mainEl.getBoundingClientRect().top,
+          scrollHeight: mainEl.scrollHeight,
+          scrollTop: mainEl.scrollTop,
+          pages: textPagesRef.current,
+        };
       }
       /* No range extension during a restore (see the restore
        * effect): the list is still a single page, and a check()
@@ -3565,9 +3626,11 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       }
       /* Observed position (2026-11-29 jump-back fix, S2): every
        * real scroll event — gesture, momentum, or clamp — records
-       * where the viewport actually is. verifyLanding reads this
-       * to tell a user who scrolled away (momentum included) from
-       * a layout shift that left the position alone. */
+       * where the viewport actually is. verifyLanding used to read
+       * this; it now reads the live scrollTop instead (2026-11-29
+       * WebKit follow-up — this ref is stale on iOS, where scroll
+       * events are deferred during momentum scrolling). The stamp
+       * is kept as the last observed position. */
       lastObservedScrollTopRef.current = mainEl.scrollTop;
       if (scheduled) return;
       scheduled = true;
@@ -3646,6 +3709,37 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     const mainEl = containerRef.current;
     const before = pendingPrependRef.current;
     if (!mainEl || before === null) return;
+    /* NATIVE-ANCHORING-PROOF (2026-11-29 WebKit follow-up): the
+     * browser may already have moved scrollTop itself when the
+     * page was inserted above the viewport (native scroll
+     * anchoring — [overflow-anchor:none] is ignored by older iOS,
+     * which only gained the property in Safari 18). Subtract
+     * whatever movement was already applied, so the manual shift
+     * is the remainder only: byte-identical when anchoring is
+     * honoured (applied == movement, delta 0, no-op), and the
+     * full shift when it is not. The subtraction also repairs a
+     * clamp: if the layout shrank and scrollTop was clamped down,
+     * the negative applied term grows delta back by the clamped
+     * amount, restoring the anchor's viewport position. */
+    const armScrollTop = prependScrollTopAtArmRef.current;
+    const applied = armScrollTop === null ? 0 : mainEl.scrollTop - armScrollTop;
+    const clearPrependRefs = () => {
+      pendingPrependRef.current = null;
+      prependAnchorRef.current = null;
+      prependScrollTopAtArmRef.current = null;
+    };
+    /* Whether the prepended page has actually rendered: the range
+     * change re-renders textPages once with the new page still
+     * unfetched (delta 0 on that no-op run), and clearing the refs
+     * then would lose the shift. Only release them on a delta ≤ 0
+     * once the page is in textPages — i.e. its verses are in the
+     * DOM and any shift has already been applied (by the browser,
+     * or by nothing at all). Without this, a delta of 0 from
+     * honoured native anchoring would leave pendingPrependRef set
+     * and block every further extension for the session. */
+    const prependedPage = textRangeRef.current?.start;
+    const pageHasRendered =
+      prependedPage != null && textPages.some((pg) => pg.page === prependedPage);
     const anchor = prependAnchorRef.current;
     if (anchor) {
       const el = mainEl.querySelector(
@@ -3656,22 +3750,127 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
           el.getBoundingClientRect().top -
           mainEl.getBoundingClientRect().top +
           mainEl.scrollTop;
-        const delta = now - anchor.top;
-        if (delta <= 0) return;
-        pendingPrependRef.current = null;
-        prependAnchorRef.current = null;
+        const delta = now - anchor.top - applied;
+        if (delta <= 0) {
+          if (pageHasRendered) clearPrependRefs();
+          return;
+        }
+        clearPrependRefs();
         mainEl.scrollTop += delta;
         return;
       }
       /* Anchor element gone (range reset mid-prepend): fall
        * through to the scrollHeight fallback below. */
     }
-    const delta = mainEl.scrollHeight - before;
-    if (delta <= 0) return;
-    pendingPrependRef.current = null;
-    prependAnchorRef.current = null;
+    const delta = mainEl.scrollHeight - before - applied;
+    if (delta <= 0) {
+      if (pageHasRendered) clearPrependRefs();
+      return;
+    }
+    clearPrependRefs();
     mainEl.scrollTop += delta;
   }, [textPages]);
+
+  /* Re-anchor after a font swap (2026-11-29 WebKit follow-up,
+   * item e): all Arabic fonts are font-display: swap, so on a
+   * cold cache the fallback serif paints first and the swap
+   * changes line heights — growth above the viewport pushes the
+   * reading position down with scrollTop unchanged, a silent jump
+   * UP with no scroll event and no compensation anywhere. A
+   * ResizeObserver on the scroll content watches for exactly that
+   * shape: scrollHeight changes while scrollTop and the loaded
+   * pages do not. The existing fonts.ready hook stays
+   * landing-scoped (it re-verifies the restore); this covers every
+   * later swap, in any mode the user is reading in. Guards: never
+   * during a restore (the landing owns the position), never within
+   * 1s of a user gesture (a finger may be down with scrollTop
+   * momentarily unchanged), never across a range/data change (new
+   * baseline instead). Setting scrollTop cannot resize the
+   * content, so the observer cannot loop. */
+  useEffect(() => {
+    if (!isContinuous) return;
+    const mainEl = containerRef.current;
+    if (!mainEl || typeof ResizeObserver === 'undefined') return;
+    const content = mainEl.firstElementChild as HTMLElement | null;
+    if (!content) return;
+    const snapshot = () => {
+      const topmost = topmostAyahIn(mainEl);
+      const key =
+        topmost && typeof topmost.dataset.verseKey === 'string'
+          ? topmost.dataset.verseKey
+          : '';
+      return {
+        key,
+        viewportTop: topmost
+          ? topmost.getBoundingClientRect().top - mainEl.getBoundingClientRect().top
+          : 0,
+        scrollHeight: mainEl.scrollHeight,
+        scrollTop: mainEl.scrollTop,
+        pages: textPagesRef.current,
+      };
+    };
+    const ro = new ResizeObserver(() => {
+      // A restore landing owns the position; the landing-scoped
+      // fonts.ready hook re-verifies it instead.
+      if (restoringRef.current || pendingRestoreRef.current) {
+        fontAnchorRef.current = snapshot();
+        return;
+      }
+      // A finger may be down with scrollTop momentarily unchanged;
+      // never re-anchor into a live gesture.
+      if (Date.now() - lastUserScrollRef.current < 1000) {
+        fontAnchorRef.current = snapshot();
+        return;
+      }
+      const snap = fontAnchorRef.current;
+      const cur = snapshot();
+      if (!snap || !snap.key) {
+        fontAnchorRef.current = cur;
+        return;
+      }
+      // Range or data changed: a new baseline, not a shift.
+      if (snap.pages !== cur.pages) {
+        fontAnchorRef.current = cur;
+        return;
+      }
+      // No height change, or the viewport moved: new baseline.
+      if (cur.scrollHeight === snap.scrollHeight || cur.scrollTop !== snap.scrollTop) {
+        fontAnchorRef.current = cur;
+        return;
+      }
+      // scrollHeight moved with scrollTop and textPages unchanged:
+      // the content shifted under a stationary viewport (font
+      // swap). Put the recorded topmost ayah back where it was.
+      const el = mainEl.querySelector(
+        `[data-verse-key="${snap.key}"]`,
+      ) as HTMLElement | null;
+      if (!el) {
+        fontAnchorRef.current = cur;
+        return;
+      }
+      const docTop =
+        el.getBoundingClientRect().top -
+        mainEl.getBoundingClientRect().top +
+        mainEl.scrollTop;
+      const desired = Math.max(
+        0,
+        Math.min(docTop - snap.viewportTop, mainEl.scrollHeight - mainEl.clientHeight),
+      );
+      if (Math.abs(desired - mainEl.scrollTop) > 1) mainEl.scrollTop = desired;
+      // Re-measure after the shift: the recorded viewport position
+      // is the intended one unless the clamp moved it.
+      fontAnchorRef.current = {
+        key: snap.key,
+        viewportTop:
+          el.getBoundingClientRect().top - mainEl.getBoundingClientRect().top,
+        scrollHeight: mainEl.scrollHeight,
+        scrollTop: mainEl.scrollTop,
+        pages: cur.pages,
+      };
+    });
+    ro.observe(content);
+    return () => ro.disconnect();
+  }, [isContinuous]);
 
   /* Follow the lit word in continuous modes: during Listen the
    * view follows the recitation; during a mic take it follows only
@@ -3865,7 +4064,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
   };
 
   return (
-    <div className="flex h-dvh w-full flex-col overflow-hidden" style={{ backgroundColor: PAGE_BG }}>
+    <div className="flex h-screen h-dvh w-full flex-col overflow-hidden" style={{ backgroundColor: PAGE_BG }}>
       {/* Top navigation bar — raised above the chapter-sheet overlay
           while the sheet is open, so the top bar stays undimmed. */}
       <header

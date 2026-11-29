@@ -86,6 +86,16 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             translate, so this attribute stays put. */}
         <meta name="google" content="notranslate" />
         <link rel="preload" href="/optimized/og-image.webp" as="image" />
+        {/* Preload the two Arabic text fonts (2026-11-29 WebKit
+            follow-up, item e): Scheherazade New renders the
+            Indo-Pak text, Amiri the Madani (Uthmani) text — both
+            are font-display: swap, so on a cold cache the fallback
+            serif paints first and the swap shifts line heights.
+            crossorigin is required: @font-face fetches are CORS,
+            and without it the preload is ignored and the font is
+            fetched twice. */}
+        <link rel="preload" href="/fonts/scheherazade-new-arabic-400.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
+        <link rel="preload" href="/fonts/amiri-arabic-400.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
 
         {/* Runs before first paint: apply the saved theme + language straight
             from localStorage so a returning user never flashes the light LTR
