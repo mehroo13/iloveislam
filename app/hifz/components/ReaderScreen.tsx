@@ -1464,6 +1464,21 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     }
     const hasPage = textPages.some((p) => p.page === pending.page);
     if (!hasPage) {
+      // The 8s give-up below only fires when this effect re-runs
+      // (a textPages change). If the target-page fetch hangs —
+      // never resolves nor rejects — nothing re-runs and
+      // restoreHiding would wedge the reader hidden indefinitely.
+      // Arm the same real timer the grow branch uses, once, so a
+      // hung fetch still gives up (2026-11-29 latent hole, found
+      // while investigating the missing-footer report; the guard
+      // holds because every new restore is preceded by
+      // cancelRestore — jumpToPage — or a fresh mount, so the ref
+      // is null when a new pending is armed).
+      if (!restoreTimerRef.current) {
+        restoreTimerRef.current = setTimeout(() => {
+          if (pendingRestoreRef.current === pending) cancelRestore();
+        }, 8000);
+      }
       if (Date.now() - pending.since > 8000) cancelRestore();
       return;
     }
@@ -4362,7 +4377,20 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
   };
 
   return (
-    <div className="flex h-screen h-dvh w-full flex-col overflow-hidden" style={{ backgroundColor: PAGE_BG }}>
+    /* Root height is 100dvh ONLY — never add h-screen back. The
+       20dbd83 "h-screen fallback" backfired: Tailwind emits
+       .h-screen AFTER .h-dvh in the served stylesheet, so 100vh
+       wins over 100dvh. On iOS Chrome the visible viewport is
+       ~90–100px shorter than 100vh with the omnibox + bottom
+       toolbar expanded, so the 76px footer (green mic, Mistakes,
+       Book button) sat below the fold — and the root is
+       overflow-hidden, so it could never scroll back into view
+       (2026-11-29: features gone on iPhone Chrome only; Safari /
+       Android / desktop were fine). dvh is supported on every
+       modern browser incl. his iOS 27.2.1; no fallback is needed.
+       Class order in className does NOT decide this — only
+       stylesheet order does. */
+    <div className="flex h-dvh w-full flex-col overflow-hidden" style={{ backgroundColor: PAGE_BG }}>
       {/* Top navigation bar — raised above the chapter-sheet overlay
           while the sheet is open, so the top bar stays undimmed. */}
       <header
