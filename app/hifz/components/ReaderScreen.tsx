@@ -576,9 +576,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
            * page — the range's other pages belong to the old
            * edition and are no longer cached. The pending prepend
            * baseline belongs to the old list too — drop it. */
-          pendingPrependRef.current = null;
-          prependAnchorRef.current = null;
-          prependScrollTopAtArmRef.current = null;
+          clearPrependState();
           if (isContinuous) {
             setTextRange({ start: target, end: target });
             setVisibleText(null);
@@ -760,6 +758,169 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
    * the property), so the shift is never applied twice. Set and
    * cleared with pendingPrependRef. */
   const prependScrollTopAtArmRef = useRef<number | null>(null);
+  /* First-touch scroll jump-back (2026-11-29): the upward prepend
+   * used to arm while the user scrolled DOWN and its compensation
+   * then erased the user's own scroll (see check() and the
+   * compensation effect). The refs + helpers below make the
+   * compensation (a) count only browser-applied movement, and
+   * (b) never issue its write while a touch owns the scroll. */
+  /* scrollTop sampled by the prepend sampler on the last animation
+   * frame before the prepended page was inserted. The sampler reads
+   * the LIVE scrollTop (not scroll events, which iOS defers during
+   * momentum), so this is at most one frame stale at insertion
+   * time — the baseline the insertion jump is classified against. */
+  const prependSampledScrollTopRef = useRef<number | null>(null);
+  /* Browser-applied movement at insertion (0, or the inserted
+   * height H when the engine anchored the view itself despite
+   * [overflow-anchor:none]). Classified once, on the commit that
+   * inserts the prepended page (see the compensation effect), and
+   * reused on later runs — a later textPages change (e.g. an
+   * append below) must not re-derive it from post-insertion
+   * samples, which already contain the shift. */
+  const prependBrowserAppliedRef = useRef<number | null>(null);
+  /* Last time the sampler saw scrollTop move — the settle signal
+   * for the compensation write (momentum moves scrollTop with no
+   * touch events at all, so no gesture timestamp can stand in). */
+  const prependLastMoveAtRef = useRef(0);
+  /* Compensation computed but not yet applied: { delta, waitsLeft,
+   * writesLeft }. delta = inserted height − browser-applied
+   * movement; it is time-invariant (the user's later scrolling
+   * does not change it), so holding it until the scroll settles
+   * stays exact. waitsLeft bounds the settle wait (100 ms ticks);
+   * writesLeft bounds read-back retries. */
+  const pendingCompensationRef = useRef<{
+    delta: number;
+    waitsLeft: number;
+    writesLeft: number;
+  } | null>(null);
+  const prependSamplerRafRef = useRef(0);
+  const compensationTimerRef = useRef<number | null>(null);
+  const stopPrependSampler = () => {
+    if (prependSamplerRafRef.current) {
+      cancelAnimationFrame(prependSamplerRafRef.current);
+      prependSamplerRafRef.current = 0;
+    }
+  };
+  /* Sample the live scrollTop every frame while a prepend is
+   * pending. Starts in extend() at arm time; stops when the
+   * prepend state is cleared. It never depends on scroll events,
+   * so it tracks the viewport through a touch drag and through
+   * iOS momentum, where scroll events are deferred. */
+  const startPrependSampler = () => {
+    stopPrependSampler();
+    const tick = () => {
+      const el = containerRef.current;
+      if (!el || pendingPrependRef.current === null) {
+        prependSamplerRafRef.current = 0;
+        return;
+      }
+      const cur = el.scrollTop;
+      const prev = prependSampledScrollTopRef.current;
+      if (prev !== null && Math.abs(cur - prev) > 0.5)
+        prependLastMoveAtRef.current = Date.now();
+      prependSampledScrollTopRef.current = cur;
+      prependSamplerRafRef.current = requestAnimationFrame(tick);
+    };
+    prependSamplerRafRef.current = requestAnimationFrame(tick);
+  };
+  /* The compensation write may only be issued once no touch owns
+   * the scroll and the viewport has been still for ~150 ms — a
+   * programmatic scrollTop write issued during a touch-driven
+   * scroll or momentum is silently dropped or overridden by the
+   * in-flight fling on iOS 27. */
+  const isCompensationSettled = () => {
+    if (touchActiveRef.current) return false;
+    if (Date.now() - lastTouchEndRef.current < 150) return false;
+    if (Date.now() - prependLastMoveAtRef.current < 150) return false;
+    return true;
+  };
+  /* Drop every piece of prepend state at once: the range guard,
+   * the compensation baseline, the sampler, and any pending
+   * compensation write / settle waiter. Used by the compensation
+   * effect once the write is verified, by the fetch-failure path,
+   * and by every list reset (jump / edition switch / layout
+   * change) — a baseline from the old list would corrupt the
+   * next compensation. */
+  const clearPrependState = () => {
+    stopPrependSampler();
+    if (compensationTimerRef.current !== null) {
+      window.clearTimeout(compensationTimerRef.current);
+      compensationTimerRef.current = null;
+    }
+    pendingPrependRef.current = null;
+    prependAnchorRef.current = null;
+    prependScrollTopAtArmRef.current = null;
+    prependSampledScrollTopRef.current = null;
+    prependBrowserAppliedRef.current = null;
+    pendingCompensationRef.current = null;
+  };
+  /* Issue the pending compensation write and verify it landed:
+   * scrollTo({ behavior: 'instant' }) goes through the WebKit
+   * path that halts in-flight momentum, where a bare scrollTop
+   * assignment is dropped on iOS 27. The delta is re-applied from
+   * the LIVE scrollTop on each attempt (target = now + delta),
+   * which stays exact no matter how far the user scrolled since
+   * the compensation was computed. A clamped write (target past
+   * the end of the list) counts as landed. */
+  const attemptCompensationWrite = () => {
+    const mainEl = containerRef.current;
+    const pending = pendingCompensationRef.current;
+    if (!mainEl || !pending) {
+      clearPrependState();
+      return;
+    }
+    const max = Math.max(0, mainEl.scrollHeight - mainEl.clientHeight);
+    const target = Math.min(
+      Math.max(0, mainEl.scrollTop + pending.delta),
+      max,
+    );
+    mainEl.scrollTo({ top: target, behavior: 'instant' });
+    requestAnimationFrame(() => {
+      const el = containerRef.current;
+      const still = pendingCompensationRef.current;
+      if (!el || !still) return;
+      const now = el.scrollTop;
+      const maxNow = Math.max(0, el.scrollHeight - el.clientHeight);
+      if (Math.abs(now - target) <= 2 || now >= maxNow - 1) {
+        clearPrependState();
+        return;
+      }
+      /* The write was dropped — the scroll is still owned (a new
+       * gesture started in the same frame, or momentum resumed).
+       * Retry from the live position once the scroll settles;
+       * the budget bounds this so a perpetually-moving viewport
+       * cannot block range extension forever. */
+      if (still.writesLeft > 0) {
+        still.writesLeft -= 1;
+        scheduleCompensationAttempt();
+      } else {
+        clearPrependState();
+      }
+    });
+  };
+  /* Wait for a quiet window, then attempt the pending
+   * compensation write. One waiter at a time; the wait is
+   * bounded (waitsLeft × 100 ms ≈ 3 s — far past any momentum
+   * fling), after which the write is attempted anyway and the
+   * read-back retry above covers a dropped write. */
+  const scheduleCompensationAttempt = () => {
+    if (compensationTimerRef.current !== null) return;
+    compensationTimerRef.current = window.setTimeout(() => {
+      compensationTimerRef.current = null;
+      const pending = pendingCompensationRef.current;
+      if (!pending) return;
+      if (!isCompensationSettled()) {
+        if (pending.waitsLeft > 0) {
+          pending.waitsLeft -= 1;
+          scheduleCompensationAttempt();
+        } else {
+          attemptCompensationWrite();
+        }
+        return;
+      }
+      attemptCompensationWrite();
+    }, 100);
+  };
   /* Font-swap re-anchor baseline (2026-11-29 WebKit follow-up,
    * item e): the topmost ayah and where it sat in the viewport,
    * with the scrollHeight / scrollTop / textPages identity they
@@ -785,6 +946,20 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
    * (follow-the-word) set programmaticScrollRef instead. */
   const lastUserScrollRef = useRef(0);
   const programmaticScrollRef = useRef(false);
+  /* First-touch scroll jump-back (2026-11-29): whether a touch or
+   * pointer currently owns the scroll. Stamped by the scroll
+   * listener effect (touchstart/touchend, pointerdown/up on
+   * <main>) — read by the prepend-compensation settle check, the
+   * follow-the-word drag gate, and verifyLanding's pointer-down
+   * refusal. A timestamp alone cannot stand in: momentum keeps
+   * scrolling after touchend with no further gesture events. */
+  const touchActiveRef = useRef(false);
+  const pointerDownRef = useRef(false);
+  const lastTouchEndRef = useRef(0);
+  /* scrollTop seen by the previous check() run — the direction
+   * signal for the upward-prepend gate (see check()). Updated at
+   * the end of every check() run. */
+  const lastCheckScrollTopRef = useRef<number | null>(null);
   /* The most recently lit word (mic correct event or Listen's
    * sounding word) — the follow-the-word scroll reads this. */
   const latestLitKeyRef = useRef<string | null>(null);
@@ -1334,6 +1509,17 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       }
       // No re-landing can help if the saved ayah is not rendered.
       if (!mainEl.querySelector(`[data-verse-key="${saved.ayah}"]`)) {
+        finishRestore();
+        return;
+      }
+      /* (2026-11-29 first-touch fix) Never re-land while a pointer
+       * is down on the reader: the 1200 ms / fonts.ready verify
+       * can otherwise fire inside the < 4 px race (the user has
+       * touched but not yet moved 4 px) and yank the view under
+       * their finger. The user keeps the landing they have and can
+       * scroll manually; a genuinely stuck restore is still
+       * re-landed on the next verify once the pointer is up. */
+      if (pointerDownRef.current || touchActiveRef.current) {
         finishRestore();
         return;
       }
@@ -2433,6 +2619,11 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     }
     playingWordKeyRef.current = null;
     setPlayingWordKey(null);
+    // A stale lit key must never be the follow-the-word scroll
+    // target: a long-press that fired on a stationary pause at a
+    // drag start leaves the old word lit, and the follow effect
+    // would centre it — pulling the view back up mid-drag.
+    latestLitKeyRef.current = null;
     setPlay('idle');
   }, [setPlay]);
 
@@ -2758,6 +2949,10 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       playQueueRef.current = [];
       playCurrentRef.current = item;
       playingWordKeyRef.current = null;
+      // Fresh playback starts with no lit word: a stale key from
+      // an earlier session must never be the follow-the-word
+      // scroll target (see stopPlayback).
+      latestLitKeyRef.current = null;
       setPlayingWordKey(null);
       wordStopRef.current = { endMs };
       audio.src = `${AUDIO_BASE}${item.url}`;
@@ -3400,9 +3595,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       if (isContinuous) {
         // The list restarts: any pending prepend baseline belongs to
         // the old list — drop it (see pendingPrependRef).
-        pendingPrependRef.current = null;
-        prependAnchorRef.current = null;
-        prependScrollTopAtArmRef.current = null;
+        clearPrependState();
         setTextRange({ start: page, end: page });
         setVisibleText(null);
         // No scrollTo(0) while a restore is pending: the restore
@@ -3442,9 +3635,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     if (isContinuous) {
       // The list restarts: any pending prepend baseline belongs to
       // the old list — drop it (see pendingPrependRef).
-      pendingPrependRef.current = null;
-      prependAnchorRef.current = null;
-      prependScrollTopAtArmRef.current = null;
+      clearPrependState();
       setTextRange({ start: page, end: page });
       setVisibleText(null);
       // As above: no scrollTo(0) while a restore is pending — the
@@ -3508,6 +3699,16 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
          * follow-up): the compensation subtracts movement the
          * browser already applied (see the compensation effect). */
         prependScrollTopAtArmRef.current = mainEl.scrollTop;
+        /* Prepend sampler baseline (2026-11-29 first-touch fix):
+         * the sampler keeps a ≤ 1-frame-old live scrollTop while
+         * the prepend is pending, so the compensation effect can
+         * tell browser-applied movement apart from the user's own
+         * scrolling (scroll events cannot — iOS defers them during
+         * momentum). */
+        prependSampledScrollTopRef.current = mainEl.scrollTop;
+        prependBrowserAppliedRef.current = null;
+        prependLastMoveAtRef.current = Date.now();
+        startPrependSampler();
         /* Capture the compensation anchor (2026-11-29): the topmost
          * ayah now, with its document offset. The compensation
          * measures how far this element moved, so only height
@@ -3532,9 +3733,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
              * every further extension for the rest of the session
              * (the ref is otherwise only cleared when a prepend
              * actually lands). */
-            pendingPrependRef.current = null;
-            prependAnchorRef.current = null;
-            prependScrollTopAtArmRef.current = null;
+            clearPrependState();
           })
           .finally(() => {
             textExtendingRef.current = false;
@@ -3616,8 +3815,30 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
           landing !== null &&
           (Math.abs(mainEl.scrollTop - landing) <= 4 ||
             lastUserScrollRef.current <= restoreLandedAtRef.current);
-        if (!restoringRef.current && !atLanding) extend(range.start - 1);
+        /* DIRECTION GATE (2026-11-29 first-touch fix): the upward
+         * branch is a PRELOAD — the previous page is only needed
+         * when the user scrolls UP toward it. The old branch fired
+         * on scroll POSITION alone, so the first scroll DOWN from
+         * a page-top landing (0 < scrollTop < 400) armed a prepend
+         * mid-drag, and its compensation then erased the user's
+         * own downward scroll. Arm only while moving up, or while
+         * stationary with no gesture for ~500 ms (a settled
+         * viewport — the fetch then starts with no scroll in
+         * flight, and the compensation is exact even if the user
+         * starts scrolling again mid-fetch). */
+        const prevTop = lastCheckScrollTopRef.current;
+        const scrollingDown = prevTop !== null && mainEl.scrollTop > prevTop + 4;
+        const scrollingUp = prevTop !== null && mainEl.scrollTop < prevTop - 4;
+        const stationary =
+          prevTop !== null && Math.abs(mainEl.scrollTop - prevTop) <= 4;
+        const quiet = Date.now() - lastUserScrollRef.current > 500;
+        const mayPrepend =
+          !scrollingDown &&
+          (scrollingUp || (stationary && quiet) || prevTop === null);
+        if (!restoringRef.current && !atLanding && mayPrepend)
+          extend(range.start - 1);
       }
+      lastCheckScrollTopRef.current = mainEl.scrollTop;
     };
     const onScroll = () => {
       if (programmaticScrollRef.current) {
@@ -3664,19 +3885,49 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       if (t && (t === mainEl || mainEl.contains(t) || t === document.body || t === document.documentElement))
         markUserScroll();
     };
+    /* First-touch fix (2026-11-29): track whether a touch or
+     * pointer currently owns the scroll, so the prepend
+     * compensation never issues its write mid-gesture and
+     * verifyLanding never re-lands under a finger. touchend also
+     * stamps the moment the finger left — the settle check waits
+     * ~150 ms past it for the momentum tail. */
+    const onTouchStart = () => {
+      touchActiveRef.current = true;
+      markUserScroll();
+    };
+    const onTouchEnd = () => {
+      touchActiveRef.current = false;
+      lastTouchEndRef.current = Date.now();
+      markUserScroll();
+    };
+    const onPointerDown = () => {
+      pointerDownRef.current = true;
+      markUserScroll();
+    };
+    const onPointerUp = () => {
+      pointerDownRef.current = false;
+    };
     mainEl.addEventListener('scroll', onScroll, { passive: true });
     mainEl.addEventListener('wheel', markUserScroll, { passive: true });
-    mainEl.addEventListener('touchstart', markUserScroll, { passive: true });
+    mainEl.addEventListener('touchstart', onTouchStart, { passive: true });
     mainEl.addEventListener('touchmove', markUserScroll, { passive: true });
-    mainEl.addEventListener('pointerdown', markUserScroll);
+    mainEl.addEventListener('touchend', onTouchEnd, { passive: true });
+    mainEl.addEventListener('touchcancel', onTouchEnd, { passive: true });
+    mainEl.addEventListener('pointerdown', onPointerDown);
+    mainEl.addEventListener('pointerup', onPointerUp);
+    mainEl.addEventListener('pointercancel', onPointerUp);
     document.addEventListener('keydown', onKeyScroll);
     check();
     return () => {
       mainEl.removeEventListener('scroll', onScroll);
       mainEl.removeEventListener('wheel', markUserScroll);
-      mainEl.removeEventListener('touchstart', markUserScroll);
+      mainEl.removeEventListener('touchstart', onTouchStart);
       mainEl.removeEventListener('touchmove', markUserScroll);
-      mainEl.removeEventListener('pointerdown', markUserScroll);
+      mainEl.removeEventListener('touchend', onTouchEnd);
+      mainEl.removeEventListener('touchcancel', onTouchEnd);
+      mainEl.removeEventListener('pointerdown', onPointerDown);
+      mainEl.removeEventListener('pointerup', onPointerUp);
+      mainEl.removeEventListener('pointercancel', onPointerUp);
       document.removeEventListener('keydown', onKeyScroll);
       cancelAnimationFrame(rafId);
     };
@@ -3704,71 +3955,104 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
    * the same commit (the landing grow branch appends end + 1
    * without checking pendingPrependRef), which jumped the view a
    * whole page. The scrollHeight delta stays only as a fallback
-   * when the anchor element cannot be found. */
+   * when the anchor element cannot be found.
+   * FIRST-TOUCH FIX (2026-11-29): two corrections to the 20dbd83
+   * (b) formula, which subtracted ALL scrollTop movement since
+   * arming as "browser-applied" — on iOS 27.2.1 that movement is
+   * the user's own downward scroll during the slow prepend fetch,
+   * so the compensation landed at the arm-time view and erased
+   * it (jump UP by exactly the scrolled distance).
+   * (1) `applied` counts ONLY browser-applied movement. The
+   * browser's anchoring shift is all-or-nothing — 0 when
+   * [overflow-anchor:none] is honoured (iOS 27.2.1, Safari 18+),
+   * or the full inserted height H on engines that ignore the
+   * property — while the user's scroll in the ≤ 1-frame window
+   * since the sampler's last sample is far smaller than H/2.
+   * So the jump from the sampler's last pre-insertion sample to
+   * the scrollTop at insertion is classified: nearer H means the
+   * browser shifted it, nearer 0 means it did not. The user's
+   * scrolling — before, during, and after the fetch — is never
+   * subtracted, so the shift is exactly H and the current view
+   * is preserved.
+   * (2) The write itself is never issued while a touch owns the
+   * scroll or momentum is in flight: on iOS a programmatic
+   * scrollTop write then is silently dropped or overridden by
+   * the fling, and the old code cleared the refs BEFORE writing,
+   * so a dropped write left the view a page up with no second
+   * chance. The compensation is now held in
+   * pendingCompensationRef until the scroll settles, issued via
+   * scrollTo({ behavior: 'instant' }) — the WebKit path that
+   * halts in-flight momentum — and verified by a read-back with
+   * bounded retries. The refs are cleared only after the write
+   * is verified (or the retry budget is spent). */
   useLayoutEffect(() => {
     const mainEl = containerRef.current;
     const before = pendingPrependRef.current;
     if (!mainEl || before === null) return;
-    /* NATIVE-ANCHORING-PROOF (2026-11-29 WebKit follow-up): the
-     * browser may already have moved scrollTop itself when the
-     * page was inserted above the viewport (native scroll
-     * anchoring — [overflow-anchor:none] is ignored by older iOS,
-     * which only gained the property in Safari 18). Subtract
-     * whatever movement was already applied, so the manual shift
-     * is the remainder only: byte-identical when anchoring is
-     * honoured (applied == movement, delta 0, no-op), and the
-     * full shift when it is not. The subtraction also repairs a
-     * clamp: if the layout shrank and scrollTop was clamped down,
-     * the negative applied term grows delta back by the clamped
-     * amount, restoring the anchor's viewport position. */
-    const armScrollTop = prependScrollTopAtArmRef.current;
-    const applied = armScrollTop === null ? 0 : mainEl.scrollTop - armScrollTop;
-    const clearPrependRefs = () => {
-      pendingPrependRef.current = null;
-      prependAnchorRef.current = null;
-      prependScrollTopAtArmRef.current = null;
-    };
     /* Whether the prepended page has actually rendered: the range
      * change re-renders textPages once with the new page still
-     * unfetched (delta 0 on that no-op run), and clearing the refs
-     * then would lose the shift. Only release them on a delta ≤ 0
-     * once the page is in textPages — i.e. its verses are in the
-     * DOM and any shift has already been applied (by the browser,
-     * or by nothing at all). Without this, a delta of 0 from
-     * honoured native anchoring would leave pendingPrependRef set
-     * and block every further extension for the session. */
+     * unfetched, and acting on that no-op run would lose the
+     * shift. Only proceed once the page's verses are in the DOM. */
     const prependedPage = textRangeRef.current?.start;
     const pageHasRendered =
       prependedPage != null && textPages.some((pg) => pg.page === prependedPage);
+    if (!pageHasRendered) return;
+    /* Height inserted above the viewport: how far the arm-time
+     * anchor ayah moved in document coordinates (absolute — the
+     * user's scrolling cannot change it). The scrollHeight delta
+     * stays only as a fallback when the anchor element is gone. */
     const anchor = prependAnchorRef.current;
+    let inserted = 0;
     if (anchor) {
       const el = mainEl.querySelector(
         `[data-verse-key="${anchor.key}"]`,
       ) as HTMLElement | null;
       if (el) {
-        const now =
+        inserted =
           el.getBoundingClientRect().top -
           mainEl.getBoundingClientRect().top +
-          mainEl.scrollTop;
-        const delta = now - anchor.top - applied;
-        if (delta <= 0) {
-          if (pageHasRendered) clearPrependRefs();
-          return;
-        }
-        clearPrependRefs();
-        mainEl.scrollTop += delta;
-        return;
+          mainEl.scrollTop -
+          anchor.top;
+      } else {
+        /* Anchor element gone (range reset mid-prepend): fall
+         * through to the scrollHeight fallback below. */
+        inserted = mainEl.scrollHeight - before;
       }
-      /* Anchor element gone (range reset mid-prepend): fall
-       * through to the scrollHeight fallback below. */
+    } else {
+      inserted = mainEl.scrollHeight - before;
     }
-    const delta = mainEl.scrollHeight - before - applied;
-    if (delta <= 0) {
-      if (pageHasRendered) clearPrependRefs();
+    if (inserted <= 0) {
+      clearPrependState();
       return;
     }
-    clearPrependRefs();
-    mainEl.scrollTop += delta;
+    /* Classify the browser's own anchoring shift, once, on the
+     * commit that inserts the page. This layout effect runs in
+     * that commit, before any post-insertion animation frame, so
+     * the sampler's last sample is still pre-insertion: the jump
+     * from it to the current scrollTop is the browser's shift
+     * plus at most one frame of user scroll. (If the sampler
+     * never ticked — a cached fetch resolving in the same frame
+     * as the arm — the arm-time scrollTop is the baseline, and
+     * the jump is the browser's shift exactly.) */
+    if (prependBrowserAppliedRef.current === null) {
+      const baseline =
+        prependSampledScrollTopRef.current ?? prependScrollTopAtArmRef.current;
+      const jump = baseline === null ? 0 : mainEl.scrollTop - baseline;
+      prependBrowserAppliedRef.current = jump > inserted / 2 ? inserted : 0;
+    }
+    const applied = prependBrowserAppliedRef.current ?? 0;
+    const delta = inserted - applied;
+    if (delta <= 0) {
+      clearPrependState();
+      return;
+    }
+    /* A later textPages change (e.g. the landing grow branch
+     * appending below) re-runs this effect with the same delta —
+     * the watcher already owns the write, so do not re-arm it. */
+    if (pendingCompensationRef.current) return;
+    pendingCompensationRef.current = { delta, waitsLeft: 30, writesLeft: 3 };
+    if (isCompensationSettled()) attemptCompensationWrite();
+    else scheduleCompensationAttempt();
   }, [textPages]);
 
   /* Re-anchor after a font swap (2026-11-29 WebKit follow-up,
@@ -3885,6 +4169,20 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     const isTake = micStateRef.current === 'recording';
     if (!isPlayback && !isTake) return;
     if (isTake && !isPlayback && Date.now() - lastUserScrollRef.current < 2000) return;
+    /* (2026-11-29 first-touch fix) During Listen playback the
+     * follow scroll must not fight a live drag either: refuse
+     * while a touch owns the scroll or within 1 s of the last
+     * gesture (the momentum tail — no touch event fires then, so
+     * the timestamp is the only signal). The next lit word
+     * re-runs the effect, so following resumes once the user is
+     * still; with no recent gesture the gate passes and playback
+     * follows exactly as before. */
+    if (
+      isPlayback &&
+      (touchActiveRef.current ||
+        Date.now() - lastUserScrollRef.current < 1000)
+    )
+      return;
     // The lit word's ayah: a word can cover two engine tokens and
     // the span id only carries the first key, so the ayah is the
     // reliable anchor — the lit word is inside it.
