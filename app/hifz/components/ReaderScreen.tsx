@@ -4377,19 +4377,21 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
   };
 
   return (
-    /* Root height is 100dvh ONLY — never add h-screen back. The
-       20dbd83 "h-screen fallback" backfired: Tailwind emits
-       .h-screen AFTER .h-dvh in the served stylesheet, so 100vh
-       wins over 100dvh. On iOS Chrome the visible viewport is
-       ~90–100px shorter than 100vh with the omnibox + bottom
-       toolbar expanded, so the 76px footer (green mic, Mistakes,
-       Book button) sat below the fold — and the root is
-       overflow-hidden, so it could never scroll back into view
+    /* Root height is 100dvh ONLY — never add the 100vh height
+       utility back. The 20dbd83 fallback backfired: Tailwind emits
+       the 100vh rule AFTER the 100dvh rule in the served
+       stylesheet, so 100vh wins over 100dvh. On iOS Chrome the
+       visible viewport is ~90–100px shorter than 100vh with the
+       omnibox + bottom toolbar expanded, so the 76px footer (green
+       mic, Mistakes, Book button) sat below the fold — and the root
+       is overflow-hidden, so it could never scroll back into view
        (2026-11-29: features gone on iPhone Chrome only; Safari /
        Android / desktop were fine). dvh is supported on every
        modern browser incl. his iOS 27.2.1; no fallback is needed.
        Class order in className does NOT decide this — only
-       stylesheet order does. */
+       stylesheet order does. (Note: do not write the 100vh
+       utility's class name in this comment — Tailwind scans raw
+       file text, so the token alone would re-emit the rule.) */
     <div className="flex h-dvh w-full flex-col overflow-hidden" style={{ backgroundColor: PAGE_BG }}>
       {/* Top navigation bar — raised above the chapter-sheet overlay
           while the sheet is open, so the top bar stays undimmed. */}
