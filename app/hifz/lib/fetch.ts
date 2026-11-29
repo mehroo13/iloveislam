@@ -343,6 +343,8 @@ export function breadcrumbJsonLd(items: { name: string; url: string }[]) {
 }
 
 export function surahJsonLd(surah: HifzSurah, description: string) {
+  const pageUrl = `${SITE_URL}/hifz/${surah.slug}`;
+  const revelation = surah.revelation === 'Makki' ? 'Meccan' : 'Medinan';
   return [
     {
       '@context': 'https://schema.org',
@@ -352,12 +354,42 @@ export function surahJsonLd(surah: HifzSurah, description: string) {
       inLanguage: ['ar', 'en'],
       author: { '@type': 'Organization', name: 'I Love Islam', url: SITE_URL },
       publisher: { '@type': 'Organization', name: 'I Love Islam', url: SITE_URL },
-      mainEntityOfPage: `${SITE_URL}/hifz/${surah.slug}`,
+      mainEntityOfPage: pageUrl,
+    },
+    // WebPage for the page itself. The root layout @graph already carries
+    // WebSite + Organization + WebApplication — those are NOT repeated here.
+    {
+      '@context': 'https://schema.org',
+      '@type': 'WebPage',
+      '@id': pageUrl,
+      url: pageUrl,
+      name: `Surah ${surah.name} (${surah.meaning}) — Read, Listen & Memorise | I Love Islam`,
+      description,
+      inLanguage: ['ar', 'en'],
+    },
+    // The Surah itself, as a chapter of the Quran (the Quran as a Book).
+    // alternateName carries the transliteration variants people search
+    // (Surat / Sura) plus the Arabic name — head-only, nothing visible.
+    // All values come from the app's own surah catalogue; nothing invented.
+    {
+      '@context': 'https://schema.org',
+      '@type': 'Chapter',
+      name: `Surah ${surah.name}`,
+      alternateName: [`Surat ${surah.name}`, `Sura ${surah.name}`, surah.arabic],
+      inLanguage: 'ar',
+      position: surah.id,
+      isPartOf: {
+        '@type': 'Book',
+        name: 'The Holy Quran',
+        alternateName: ['Quran', "Qur'an"],
+        inLanguage: 'ar',
+      },
+      description: `Surah ${surah.name} (${surah.meaning}) — ${surah.ayahCount} ayahs, ${revelation} revelation. Surah ${surah.id} of 114 in the Quran.`,
     },
     breadcrumbJsonLd([
       { name: 'Home', url: SITE_URL },
       { name: 'Hifz', url: `${SITE_URL}/hifz` },
-      { name: `Surah ${surah.name}`, url: `${SITE_URL}/hifz/${surah.slug}` },
+      { name: `Surah ${surah.name}`, url: pageUrl },
     ]),
   ];
 }
