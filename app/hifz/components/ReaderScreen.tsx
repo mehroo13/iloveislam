@@ -577,6 +577,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
            * edition and are no longer cached. The pending prepend
            * baseline belongs to the old list too — drop it. */
           pendingPrependRef.current = null;
+          prependAnchorRef.current = null;
           if (isContinuous) {
             setTextRange({ start: target, end: target });
             setVisibleText(null);
@@ -744,6 +745,13 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
    * a second range change before the compensation runs would
    * overwrite it (see extend). */
   const pendingPrependRef = useRef<number | null>(null);
+  /* Anchor for the prepend compensation (2026-11-29 jump-back fix):
+   * the topmost ayah at the moment the prepend was armed, with its
+   * document offset. The compensation measures how far THAT element
+   * moved — i.e. exactly the height added above the viewport — so
+   * a page appended below the viewport in the same commit (e.g. the
+   * landing grow branch) can never be consumed as prepend height. */
+  const prependAnchorRef = useRef<{ key: string; top: number } | null>(null);
   /* A range-extension fetch in flight (one page at a time — the
    * scroll check must not cascade-load pages while data is still
    * arriving). */
@@ -923,6 +931,24 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
   /** Where the restore scroll landed (scrollTop). The upward-extend
    *  branch must not fire off this position (see check()). */
   const restoreLandingScrollTopRef = useRef<number | null>(null);
+  /** Last scrollTop observed on a real (non-programmatic) scroll
+   *  event (2026-11-29 jump-back fix): verifyLanding compares this
+   *  against the landing position, so momentum scrolling after
+   *  touchend — which never moves lastUserScrollRef — is still seen
+   *  as the user having moved away. Updated in the scroll listener
+   *  and stamped with the landing value by doScroll itself. */
+  const lastObservedScrollTopRef = useRef<number | null>(null);
+  /** When (epoch ms) the current restore was armed (2026-11-29):
+   *  a gesture after arming but before the landing stamp (a flick
+   *  whose momentum carries the view down after landing) still
+   *  counts as the user having moved, even though
+   *  lastUserScrollRef <= restoreLandedAtRef for it. */
+  const restoreArmedAtRef = useRef(0);
+  /** Monotonic landing counter (2026-11-29): the scrollTo(0) race
+   *  fix compares the counter captured at schedule time with the
+   *  counter at fire time — a landing in between, even in the same
+   *  millisecond, must suppress the zeroing. */
+  const restoreLandedSeqRef = useRef(0);
   /** Until when (epoch ms) a restore is still settling. Saves are
    *  skipped until then, so a transient position shown while the
    *  range settles can never overwrite the restored spot. */
@@ -965,6 +991,16 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     restoreLandedAtRef.current = 0;
     fontsHookedRef.current = false;
     jumpLandingRef.current = true;
+    restoreArmedAtRef.current = Date.now();
+    /* Port the mount restore's guards to sheet jumps (2026-11-29
+     * jump-back fix): while the landing is pending the tracker must
+     * not extend the range (check() tests restoringRef) and the
+     * reader stays hidden, so the user cannot start scrolling a
+     * view the landing is about to move. Every exit path clears
+     * both — finishRestore, cancelRestore, the grow give-up timer
+     * (via cancelRestore) and the landing reveal itself. */
+    restoringRef.current = true;
+    setRestoreHiding(true);
     restoreSettleUntilRef.current = Date.now() + 8000;
     setRestoreAttempt((a) => a + 1);
   }, []);
@@ -1083,6 +1119,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     restoringRef.current = layout !== 'book';
     pendingRestoreRef.current =
       layout === 'book' ? null : { page: target, ayah, since: Date.now() };
+    if (layout !== 'book') restoreArmedAtRef.current = Date.now();
     if (layout !== 'book') {
       // Arm the restore: hide the reader until the landing scroll
       // has put the saved ayah in place (see restoreHiding), and
@@ -1199,6 +1236,19 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
   useLayoutEffect(() => {
     const pending = pendingRestoreRef.current;
     if (!pending || !isContinuous) return;
+    /* USER-SCROLL CANCEL (2026-11-29 jump-back fix, prime suspect
+     * S1): a real gesture after arming means the position now
+     * belongs to the user — the landing must never fire after it.
+     * Gestures BEFORE arming (scrolling the old surah, then
+     * opening the sheet) have lastUserScrollRef <= pending.since
+     * and still land. This runs before any scroll, on every
+     * re-run of the effect (every textPages change while pending),
+     * so a scroll during the fetch/grow window cancels the landing
+     * instead of being yanked back by it. */
+    if (lastUserScrollRef.current > pending.since) {
+      cancelRestore();
+      return;
+    }
     const hasPage = textPages.some((p) => p.page === pending.page);
     if (!hasPage) {
       if (Date.now() - pending.since > 8000) cancelRestore();
@@ -1260,7 +1310,26 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       // so a scroll event is not the user. Bounded — a restore that
       // cannot land must never retry forever.
       const userScrolled = lastUserScrollRef.current > restoreLandedAtRef.current;
-      if (!userScrolled && restoreLandingsRef.current < 3) {
+      /* MOMENTUM HOLE (2026-11-29 jump-back fix, second suspect
+       * S2): the gesture guard above is blind to inertial scrolling
+       * after touchend — a flick that started before the landing
+       * stamp carries the view down after it, and the 1200ms /
+       * fonts.ready re-verification would yank it back. Close it
+       * with the observed position: a move DOWN from the landing
+       * position can never be a clamp (clamping only ever lowers
+       * scrollTop), so it is the user by itself; a move UP counts
+       * only when a gesture followed the arming (a clamp can also
+       * move it up). Either signal refuses the re-land. A genuine
+       * stuck restore (topmost wrong, position unmoved) still
+       * re-lands exactly as before. */
+      const observed = lastObservedScrollTopRef.current;
+      const movedDown = landing !== null && observed !== null && observed > landing + 4;
+      const movedUpByUser =
+        landing !== null &&
+        observed !== null &&
+        observed < landing - 4 &&
+        lastUserScrollRef.current > restoreArmedAtRef.current;
+      if (!userScrolled && !movedDown && !movedUpByUser && restoreLandingsRef.current < 3) {
         pendingRestoreRef.current = { page: saved.page, ayah: saved.ayah, since: Date.now() };
         setRestoreAttempt((a) => a + 1);
         return;
@@ -1369,6 +1438,12 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         // must not fire off this scroll position (see check()).
         restoreLandingScrollTopRef.current = mainEl.scrollTop;
         restoreLandedAtRef.current = Date.now();
+        restoreLandedSeqRef.current += 1;
+        // Stamp the observed position too: no scroll event fires
+        // when the landing scrolls nowhere (desired == current),
+        // and a stale observed value would then misread the
+        // position as moved in verifyLanding (see there).
+        lastObservedScrollTopRef.current = mainEl.scrollTop;
         restoreLandingsRef.current += 1;
         /* Sheet-jump landing (2026-11-29): the anchor ayah is the
          * position the jump was asked for — write it directly. The
@@ -3285,6 +3360,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         // The list restarts: any pending prepend baseline belongs to
         // the old list — drop it (see pendingPrependRef).
         pendingPrependRef.current = null;
+        prependAnchorRef.current = null;
         setTextRange({ start: page, end: page });
         setVisibleText(null);
         // No scrollTo(0) while a restore is pending: the restore
@@ -3293,7 +3369,22 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         // timeout) would paint the page top before the restore
         // lands (Class A flash, 2026-11-28).
         if (!pendingRestoreRef.current) {
-          window.setTimeout(() => containerRef.current?.scrollTo({ top: 0 }), 0);
+          // RACE FIX (2026-11-29, S3): re-check at FIRE time, not
+          // only at schedule time. The landing layout effect runs
+          // before this passive effect in the same commit, so a
+          // target page already in textPages lands and clears
+          // pending before this check ever sees it — and the
+          // timeout would then zero the scroll ~0ms after a
+          // correct landing. A landing after scheduling (same
+          // millisecond included — hence the sequence counter, not
+          // a timestamp) suppresses the zeroing; unanchored jumps
+          // (search / gift / bookmark) still rely on it.
+          const landedSeq = restoreLandedSeqRef.current;
+          window.setTimeout(() => {
+            if (pendingRestoreRef.current) return;
+            if (restoreLandedSeqRef.current !== landedSeq) return;
+            containerRef.current?.scrollTo({ top: 0 });
+          }, 0);
         }
       } else if (prev === 'text' || prev === 'translation') {
         const vt = visibleTextRef.current;
@@ -3310,12 +3401,19 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       // The list restarts: any pending prepend baseline belongs to
       // the old list — drop it (see pendingPrependRef).
       pendingPrependRef.current = null;
+      prependAnchorRef.current = null;
       setTextRange({ start: page, end: page });
       setVisibleText(null);
       // As above: no scrollTo(0) while a restore is pending — the
-      // restore landing effect owns the scroll position.
+      // restore landing effect owns the scroll position. Same
+      // fire-time race guard as the layout-change branch (S3).
       if (!pendingRestoreRef.current) {
-        window.setTimeout(() => containerRef.current?.scrollTo({ top: 0 }), 0);
+        const landedSeq = restoreLandedSeqRef.current;
+        window.setTimeout(() => {
+          if (pendingRestoreRef.current) return;
+          if (restoreLandedSeqRef.current !== landedSeq) return;
+          containerRef.current?.scrollTo({ top: 0 });
+        }, 0);
       }
     }
   }, [layoutMode, page, jumpToPage]);
@@ -3363,6 +3461,21 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       } else if (target === range.start - 1 && target >= 1) {
         textExtendingRef.current = true;
         pendingPrependRef.current = mainEl.scrollHeight;
+        /* Capture the compensation anchor (2026-11-29): the topmost
+         * ayah now, with its document offset. The compensation
+         * measures how far this element moved, so only height
+         * added above the viewport is compensated for. */
+        const anchorEl = topmostAyahIn(mainEl);
+        prependAnchorRef.current =
+          anchorEl && typeof anchorEl.dataset.verseKey === 'string'
+            ? {
+                key: anchorEl.dataset.verseKey,
+                top:
+                  anchorEl.getBoundingClientRect().top -
+                  mainEl.getBoundingClientRect().top +
+                  mainEl.scrollTop,
+              }
+            : null;
         textRangeRef.current = { start: target, end: range.end };
         setTextRange(textRangeRef.current);
         fetchPage(target)
@@ -3373,6 +3486,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
              * (the ref is otherwise only cleared when a prepend
              * actually lands). */
             pendingPrependRef.current = null;
+            prependAnchorRef.current = null;
           })
           .finally(() => {
             textExtendingRef.current = false;
@@ -3449,6 +3563,12 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         programmaticScrollRef.current = false;
         return;
       }
+      /* Observed position (2026-11-29 jump-back fix, S2): every
+       * real scroll event — gesture, momentum, or clamp — records
+       * where the viewport actually is. verifyLanding reads this
+       * to tell a user who scrolled away (momentum included) from
+       * a layout shift that left the position alone. */
+      lastObservedScrollTopRef.current = mainEl.scrollTop;
       if (scheduled) return;
       scheduled = true;
       rafId = requestAnimationFrame(check);
@@ -3508,14 +3628,48 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
    * no-op run lost the shift — the viewport then stayed at the top
    * and showed the prepended page instead of the one the user was
    * on (seen 2026-11-26 in Translation mode, where a tall page
-   * makes the upward branch fire first on a ChapterSheet jump). */
-  useEffect(() => {
+   * makes the upward branch fire first on a ChapterSheet jump).
+   * A LAYOUT effect (2026-11-29 jump-back fix, S4): as a passive
+   * effect this ran after paint, so for a frame the viewport
+   * showed the prepended previous page — a jump up — before
+   * snapping back. In the same commit as the prepend render, the
+   * shift applies before paint.
+   * ANCHOR-BASED (2026-11-29, mechanism hardening): the shift is
+   * how far the anchor ayah captured at prepend time moved — i.e.
+   * only height added ABOVE the viewport. The old scrollHeight
+   * delta also swallowed height appended BELOW the viewport in
+   * the same commit (the landing grow branch appends end + 1
+   * without checking pendingPrependRef), which jumped the view a
+   * whole page. The scrollHeight delta stays only as a fallback
+   * when the anchor element cannot be found. */
+  useLayoutEffect(() => {
     const mainEl = containerRef.current;
     const before = pendingPrependRef.current;
     if (!mainEl || before === null) return;
+    const anchor = prependAnchorRef.current;
+    if (anchor) {
+      const el = mainEl.querySelector(
+        `[data-verse-key="${anchor.key}"]`,
+      ) as HTMLElement | null;
+      if (el) {
+        const now =
+          el.getBoundingClientRect().top -
+          mainEl.getBoundingClientRect().top +
+          mainEl.scrollTop;
+        const delta = now - anchor.top;
+        if (delta <= 0) return;
+        pendingPrependRef.current = null;
+        prependAnchorRef.current = null;
+        mainEl.scrollTop += delta;
+        return;
+      }
+      /* Anchor element gone (range reset mid-prepend): fall
+       * through to the scrollHeight fallback below. */
+    }
     const delta = mainEl.scrollHeight - before;
     if (delta <= 0) return;
     pendingPrependRef.current = null;
+    prependAnchorRef.current = null;
     mainEl.scrollTop += delta;
   }, [textPages]);
 
