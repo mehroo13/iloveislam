@@ -89,11 +89,19 @@ export default function CMPConsent() {
     <div
       role="dialog"
       aria-label="Cookie consent"
-      // z-[66]: above the floating ModeSwitcher pill (z-[65]) so the
-      // first-visit banner never overlaps it — the pill sits behind
-      // the banner until the visitor chooses — and below the
-      // onboarding overlay (z-[70]).
-      className="fixed inset-x-0 bottom-0 z-[66] border-t border-[#e5e0d3] bg-white/95 px-4 py-3 shadow-[0_-4px_24px_rgba(0,0,0,0.08)] backdrop-blur"
+      // z-[100]: the banner must stay visible and tappable until the
+      // visitor chooses — it is the TOPMOST app layer. It used to sit
+      // at z-[66], BELOW the first-visit onboarding overlay (fixed
+      // inset-0 z-[70], opaque) and the reader sheets (z-[80]/z-[85]),
+      // so on a fresh device it flashed on first paint and then
+      // "disappeared below" behind onboarding, with Accept/Decline
+      // unreachable. Only the keyboard-focus skip link (z-9999, shown
+      // on focus only) sits above it.
+      // paddingBottom: safe-area inset so the buttons clear the phone's
+      // home indicator / browser toolbar; falls back to the py-3
+      // padding when env() is unsupported.
+      className="fixed inset-x-0 bottom-0 z-[100] border-t border-[#e5e0d3] bg-white/95 px-4 py-3 shadow-[0_-4px_24px_rgba(0,0,0,0.08)] backdrop-blur"
+      style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom, 0.75rem))' }}
     >
       <div className="mx-auto flex max-w-3xl flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <p className="text-sm leading-relaxed text-[#1C2420]">

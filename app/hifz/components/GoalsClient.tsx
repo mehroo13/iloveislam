@@ -386,9 +386,13 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
           }}
           className="flex min-h-14 w-full items-center justify-center gap-3 rounded-2xl border border-[#E8EAED] bg-white px-4 py-3 text-sm font-bold text-[#111827] shadow-sm hover:border-[#1FA36B]"
         >
-          {showCreate ? t('rb.dash.closeForm') : t('rb.dash.startNewGoal')}
-          <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#57D798] text-[#102E26]" aria-hidden="true">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" aria-hidden="true">
+          <span className="shrink-0 whitespace-nowrap">{showCreate ? t('rb.dash.closeForm') : t('rb.dash.startNewGoal')}</span>
+          {/* Fix 5: when the form is open this is a CLOSE button, so the
+              icon is an x (plus rotated 45deg), not a +. Both the label
+              and the icon are shrink-0 + nowrap so the icon can never
+              crowd or sit on top of the word. */}
+          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#57D798] text-[#102E26]" aria-hidden="true">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" aria-hidden="true" className={`transition-transform ${showCreate ? 'rotate-45' : ''}`}>
               <path d="M12 5v14M5 12h14" />
             </svg>
           </span>

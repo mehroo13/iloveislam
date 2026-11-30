@@ -95,6 +95,17 @@ export interface HifzProgress {
   } | null;
   ayahs: Record<string, AyahProgress>;
   minutesToday: { date: string; minutes: number };
+  /**
+   * Hand-logged ayahs per local day (YYYY-MM-DD -> count), from the
+   * My Progress +1/+5 goal buttons. A tap means "I practised N ayahs
+   * just now" but names NO ayah — so it cannot touch per-ayah records
+   * (it must never invent a memorised ayah). It lives IN this document
+   * (same store as the coach/Add Session feed, never a parallel
+   * counter) and the shared derivations below count it: the daily-goal
+   * ayah rule, the activity map (week dots / heatmap / week+month
+   * totals). Undo removes it again. Optional so older saves load.
+   */
+  handLoggedAyahs?: Record<string, number>;
   /** Per-type daily goals (§15.8). Optional: older saved documents lack it. */
   typeGoals?: TypeGoals;
   /**
@@ -496,11 +507,22 @@ export function markAttempt(
   return { ...progress, ayahs: { ...progress.ayahs, [key]: next } };
 }
 
-/** How many distinct ayahs were practised on `dateStr` (YYYY-MM-DD local). */
+/** How many distinct ayahs were practised on `dateStr` (YYYY-MM-DD local).
+ *  Per-ayah records (coach / reader / Add Session) PLUS hand-logged ayahs
+ *  from the +1/+5 goal buttons (see handLoggedAyahs on HifzProgress):
+ *  a hand-logged ayah is real practice the user reported, so it counts
+ *  toward the daily-goal 5-ayah rule exactly like a mic-verified one —
+ *  it just names no ayah, so it can never move a per-ayah status. */
 export function ayahsPractisedOn(progress: HifzProgress, dateStr: string): number {
-  return Object.values(progress.ayahs).filter(
+  const perAyah = Object.values(progress.ayahs).filter(
     (a) => a.lastPractised !== null && a.lastPractised.slice(0, 10) === dateStr,
   ).length;
+  return perAyah + handLoggedAyahsOn(progress, dateStr);
+}
+
+/** Hand-logged (+1/+5) ayahs on `dateStr` (YYYY-MM-DD local), 0 when none. */
+export function handLoggedAyahsOn(progress: HifzProgress, dateStr: string): number {
+  return progress.handLoggedAyahs?.[dateStr] ?? 0;
 }
 
 /**
@@ -702,7 +724,12 @@ export function getTypeGoals(progress: HifzProgress, now: Date = new Date()): Ty
   return out;
 }
 
-/** Add `count` ayahs to one type's today counter. Returns a NEW document. */
+/** Add `count` ayahs to one type's today counter. Returns a NEW document.
+ *  The counter is CAPPED at the target: a 3-a-day goal stops at 3/3, never
+ *  6/3 — extra taps beyond the target record nothing (the caller reports
+ *  how many were actually added). Applies to every writer (coach, test,
+ *  Add Session, +1/+5): the counter is "progress toward today's goal",
+ *  and progress past the goal is not a thing. */
 export function recordTypeActivity(
   progress: HifzProgress,
   type: GoalType,
@@ -711,10 +738,39 @@ export function recordTypeActivity(
 ): HifzProgress {
   const goals = getTypeGoals(progress, now);
   const g = goals[type];
+  const done = g.target > 0 ? Math.min(g.target, g.done + count) : g.done + count;
   return {
     ...progress,
-    typeGoals: { ...goals, [type]: { ...g, done: g.done + count } },
+    typeGoals: { ...goals, [type]: { ...g, done } },
   };
+}
+
+/**
+ * Log hand-practised ayahs from the My Progress +1/+5 buttons into the
+ * SAME stores the coach and Add Session feed — the per-type today counter
+ * (capped at the target) and the per-day hand-logged count, which the
+ * shared derivations (ayahsPractisedOn -> daily-goal/streak, activityByDate
+ * -> week dots / heatmap / week+month totals) count as real practice.
+ * Returns a NEW document. The caller runs recordMinutes(next, 0) after
+ * this so the streak check re-runs on the ayah rule with no minutes
+ * invented. Deliberately records NO per-ayah status: a tap names no
+ * ayah, so it can never mark one 'learning' or 'memorised'.
+ */
+export function recordHandLoggedAyahs(
+  progress: HifzProgress,
+  type: GoalType,
+  count: number = 1,
+  now: Date = new Date(),
+): HifzProgress {
+  const today = localDateString(now);
+  const before = getTypeGoals(progress, now)[type];
+  const allowed =
+    before.target > 0 ? Math.max(0, Math.min(count, before.target - before.done)) : count;
+  if (allowed <= 0) return progress;
+  const withCounter = recordTypeActivity(progress, type, allowed, now);
+  const handLogged = { ...(withCounter.handLoggedAyahs ?? {}) };
+  handLogged[today] = (handLogged[today] ?? 0) + allowed;
+  return { ...withCounter, handLoggedAyahs: handLogged };
 }
 
 /** Set one type's daily target (ayahs). Returns a NEW document. */
@@ -952,6 +1008,11 @@ export function activityByDate(progress: HifzProgress): Record<string, number> {
     if (!a.lastPractised) continue;
     const day = a.lastPractised.slice(0, 10);
     out[day] = (out[day] ?? 0) + 1;
+  }
+  // Hand-logged (+1/+5) ayahs count as activity on their day too, so the
+  // week dots, heatmap and week/month totals see them (see handLoggedAyahs).
+  for (const [day, count] of Object.entries(progress.handLoggedAyahs ?? {})) {
+    out[day] = (out[day] ?? 0) + count;
   }
   return out;
 }

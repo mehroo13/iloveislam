@@ -294,10 +294,36 @@ function MiniSelect({
   );
 }
 
+/** Section keys the ?section= deep link may open (fix 2 — the My Progress
+ *  reminders bell links to ?section=reminders). Anything else is ignored. */
+const SECTION_KEYS = new Set([
+  'recitation', 'listening', 'layout', 'hidden', 'marking', 'language',
+  'theme', 'reminders', 'mistakeSound', 'sessionSound', 'droppedSound',
+  'testSound', 'reciters', 'translations', 'tafsir', 'data', 'deleteAudio',
+  'deleteAll', 'leaderboard',
+]);
+
 export default function SettingsClient() {
   const [settings, setSettings] = useState<HifzSettings | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
+  // Fix 2: deep link — /hifz/settings?section=reminders opens the real
+  // Reminders section on arrival (the My Progress bell links here).
+  // Read from window.location on mount (client-only; no Suspense
+  // boundary needed) and accept only known section keys.
+  useEffect(() => {
+    try {
+      const section = new URLSearchParams(window.location.search).get('section');
+      if (section && SECTION_KEYS.has(section)) {
+        setOpen(section);
+        requestAnimationFrame(() => {
+          document.getElementById(`settings-section-${section}`)?.scrollIntoView({ block: 'start' });
+        });
+      }
+    } catch {
+      /* a bad query string never breaks Settings */
+    }
+  }, []);
   const [listen, setListen] = useState<ListenPrefs>({ repeat: 1, pauseSec: 0, speed: 1, wordByWord: false });
   const [tafsirId, setTafsirId] = useState<number>(TAFSIR_ID);
   // Test defaults (2026-11-26): the same three choices the test setup
@@ -980,7 +1006,7 @@ export default function SettingsClient() {
 
       {/* Notifications */}
       <Group title={t('rb.set.notifications')}>
-        <div>
+        <div id="settings-section-reminders">
           <Row
             icon="bell"
             label={t('set.reminders')}

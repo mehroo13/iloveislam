@@ -41,6 +41,8 @@ export default function ChallengesClient() {
 
   // Create form
   const [name, setName] = useState('');
+  // Fix 3: shown until a name is entered; the form must not save nameless.
+  const [createError, setCreateError] = useState<string | null>(null);
   const [myName, setMyName] = useState('');
   const [surahSlug, setSurahSlug] = useState('al-fatihah');
   const [target, setTarget] = useState<number>(10);
@@ -139,9 +141,17 @@ export default function ChallengesClient() {
   };
 
   const doCreate = () => {
+    // Fix 3: a challenge MUST have a name — saving with an empty name
+    // used to silently invent one ("<Surah> challenge"). Show an error
+    // and create nothing until a name is entered.
+    if (!name.trim()) {
+      setCreateError(t('chal.nameRequired'));
+      return;
+    }
+    setCreateError(null);
     const surah = ALL_SURAHS.find((s) => s.slug === surahSlug) ?? ALL_SURAHS[0];
     const c = createChallenge({
-      name: name.trim() || `${surah.name} challenge`,
+      name: name.trim(),
       surah,
       targetAyahs: target,
       days,
@@ -193,18 +203,11 @@ export default function ChallengesClient() {
         {t('chal.howItWorks')}
       </p>
 
-      {/* Motivational verse — the same verse as the Community tab of My
-          Progress (Al-Mutaffifin 83:26): "And in that let the competitors
-          compete." */}
-      <blockquote className="rounded-xl border border-[#E5E7EB] bg-white px-4 py-4 text-center shadow-sm">
-        <p dir="rtl" lang="ar" className="font-quran text-xl leading-relaxed text-[#111827]">
-          وَفِي ذَٰلِكَ فَلْيَتَنَافَسِ الْمُتَنَافِسُونَ
-        </p>
-        <p className="mt-1 text-sm text-[#111827]">
-          &ldquo;And in that let the competitors compete.&rdquo; — Quran 83:26
-        </p>
-      </blockquote>
-
+      {/* Fix 4: the Al-Mutaffifin 83:26 quote used to render here AND in
+          the My Groups card on My Progress → Community (which renders
+          this client inline), so the Community tab showed it twice. The
+          quote now lives only in the My Groups card — this duplicate
+          blockquote is deleted. */}
       {/* Accept a Challenge — suggested challenges (dark card, screenshot style) */}
       <section aria-labelledby="accept-heading" className="rounded-2xl bg-[#102E26] p-5 text-white shadow-sm sm:p-6">
         <h2 id="accept-heading" className="text-xl font-bold">{t('chal.accept')}</h2>
@@ -395,11 +398,16 @@ export default function ChallengesClient() {
             <input
               type="text"
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => { setName(e.target.value); if (createError) setCreateError(null); }}
               placeholder={t('chal.namePlaceholder')}
-              className="mt-1 block w-full rounded-lg border border-[#E5E7EB] bg-[#FFFBF2] px-3 py-2.5 text-sm"
+              aria-invalid={createError !== null}
+              aria-describedby={createError ? 'create-name-error' : undefined}
+              className={`mt-1 block w-full rounded-lg border bg-[#FFFBF2] px-3 py-2.5 text-sm ${createError ? 'border-red-600' : 'border-[#E5E7EB]'}`}
             />
           </label>
+          {createError && (
+            <p id="create-name-error" role="alert" className="text-sm font-semibold text-red-700">{createError}</p>
+          )}
           <label className="block text-sm font-semibold">
             {t('chal.yourName')}
             <input

@@ -13,7 +13,7 @@ import {
   getStorageNotice,
   activityByDate, weekPracticeDays, surahStrength, revisionDue, daysSince,
   peekedDue, markMistakesCorrected, markWordMistakesCorrectedByWord,
-  getTypeGoals, setTypeGoalTarget, recordTypeActivity, recordMinutes, previousLocalDate,
+  getTypeGoals, setTypeGoalTarget, recordTypeActivity, recordHandLoggedAyahs, recordMinutes, previousLocalDate,
   markManualPractice,
   TYPE_GOAL_OPTIONS,
   completedSurahs, completedJuz, activitySummary, strongestSurahThisWeek, difficultAyahs,
@@ -373,12 +373,15 @@ function HubTopBar() {
  *  count below it, a mint-green panel in the middle with Fri–Thu day
  *  labels + diamonds and "Longest Streak N Day" at the bottom, and a
  *  bell + green plus-in-circle at the right. */
-function StreakCard({ streak, longestStreak, activity, addHref, onBell }: {
+function StreakCard({ streak, longestStreak, activity, addHref, bellHref }: {
   streak: number;
   longestStreak: number;
   activity: Record<string, number>;
   addHref: string;
-  onBell: () => void;
+  /** Fix 2: the bell is a real link to the Reminders screen (Settings),
+   *  not a tab switch. Both icons carry VISIBLE labels, not just
+   *  aria-labels. */
+  bellHref: string;
 }) {
   const t = useT();
   const locale = useUiLocale();
@@ -460,27 +463,33 @@ function StreakCard({ streak, longestStreak, activity, addHref, onBell }: {
           <span className="font-bold text-[#1FA36B]">{longestStreak} {longestStreak === 1 ? t('common.day') : t('common.days')}</span>
         </p>
       </div>
-      {/* Right: bell (reminders) + green plus (log a session). */}
-      <div className="flex w-8 shrink-0 flex-col items-center justify-between py-1">
-        <button
-          type="button"
-          onClick={onBell}
+      {/* Right: bell (reminders) + green plus (log a session), each with
+          a VISIBLE label underneath (fix 2) — the icons alone had none. */}
+      <div className="flex w-14 shrink-0 flex-col items-center justify-between py-1">
+        <a
+          href={bellHref}
           aria-label={t('rb.dash.reminders')}
-          className="flex h-8 w-8 items-center justify-center rounded-full text-[#1FA36B] hover:bg-[#E4FFF2]"
+          className="flex flex-col items-center gap-0.5 text-[#1FA36B]"
         >
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
-            <path d="M13.7 21a2 2 0 0 1-3.4 0" />
-          </svg>
-        </button>
+          <span className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[#E4FFF2]">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
+              <path d="M13.7 21a2 2 0 0 1-3.4 0" />
+            </svg>
+          </span>
+          <span className="text-center text-[10px] font-semibold leading-tight">{t('rb.dash.reminders')}</span>
+        </a>
         <a
           href={addHref}
           aria-label={t('rb.dash.addSessionLink')}
-          className="flex h-8 w-8 items-center justify-center rounded-full border-2 border-[#1FA36B] text-[#1FA36B] hover:bg-[#E4FFF2]"
+          className="flex flex-col items-center gap-0.5 text-[#1FA36B]"
         >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true">
-            <path d="M12 5v14M5 12h14" />
-          </svg>
+          <span className="flex h-8 w-8 items-center justify-center rounded-full border-2 border-[#1FA36B] hover:bg-[#E4FFF2]">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true">
+              <path d="M12 5v14M5 12h14" />
+            </svg>
+          </span>
+          <span className="text-center text-[10px] font-semibold leading-tight">{t('rb.dash.addSessionLink')}</span>
         </a>
       </div>
     </div>
@@ -490,11 +499,15 @@ function StreakCard({ streak, longestStreak, activity, addHref, onBell }: {
 /** One per-type daily goal card (Dashboard Today's Goals + Memorization
  *  Goals). A target of 0 renders as "Not Set" — targets default to 3/3/5,
  *  so this is only a defensive branch, never invented data. */
-function TypeGoalCard({ type, goal, onTargetChange, onLog }: {
+function TypeGoalCard({ type, goal, onTargetChange, onLog, onUndo, canUndo }: {
   type: GoalType;
   goal: { done: number; target: number };
   onTargetChange: (type: GoalType, target: number) => void;
   onLog: (type: GoalType, count: number) => void;
+  /** Fix 1: undo the last +1/+5 tap on this goal (only the card that was
+   *  just logged offers it). */
+  onUndo?: () => void;
+  canUndo?: boolean;
 }) {
   const t = useT();
   const met = goal.target > 0 && goal.done >= goal.target;
@@ -535,17 +548,28 @@ function TypeGoalCard({ type, goal, onTargetChange, onLog }: {
         <button
           type="button"
           onClick={() => onLog(type, 1)}
-          className="min-h-11 rounded-full border border-[#1FA36B] px-3 py-1.5 text-xs font-semibold text-[#1FA36B] hover:bg-[#E4FFF2]"
+          disabled={met}
+          className="min-h-11 rounded-full border border-[#1FA36B] px-3 py-1.5 text-xs font-semibold text-[#1FA36B] hover:bg-[#E4FFF2] disabled:opacity-40"
         >
           {t('prog.plusOne')}
         </button>
         <button
           type="button"
           onClick={() => onLog(type, 5)}
-          className="min-h-11 rounded-full border border-[#1FA36B] px-3 py-1.5 text-xs font-semibold text-[#1FA36B] hover:bg-[#E4FFF2]"
+          disabled={met}
+          className="min-h-11 rounded-full border border-[#1FA36B] px-3 py-1.5 text-xs font-semibold text-[#1FA36B] hover:bg-[#E4FFF2] disabled:opacity-40"
         >
           {t('prog.plusFive')}
         </button>
+        {canUndo && (
+          <button
+            type="button"
+            onClick={onUndo}
+            className="min-h-11 rounded-full border border-[#E8EAED] px-3 py-1.5 text-xs font-semibold text-[#6B7280] hover:bg-[#F4F5F7]"
+          >
+            {t('prog.undo')}
+          </button>
+        )}
       </div>
     </div>
   );
@@ -555,13 +579,15 @@ function TypeGoalCard({ type, goal, onTargetChange, onLog }: {
 / *  / "Review" heading, then a white card "Memorization Goal / Not Set"
  *  (or the real done/target) with a chevron. Tapping the card reveals the
  *  ring + target controls underneath — that is the goal detail. */
-function MemGoalRow({ label, goalLabel, type, goal, onTargetChange, onLog }: {
+function MemGoalRow({ label, goalLabel, type, goal, onTargetChange, onLog, onUndo, canUndo }: {
   label: string;
   goalLabel: string;
   type: GoalType;
   goal: { done: number; target: number };
   onTargetChange: (type: GoalType, target: number) => void;
   onLog: (type: GoalType, count: number) => void;
+  onUndo?: () => void;
+  canUndo?: boolean;
 }) {
   const [open, setOpen] = useState(true);
   const [detailOpen, setDetailOpen] = useState(false);
@@ -599,7 +625,7 @@ function MemGoalRow({ label, goalLabel, type, goal, onTargetChange, onLog }: {
           </button>
           {detailOpen && (
             <div className="mt-3">
-              <TypeGoalCard type={type} goal={goal} onTargetChange={onTargetChange} onLog={onLog} />
+              <TypeGoalCard type={type} goal={goal} onTargetChange={onTargetChange} onLog={onLog} onUndo={onUndo} canUndo={canUndo} />
             </div>
           )}
         </>
@@ -657,12 +683,23 @@ export default function MyProgressClient() {
   const [importMsg, setImportMsg] = useState<string | null>(null);
   const [offlineMsg, setOfflineMsg] = useState<string | null>(null);
   const [offlineSaving, setOfflineSaving] = useState(false);
+  // Fix 5: live offline-save progress (attempted / total) so the button
+  // never sits on a bare "Saving…" with no feedback.
+  const [offlineProgress, setOfflineProgress] = useState<{ done: number; total: number } | null>(null);
+  // Fix 5: visible confirmation when "Download my progress" runs.
+  const [exportMsg, setExportMsg] = useState<string | null>(null);
+  // Fix 1: undo for the last +1/+5 tap — the pre-tap progress document,
+  // so undo restores the counter, the hand-logged ayahs and any streak
+  // advance exactly. In-memory only, most recent tap only.
+  const [lastLog, setLastLog] = useState<{ type: GoalType; count: number; prev: HifzProgress } | null>(null);
   const [swReady, setSwReady] = useState<boolean | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   // Add Session (off-platform session / streak restore, screenshot 7).
   // Surah + range: the ayahs covered are ALWAYS the chosen range
   // (to - from + 1), never a separately typed number.
-  const [addDate, setAddDate] = useState(() => previousLocalDate(localDateString()));
+  // Default date is TODAY (fix 5): yesterday stays pickable by hand for
+  // streak restore, it is just no longer the default.
+  const [addDate, setAddDate] = useState(() => localDateString());
   const [addType, setAddType] = useState<GoalType>('reading');
   const [addSurah, setAddSurah] = useState(1);
   const [addFromAyah, setAddFromAyah] = useState(1);
@@ -923,16 +960,41 @@ export default function MyProgressClient() {
     setProgress(next);
   };
 
+  // Fix 1: a +1/+5 tap is REAL practice, not just a counter bump. It is
+  // logged through the same stores the coach and Add Session feed —
+  // recordHandLoggedAyahs caps the today counter at the target and
+  // records the ayahs per day, and recordMinutes(…, 0) re-runs the
+  // streak check on the ayah rule (5 ayahs practised today meets the
+  // daily goal) with no minutes invented. Week dots, heatmap and This
+  // Week / This Month totals all derive from those same records, so
+  // they move too. A tap at an already-met target records nothing.
   const logType = (type: GoalType, count: number) => {
-    const next = recordTypeActivity(progress, type, count);
+    const before = getTypeGoals(progress)[type];
+    if (before.target > 0 && before.done >= before.target) return;
+    const next = recordMinutes(recordHandLoggedAyahs(progress, type, count), 0);
+    const after = getTypeGoals(next)[type];
+    const added = after.done - before.done;
+    if (added <= 0) return;
     saveProgress(next);
     setProgress(next);
+    setLastLog({ type, count: added, prev: progress });
   };
 
-  /** Save the surah text the coach needs so it works in airplane mode (§15.10). */
+  /** Undo the last +1/+5 tap: restore the pre-tap progress document. */
+  const undoLog = () => {
+    if (!lastLog) return;
+    saveProgress(lastLog.prev);
+    setProgress(lastLog.prev);
+    setLastLog(null);
+  };
+
+  /** Save the surah text the coach needs so it works in airplane mode (§15.10).
+   *  Fix 5: shows LIVE progress (attempted / total + a bar) while saving,
+   *  so it never sits on a bare "Saving…" with no feedback. */
   const saveForOffline = async () => {
     setOfflineSaving(true);
     setOfflineMsg(null);
+    setOfflineProgress({ done: 0, total: 0 });
     try {
       const urls: string[] = [
         '/', '/hifz', '/hifz/recite', '/hifz/test', '/hifz/voice-search',
@@ -942,13 +1004,17 @@ export default function MyProgressClient() {
         ),
       ];
       let saved = 0;
-      for (const url of urls) {
+      setOfflineProgress({ done: 0, total: urls.length });
+      for (let i = 0; i < urls.length; i++) {
         try {
-          const res = await fetch(url);
+          const res = await fetch(urls[i]);
           if (res.ok) saved += 1;
         } catch {
           /* one failed fetch must not stop the rest */
         }
+        // Progress counts ATTEMPTED fetches (not just successes), so the
+        // bar always advances and can never stick mid-way.
+        setOfflineProgress({ done: i + 1, total: urls.length });
       }
       setOfflineMsg(
         saved === urls.length
@@ -959,17 +1025,22 @@ export default function MyProgressClient() {
       setOfflineMsg(t('rb.dash.saveOfflineFail'));
     } finally {
       setOfflineSaving(false);
+      setOfflineProgress(null);
     }
   };
 
   const doExport = () => {
+    // Fix 5: visible confirmation (toast) when the download happens, so
+    // the user can see it worked and which file to look for.
+    const filename = `hifz-${today}.json`;
     downloadProgressJson(
-      `hifz-${today}.json`,
+      filename,
       exportProgress(progress, mistakes, settings, {
         bookmarks: loadBookmarks(),
         challenges: loadChallenges(),
       }),
     );
+    setExportMsg(t('rb.dash.downloadedOk').replace('{f}', filename));
   };
 
   const doImport = (file: File) => {
@@ -1226,7 +1297,7 @@ export default function MyProgressClient() {
             longestStreak={longestStreak}
             activity={activity}
             addHref="/hifz/my-progress?tab=activity#add-session-heading"
-            onBell={() => setTab('goals')}
+            bellHref="/hifz/settings?section=reminders"
           />
 
           {/* Free-features promo — our own simple mosque icon (never
@@ -1290,7 +1361,7 @@ export default function MyProgressClient() {
             </button>
             <div className="mt-4 grid gap-4 sm:grid-cols-3">
               {(['memorisation', 'revision', 'reading'] as GoalType[]).map((type) => (
-                <TypeGoalCard key={type} type={type} goal={typeGoals[type]} onTargetChange={changeTypeTarget} onLog={logType} />
+                <TypeGoalCard key={type} type={type} goal={typeGoals[type]} onTargetChange={changeTypeTarget} onLog={logType} onUndo={undoLog} canUndo={lastLog?.type === type} />
               ))}
             </div>
           </section>
@@ -1332,8 +1403,10 @@ export default function MyProgressClient() {
         </div>
       </section>
 
-      {/* Stage 6 (§18): at a glance — three summaries from real data, each
-          with an honest empty state when there is nothing to summarise. */}
+      {/* Stage 6 (§18): at a glance — two summaries from real data, each
+          with an honest empty state when there is nothing to summarise.
+          (Fix 4: the third card repeated "Continue where you left off" —
+          that lives in its own section below now.) */}
       <section aria-labelledby="glance-heading" className="grid gap-4 sm:grid-cols-3">
         <h2 id="glance-heading" className="sr-only">{t('rb.dash.glanceHeading')}</h2>
         <div className="rounded-2xl border border-[#E8EAED] bg-white p-5 shadow-sm">
@@ -1367,32 +1440,13 @@ export default function MyProgressClient() {
             <p className="mt-2 text-sm text-[#6B7280]">{t('rb.dash.nothingDue')}</p>
           )}
         </div>
-        <div className="rounded-2xl border border-[#E8EAED] bg-white p-5 shadow-sm">
-          <p className="text-xs font-bold uppercase tracking-wide text-[#6B7280]">{t('prog.continue')}</p>
-          {lastRead ? (
-            <>
-              <p className="mt-2 text-xl font-bold text-[#111827]">{lastRead.name}</p>
-              <p className="mt-1 text-sm text-[#6B7280]">
-                {t('rb.dash.lastReadOn').replace('{date}', new Date(lastRead.at).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' }))}
-              </p>
-              <Link href={`/hifz/${lastRead.slug}`} className="mt-3 inline-block font-semibold text-[#1FA36B] underline">{t('rb.dash.continueReading')} →</Link>
-            </>
-          ) : mushafPage !== null ? (
-            <>
-              <p className="mt-2 text-xl font-bold text-[#111827]">{t('rb.dash.mushafPage')} {mushafPage}</p>
-              <p className="mt-1 text-sm text-[#6B7280]">{t('rb.dash.lastPlace')}</p>
-              <Link href={`/hifz/mushaf?page=${mushafPage}`} className="mt-3 inline-block font-semibold text-[#1FA36B] underline">
-                {t('bm.openMushaf')}
-              </Link>
-            </>
-          ) : (
-            <p className="mt-2 text-sm text-[#6B7280]">{t('rb.dash.noReading')}</p>
-          )}
-        </div>
       </section>
 
-      {/* Continue where you left off + favourites */}
-      {(lastRead || bookmarks.length > 0) && (
+      {/* Continue where you left off + favourites — the ONE place this
+          heading renders (fix 4): the at-a-glance card above that
+          repeated it is deleted. The section also carries the Mushaf
+          page fallback, so removing the card loses no resume path. */}
+      {(lastRead || bookmarks.length > 0 || mushafPage !== null) && (
         <section aria-labelledby="continue-heading" className="rounded-2xl border border-[#E8EAED] bg-white p-5 shadow-sm sm:p-6">
           {lastRead && (
             <>
@@ -1403,6 +1457,17 @@ export default function MyProgressClient() {
               </p>
               <Link href={`/hifz/${lastRead.slug}`} className="mt-3 inline-block rounded-full bg-[#57D798] px-4 py-2 text-sm font-bold text-[#102E26] hover:brightness-105">
                 {t('prog.continueReading').replace('{name}', lastRead.name)}
+              </Link>
+            </>
+          )}
+          {!lastRead && mushafPage !== null && (
+            <>
+              <h2 id="continue-heading" className="text-xl font-bold text-[#111827]">{t('prog.continue')}</h2>
+              <p className="mt-1 text-sm text-[#6B7280]">
+                {t('rb.dash.mushafPage')} {mushafPage} — {t('rb.dash.lastPlace')}
+              </p>
+              <Link href={`/hifz/mushaf?page=${mushafPage}`} className="mt-3 inline-block rounded-full bg-[#57D798] px-4 py-2 text-sm font-bold text-[#102E26] hover:brightness-105">
+                {t('bm.openMushaf')}
               </Link>
             </>
           )}
@@ -1471,8 +1536,8 @@ export default function MyProgressClient() {
           <section aria-labelledby="mem-goals-heading">
             <h2 id="mem-goals-heading" className="text-xl font-bold text-[#111827]">{t('rb.goals.goals')}</h2>
             <div className="mt-4 space-y-5">
-              <MemGoalRow label={goalTypeLabel('memorisation', t)} goalLabel={t('rb.dash.memGoal')} type="memorisation" goal={typeGoals.memorisation} onTargetChange={changeTypeTarget} onLog={logType} />
-              <MemGoalRow label={goalTypeLabel('revision', t)} goalLabel={t('rb.dash.reviewGoal')} type="revision" goal={typeGoals.revision} onTargetChange={changeTypeTarget} onLog={logType} />
+              <MemGoalRow label={goalTypeLabel('memorisation', t)} goalLabel={t('rb.dash.memGoal')} type="memorisation" goal={typeGoals.memorisation} onTargetChange={changeTypeTarget} onLog={logType} onUndo={undoLog} canUndo={lastLog?.type === 'memorisation'} />
+              <MemGoalRow label={goalTypeLabel('revision', t)} goalLabel={t('rb.dash.reviewGoal')} type="revision" goal={typeGoals.revision} onTargetChange={changeTypeTarget} onLog={logType} onUndo={undoLog} canUndo={lastLog?.type === 'revision'} />
             </div>
           </section>
 
@@ -2005,7 +2070,7 @@ export default function MyProgressClient() {
             longestStreak={longestStreak}
             activity={activity}
             addHref="#add-session-heading"
-            onBell={() => setTab('goals')}
+            bellHref="/hifz/settings?section=reminders"
           />
 
           {/* Session History — compact card with the real count; tap the
@@ -2555,6 +2620,16 @@ export default function MyProgressClient() {
         >
           {offlineSaving ? t('prog.saving') : t('prog.saveOffline')}
         </button>
+        {offlineSaving && offlineProgress && offlineProgress.total > 0 && (
+          <div className="mt-3" role="status">
+            <div className="h-2 overflow-hidden rounded-full bg-[#E8EAED]" role="progressbar" aria-valuenow={offlineProgress.done} aria-valuemin={0} aria-valuemax={offlineProgress.total} aria-label={t('prog.saveOffline')}>
+              <div className="h-full rounded-full bg-[#1FA36B] transition-all" style={{ width: `${Math.round((offlineProgress.done / offlineProgress.total) * 100)}%` }} />
+            </div>
+            <p className="mt-1.5 text-sm font-semibold text-[#1FA36B]">
+              {t('rb.dash.savingProgress').replace('{a}', String(offlineProgress.done)).replace('{b}', String(offlineProgress.total))}
+            </p>
+          </div>
+        )}
         {offlineMsg && (
           <p role="status" className="mt-3 text-sm font-semibold text-[#1FA36B]">{offlineMsg}</p>
         )}
@@ -2595,6 +2670,9 @@ export default function MyProgressClient() {
         {importMsg && (
           <p role="status" className="mt-3 text-sm font-semibold text-[#1FA36B]">{importMsg}</p>
         )}
+        {exportMsg && (
+          <p role="status" className="mt-3 text-sm font-semibold text-[#1FA36B]">{exportMsg}</p>
+        )}
       </section>
 
         </div>
@@ -2602,10 +2680,11 @@ export default function MyProgressClient() {
 
       {tab === 'community' && (
         <div className="space-y-6" role="tabpanel" aria-label={t('rb.dash.tabCommunity')}>
-          {/* My Groups — heading outside the card, like the reference. */}
-          <h2 className="text-xl font-bold text-[#111827]">{t('rb.dash.myGroups')}</h2>
+          {/* My Groups — heading outside the card, like the reference.
+              Fix 4: exactly ONE "My Groups" heading — the visible h2
+              carries the section's id (the sr-only duplicate h3 is gone). */}
+          <h2 id="my-groups-heading" className="text-xl font-bold text-[#111827]">{t('rb.dash.myGroups')}</h2>
           <section aria-labelledby="my-groups-heading" className="rounded-2xl border border-[#E8EAED] bg-white p-5 text-center shadow-sm sm:p-6">
-            <h3 id="my-groups-heading" className="sr-only">{t('rb.dash.myGroups')}</h3>
             <span className="mx-auto flex h-12 w-12 items-center justify-center text-[#9CA3AF]" aria-hidden="true">
               <ToolIcon name="share" className="h-8 w-8" />
             </span>
