@@ -61,32 +61,24 @@ export default function AyahClient({
   const [script, setScript] = useScriptPref();
 
   /* ?mode=recite is read client-side so the server page stays static.
-   * The coach lives on /hifz/recite: go there (REPLACE, not push — the
-   * ?mode=recite URL is an intermediate redirect, not a page; pushing
-   * it leaves it in history, so Back from the coach lands back on it
-   * and it redirects forward again). from=ayah:<slug>:<n> so the
-   * coach's back arrow returns to this ayah page (2026-12-01: the
-   * surah destination lost the ayah the user came from). Safety net
-   * (2026-11-28, Issue 3): if we are still here a moment later,
-   * hard-navigate. */
+   * The coach lives on /hifz/recite. Hard replace, NOT router.replace
+   * (2026-12-01: the SPA replace left router residue — a later push
+   * to this ayah route re-attached ?mode=recite, so the coach's Back
+   * landed on the redirect URL and bounced straight back to the coach;
+   * measured in live verification, same class as the surah-page SU2
+   * probe fixed 2026-11-30 by the same switch). location.replace has
+   * the same history semantics as router.replace (the ?mode=recite URL
+   * is an intermediate redirect, not a page — it leaves no entry, so
+   * Back from the coach returns to the page before the ayah page),
+   * and a full document load of the coach carries no such residue.
+   * The old 2.5s safety-net fallback (window.location.assign) is
+   * subsumed by this. from=ayah:<slug>:<n> so the coach's back arrow
+   * returns to this ayah page. */
   useEffect(() => {
-    let fallback: number | undefined;
     try {
       if (new URLSearchParams(window.location.search).get('mode') === 'recite') {
         saveMode('recite');
-        router.replace(`/hifz/recite?surah=${surah.slug}&ayah=${ayah}&from=ayah%3A${surah.slug}%3A${ayah}`);
-        fallback = window.setTimeout(() => {
-          try {
-            if (new URLSearchParams(window.location.search).get('mode') === 'recite') {
-              window.location.assign(`/hifz/recite?surah=${surah.slug}&ayah=${ayah}&from=ayah%3A${surah.slug}%3A${ayah}`);
-            }
-          } catch {
-            /* ignore */
-          }
-        }, 2500);
-        return () => {
-          if (fallback !== undefined) window.clearTimeout(fallback);
-        };
+        window.location.replace(`/hifz/recite?surah=${surah.slug}&ayah=${ayah}&from=ayah%3A${surah.slug}%3A${ayah}`);
       }
     } catch {
       /* ignore */
