@@ -124,6 +124,9 @@ const nextConfig: NextConfig = {
           //     scripts; pagead2 in img-src for the gen_204 beacons.
           //     Second round 2026-12-01, after the Accept path proved
           //     script-src/img-src blocks. No wildcard anywhere.
+          //   frame-src adds ep2 + www.google.com (third round
+          //     2026-12-01): once sodar2.js loaded it framed those two
+          //     origins on every page — proven by live verification.
           //   formspree.io — contact form posts
           // NOT YET LIVE-VERIFIED: this policy has not been exercised
           // against a running app (mic recitation, audio playback,
@@ -141,7 +144,7 @@ const nextConfig: NextConfig = {
               "connect-src 'self' https://api.quran.com https://cdn.jsdelivr.net https://tilawa.dev https://*.supabase.co https://www.googletagmanager.com https://www.google-analytics.com https://formspree.io https://ep1.adtrafficquality.google https://ep2.adtrafficquality.google https://pagead2.googlesyndication.com https://googleads.g.doubleclick.net https://tpc.googlesyndication.com",
               "media-src 'self' blob: https://*.quran.com https://cdn.jsdelivr.net",
               "worker-src 'self' blob:",
-              "frame-src https://googleads.g.doubleclick.net https://tpc.googlesyndication.com",
+              "frame-src https://googleads.g.doubleclick.net https://tpc.googlesyndication.com https://ep2.adtrafficquality.google https://www.google.com",
               "object-src 'none'",
               "base-uri 'self'",
               "form-action 'self' https://formspree.io",
