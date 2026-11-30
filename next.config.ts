@@ -127,6 +127,9 @@ const nextConfig: NextConfig = {
           //   frame-src adds ep2 + www.google.com (third round
           //     2026-12-01): once sodar2.js loaded it framed those two
           //     origins on every page — proven by live verification.
+          //   img-src adds ep1 (fourth round 2026-12-01): the sodar
+          //     image beacon (ep1/pagead/sodar) is an <img> load, 1
+          //     violation per page on the Accept path.
           //   formspree.io — contact form posts
           // NOT YET LIVE-VERIFIED: this policy has not been exercised
           // against a running app (mic recitation, audio playback,
@@ -139,7 +142,7 @@ const nextConfig: NextConfig = {
               "default-src 'self'",
               "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://tilawa.dev https://www.googletagmanager.com https://pagead2.googlesyndication.com https://ep2.adtrafficquality.google https://googleads.g.doubleclick.net https://tpc.googlesyndication.com",
               "style-src 'self' 'unsafe-inline'",
-              "img-src 'self' data: blob: https://pagead2.googlesyndication.com",
+              "img-src 'self' data: blob: https://pagead2.googlesyndication.com https://ep1.adtrafficquality.google",
               "font-src 'self' data:",
               "connect-src 'self' https://api.quran.com https://cdn.jsdelivr.net https://tilawa.dev https://*.supabase.co https://www.googletagmanager.com https://www.google-analytics.com https://formspree.io https://ep1.adtrafficquality.google https://ep2.adtrafficquality.google https://pagead2.googlesyndication.com https://googleads.g.doubleclick.net https://tpc.googlesyndication.com",
               "media-src 'self' blob: https://*.quran.com https://cdn.jsdelivr.net",
