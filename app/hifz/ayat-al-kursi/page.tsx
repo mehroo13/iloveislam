@@ -114,7 +114,7 @@ export default async function AyatAlKursiPage() {
           every word. By day 7, recite it three times correctly in a row — that is memorised.
         </p>
         <Link
-          href="/hifz/recite?surah=al-baqarah&ayah=255"
+          href="/hifz/recite?surah=al-baqarah&ayah=255&from=ayat-al-kursi"
           className="mt-4 inline-block rounded-full bg-[#102E26] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#1FA36B]"
         >
           Recite Ayat al-Kursi now

@@ -144,14 +144,22 @@ export function formatMistakeDate(iso: string): string {
 /*  Practise link — straight to the coach, skipping the surah-page     */
 /*  redirect. `word` is the 0-based spoken rank when known; when it    */
 /*  is not (legacy entries), the word text rides along so the coach    */
-/*  can still find it by text match.                                   */
+/*  can still find it by text match. `from` is the coach's back        */
+/*  destination — 'mistakes' unless the caller hosts the link          */
+/*  elsewhere (My Progress passes 'my-progress', 2026-12-01).          */
 /* ------------------------------------------------------------------ */
 
-export function practiseHref(slug: string, ayah: number, wordIndex?: number | null, word?: string): string {
+export function practiseHref(
+  slug: string,
+  ayah: number,
+  wordIndex?: number | null,
+  word?: string,
+  from: string = 'mistakes',
+): string {
   let href = `/hifz/recite?surah=${slug}&ayah=${ayah}`;
   if (typeof wordIndex === 'number') href += `&word=${wordIndex}`;
   else if (word) href += `&wordText=${encodeURIComponent(word)}`;
-  return `${href}&from=mistakes`;
+  return `${href}&from=${encodeURIComponent(from)}`;
 }
 
 /* ------------------------------------------------------------------ */

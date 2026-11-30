@@ -9,7 +9,20 @@ import { loadProgress, saveProgress, getStorageNotice } from '../progress';
 import type { PlanDay, SurahPlan, JuzAmmaPlan } from '../plans';
 import { useT } from '../lib/i18n';
 
-function DayList({ days, surahSlug }: { days: (PlanDay & { surahSlug?: string | null })[]; surahSlug?: string }) {
+/* `from` is the coach's back destination for this card's Recite links
+ * (2026-12-01): the same card renders on the surah page
+ * (`surah:<slug>`), the plans page (`plans`) and the Juz Amma page
+ * (`juz-amma`) — the host, not the plan's surah, decides where Back
+ * returns, so every call site passes it explicitly. */
+function DayList({
+  days,
+  surahSlug,
+  from,
+}: {
+  days: (PlanDay & { surahSlug?: string | null })[];
+  surahSlug?: string;
+  from: string;
+}) {
   const t = useT();
   // P4 (2026-11-26): every day gets a Recite link. Juz Amma days
   // carry their own surah (day.surahSlug); per-surah review days
@@ -35,7 +48,7 @@ function DayList({ days, surahSlug }: { days: (PlanDay & { surahSlug?: string | 
             </span>
             {linkSlug && (
               <Link
-                href={`/hifz/recite?surah=${linkSlug}&ayah=${linkAyah ?? 1}`}
+                href={`/hifz/recite?surah=${linkSlug}&ayah=${linkAyah ?? 1}&from=${encodeURIComponent(from)}`}
                 className="ml-auto inline-block shrink-0 py-1 text-xs font-semibold text-[#1FA36B] underline"
               >
                 {t('common.recite')}
@@ -52,10 +65,13 @@ export default function PlanCard({
   plan,
   surahSlug,
   surahName,
+  from,
 }: {
   plan: SurahPlan | JuzAmmaPlan;
   surahSlug?: string;
   surahName?: string;
+  /** Coach back destination for the Recite links — see DayList. */
+  from: string;
 }) {
   const t = useT();
   const [started, setStarted] = useState(false);
@@ -96,7 +112,7 @@ export default function PlanCard({
             ? t('plan.desc30')
             : t('plan.desc90')}
       </p>
-      <DayList days={plan.days} surahSlug={surahSlug} />
+      <DayList days={plan.days} surahSlug={surahSlug} from={from} />
       <div className="mt-4 flex flex-wrap items-center gap-2">
         <button
           type="button"

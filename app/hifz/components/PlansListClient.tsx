@@ -63,8 +63,8 @@ export default function PlansListClient() {
                 </Link>
               </h3>
               <div className="mt-3 grid gap-4 md:grid-cols-2">
-                {p7 && <PlanCard plan={p7} surahSlug={s.slug} surahName={s.name} />}
-                {p30 && <PlanCard plan={p30} surahSlug={s.slug} surahName={s.name} />}
+                {p7 && <PlanCard plan={p7} surahSlug={s.slug} surahName={s.name} from="plans" />}
+                {p30 && <PlanCard plan={p30} surahSlug={s.slug} surahName={s.name} from="plans" />}
               </div>
             </div>
           );

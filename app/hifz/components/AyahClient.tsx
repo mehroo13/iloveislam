@@ -64,19 +64,21 @@ export default function AyahClient({
    * The coach lives on /hifz/recite: go there (REPLACE, not push — the
    * ?mode=recite URL is an intermediate redirect, not a page; pushing
    * it leaves it in history, so Back from the coach lands back on it
-   * and it redirects forward again). from=surah:<slug> so the coach's
-   * back arrow returns to the surah page. Safety net (2026-11-28,
-   * Issue 3): if we are still here a moment later, hard-navigate. */
+   * and it redirects forward again). from=ayah:<slug>:<n> so the
+   * coach's back arrow returns to this ayah page (2026-12-01: the
+   * surah destination lost the ayah the user came from). Safety net
+   * (2026-11-28, Issue 3): if we are still here a moment later,
+   * hard-navigate. */
   useEffect(() => {
     let fallback: number | undefined;
     try {
       if (new URLSearchParams(window.location.search).get('mode') === 'recite') {
         saveMode('recite');
-        router.replace(`/hifz/recite?surah=${surah.slug}&ayah=${ayah}&from=surah%3A${surah.slug}`);
+        router.replace(`/hifz/recite?surah=${surah.slug}&ayah=${ayah}&from=ayah%3A${surah.slug}%3A${ayah}`);
         fallback = window.setTimeout(() => {
           try {
             if (new URLSearchParams(window.location.search).get('mode') === 'recite') {
-              window.location.assign(`/hifz/recite?surah=${surah.slug}&ayah=${ayah}&from=surah%3A${surah.slug}`);
+              window.location.assign(`/hifz/recite?surah=${surah.slug}&ayah=${ayah}&from=ayah%3A${surah.slug}%3A${ayah}`);
             }
           } catch {
             /* ignore */
@@ -292,7 +294,7 @@ export default function AyahClient({
     } else if (mode === 'recite') {
       stopAudio();
       saveMode('recite');
-      router.push(`/hifz/recite?surah=${surah.slug}&ayah=${ayah}&from=surah%3A${surah.slug}`);
+      router.push(`/hifz/recite?surah=${surah.slug}&ayah=${ayah}&from=ayah%3A${surah.slug}%3A${ayah}`);
     } else if (mode === 'listen') {
       saveMode('listen');
       playAudio();
@@ -425,7 +427,7 @@ export default function AyahClient({
             {memorised ? t('ayah.memorisedUnmark') : t('ayah.markMemorised')}
           </button>
           <Link
-            href={`/hifz/recite?surah=${surah.slug}&ayah=${ayah}`}
+            href={`/hifz/recite?surah=${surah.slug}&ayah=${ayah}&from=ayah%3A${surah.slug}%3A${ayah}`}
             className="inline-flex min-h-11 items-center rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1FA36B] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1FA36B]"
           >
             {t('ayah.reciteAyah')}
@@ -579,7 +581,7 @@ export default function AyahClient({
       {/* Coach, on its own screen — this link is the only recite entry
           here (the old inline coach was deleted 2026-11-30). */}
       <Link
-        href={`/hifz/recite?surah=${surah.slug}&ayah=${ayah}`}
+        href={`/hifz/recite?surah=${surah.slug}&ayah=${ayah}&from=ayah%3A${surah.slug}%3A${ayah}`}
         className="min-h-11 mt-6 inline-flex items-center gap-2 rounded-full bg-[#102E26] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#1FA36B]"
       >
         <ToolIcon name="mic" className="h-4 w-4" /> {t('ayah.reciteWithCoach')}

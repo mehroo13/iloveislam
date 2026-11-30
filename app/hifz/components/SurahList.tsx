@@ -375,7 +375,7 @@ export default function SurahList({ variant = 'full' }: { variant?: 'full' | 'dr
                   if (!s) return null;
                   return (
                     <li key={`ayah-${b.surahNumber}-${b.verseNumber}-${i}`}>
-                      <Link href={`/hifz/recite?surah=${s.slug}&ayah=${b.verseNumber}`} className="flex min-w-0 items-center gap-3 px-4 py-3 hover:bg-[#F3F4F6]">
+                      <Link href={`/hifz/recite?surah=${s.slug}&ayah=${b.verseNumber}&from=hub`} className="flex min-w-0 items-center gap-3 px-4 py-3 hover:bg-[#F3F4F6]">
                         <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#E4FFF2] text-xs font-bold text-[#1FA36B]">
                           {s.id}
                         </span>

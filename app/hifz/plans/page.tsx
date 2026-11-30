@@ -53,7 +53,7 @@ export default function PlansPage() {
       <section aria-labelledby="juz-amma-heading" className="mt-8">
         <h2 id="juz-amma-heading" className="text-2xl font-bold text-[#102E26]">Juz Amma — 90 days</h2>
         <div className="mt-4 max-w-3xl">
-          <PlanCard plan={JUZ_AMMA_90_DAY} surahName="Juz Amma" />
+          <PlanCard plan={JUZ_AMMA_90_DAY} surahName="Juz Amma" from="plans" />
         </div>
       </section>
 

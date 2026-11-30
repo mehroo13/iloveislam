@@ -290,9 +290,13 @@ export default function ReciteClient({
   /** ?from= back destination, from the page's search params:
    *  'home' (Practice Mode on the reader) → back goes to /;
    *  'surah:<slug>' (a surah page) → back goes to that surah page;
+   *  'ayah:<slug>:<n>' (an ayah page) → back goes to that ayah page;
+   *  'juz:<n>' (a Juz page) → back goes to that Juz page;
    *  'mistakes' (the mistakes overview / drill) → back goes to
-   *  /hifz/mistakes; anything else / absent → back goes to the
-   *  Features menu. */
+   *  /hifz/mistakes; 'memorize', 'my-progress', 'test',
+   *  'challenges', 'plans', 'juz-amma', 'ayat-al-kursi', 'hub'
+   *  → back goes to that feature page; anything else / absent →
+   *  back goes to the Features menu. */
   initialFrom?: string;
   /** ?word= 0-based spoken word rank to practise, from the mistakes
    *  overview. */
@@ -357,43 +361,62 @@ export default function ReciteClient({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialSurah, initialAyah, initialFrom, initialWordIndex, initialWordText, initialDrill]);
 
-  // Back destination (2026-11-28, Issue 2): the coach returns to where
-  // the user came from — Home (/) from Practice Mode, the surah page
-  // from a surah-page entry, the mistakes overview from a practise /
-  // drill entry, the search results from a search entry
-  // (`from=search:<query>`, URL-encoded by UnifiedSearch), the
+  // Back destination (2026-11-28, Issue 2; extended 2026-12-01):
+  // the coach returns to where the user came from — Home (/) from
+  // Practice Mode, the surah page from a surah-page entry, the ayah
+  // page from an ayah-page entry (`from=ayah:<slug>:<n>`), the Juz
+  // page from a Juz entry (`from=juz:<n>`), the mistakes overview
+  // from a practise / drill entry, the search results from a search
+  // entry (`from=search:<query>`, URL-encoded by UnifiedSearch),
+  // the feature page from a feature entry (memorize, my-progress,
+  // test, challenges, plans, juz-amma, ayat-al-kursi, hub), the
   // Features menu otherwise. The `from` value comes from the URL, so
   // only these exact shapes are honoured; anything else falls back
-  // to the Features menu.
-  const backHref = (() => {
-    if (from === 'home') return '/';
-    if (from === 'mistakes') return '/hifz/mistakes';
+  // to the Features menu. href and label travel together — deriving
+  // the label from the href prefix mislabels feature pages as
+  // "Back to surah".
+  const back = ((): { href: string; label: string } => {
+    if (from === 'home') return { href: '/', label: 'Back to Home' };
+    if (from === 'mistakes') return { href: '/hifz/mistakes', label: 'Back to mistakes' };
+    if (from === 'memorize') return { href: '/hifz/memorize', label: 'Back to Memorize' };
+    if (from === 'my-progress') return { href: '/hifz/my-progress', label: 'Back to My Progress' };
+    if (from === 'test') return { href: '/hifz/test', label: 'Back to Test' };
+    if (from === 'challenges') return { href: '/hifz/challenges', label: 'Back to Challenges' };
+    if (from === 'plans') return { href: '/hifz/plans', label: 'Back to Plans' };
+    if (from === 'juz-amma') return { href: '/hifz/juz-amma', label: 'Back to Juz Amma' };
+    if (from === 'ayat-al-kursi') return { href: '/hifz/ayat-al-kursi', label: 'Back to Ayat al-Kursi' };
+    if (from === 'hub') return { href: '/hifz', label: 'Back to Hifz' };
     if (from?.startsWith('search:')) {
       const raw = from.slice('search:'.length);
       try {
         const decoded = decodeURIComponent(raw);
-        if (decoded) return `/hifz/search?q=${encodeURIComponent(decoded)}`;
+        if (decoded) return { href: `/hifz/search?q=${encodeURIComponent(decoded)}`, label: 'Back to search' };
       } catch {
         /* malformed — fall through to the bare search page */
       }
-      return '/hifz/search';
+      return { href: '/hifz/search', label: 'Back to search' };
     }
     if (from?.startsWith('surah:')) {
       const slug = from.slice('surah:'.length);
-      if (/^[a-z0-9-]+$/.test(slug) && ALL_SURAHS.some((s) => s.slug === slug)) return `/hifz/${slug}`;
+      if (/^[a-z0-9-]+$/.test(slug) && ALL_SURAHS.some((s) => s.slug === slug))
+        return { href: `/hifz/${slug}`, label: 'Back to surah' };
     }
-    return '/?dashboard=1';
+    if (from?.startsWith('ayah:')) {
+      const [slug, n] = from.slice('ayah:'.length).split(':');
+      const num = Number(n);
+      const s = ALL_SURAHS.find((x) => x.slug === slug);
+      if (s && /^[a-z0-9-]+$/.test(slug) && Number.isInteger(num) && num >= 1 && num <= s.ayahCount)
+        return { href: `/hifz/${slug}/${num}`, label: 'Back to ayah' };
+    }
+    if (from?.startsWith('juz:')) {
+      const n = Number(from.slice('juz:'.length));
+      if (Number.isInteger(n) && n >= 1 && n <= 30)
+        return { href: `/hifz/juz/${n}`, label: 'Back to Juz' };
+    }
+    return { href: '/?dashboard=1', label: 'Back to Features' };
   })();
-  const backLabel =
-    backHref === '/'
-      ? 'Back to Home'
-      : backHref === '/hifz/mistakes'
-        ? 'Back to mistakes'
-        : backHref.startsWith('/hifz/search')
-          ? 'Back to search'
-          : backHref.startsWith('/hifz/')
-            ? 'Back to surah'
-            : 'Back to Features';
+  const backHref = back.href;
+  const backLabel = back.label;
 
   const fetchAyah = useCallback(async (s: HifzSurah, a: number) => {
     const run = runRef.current + 1;

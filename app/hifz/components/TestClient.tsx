@@ -797,7 +797,7 @@ export default function TestClient() {
                   <span className="block mt-0.5 leading-relaxed text-[#5b6b62]">{ins.body}</span>
                   {surah && ins.ayah && (
                     <Link
-                      href={`/hifz/recite?surah=${surah.slug}&ayah=${ins.ayah}`}
+                      href={`/hifz/recite?surah=${surah.slug}&ayah=${ins.ayah}&from=test`}
                       className="mt-1 inline-block font-semibold text-[#1FA36B] underline"
                     >
                       {t('test.reciteCoach')}
@@ -829,7 +829,7 @@ export default function TestClient() {
                       {q.span > 1 ? `–${q.ayah + q.span - 1}` : ''}
                     </span>
                     <Link
-                      href={surah ? `/hifz/recite?surah=${surah.slug}&ayah=${q.ayah}` : '/hifz'}
+                      href={surah ? `/hifz/recite?surah=${surah.slug}&ayah=${q.ayah}&from=test` : '/hifz'}
                       className="ml-auto font-semibold text-[#1FA36B] underline"
                     >
                       {t('test.reciteCoach')}
@@ -856,7 +856,7 @@ export default function TestClient() {
                   {q.span > 1 ? `–${q.ayah + q.span - 1}` : ''}
                 </span>
                 <Link
-                  href={surah ? `/hifz/recite?surah=${surah.slug}&ayah=${q.ayah}` : '/hifz'}
+                  href={surah ? `/hifz/recite?surah=${surah.slug}&ayah=${q.ayah}&from=test` : '/hifz'}
                   className="ml-auto font-semibold text-[#1FA36B] underline"
                 >
                   {t('test.reciteCoach')}
@@ -1470,7 +1470,7 @@ export default function TestClient() {
                 <span className="block mt-0.5 leading-relaxed text-[#5b6b62]">{ins.body}</span>
                 {surah && ins.ayah && (
                   <Link
-                    href={`/hifz/recite?surah=${surah.slug}&ayah=${ins.ayah}`}
+                    href={`/hifz/recite?surah=${surah.slug}&ayah=${ins.ayah}&from=test`}
                     className="mt-1 inline-block font-semibold text-[#1FA36B] underline"
                   >
                     {t('test.reciteCoach')}

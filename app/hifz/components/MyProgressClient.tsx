@@ -1543,7 +1543,7 @@ export default function MyProgressClient() {
                       {item.daysSincePeek === 0 ? t('rb.dash.todaySuffix') : t('rb.dash.daysAgo').replace('{n}', String(item.daysSincePeek)).replace('{unit}', item.daysSincePeek === 1 ? t('common.day') : t('common.days'))}
                     </span>
                     <Link
-                      href={surah ? `/hifz/recite?surah=${surah.slug}&ayah=${item.ayah}` : '/hifz'}
+                      href={surah ? `/hifz/recite?surah=${surah.slug}&ayah=${item.ayah}&from=my-progress` : '/hifz'}
                       className="ml-auto font-semibold text-[#1FA36B] underline"
                     >
                       {t('prog.reviseNow')}
@@ -1568,7 +1568,7 @@ export default function MyProgressClient() {
                     {item.daysSincePractised} {item.daysSincePractised === 1 ? t('prog.dayAgo') : t('prog.daysAgo')}
                   </span>
                   <Link
-                    href={surah ? `/hifz/recite?surah=${surah.slug}&ayah=${item.ayah}` : '/hifz'}
+                    href={surah ? `/hifz/recite?surah=${surah.slug}&ayah=${item.ayah}&from=my-progress` : '/hifz'}
                     className="ml-auto font-semibold text-[#1FA36B] underline"
                   >
                     {t('prog.reviseNow')}
@@ -1727,7 +1727,7 @@ export default function MyProgressClient() {
                         <div className="mt-3 flex flex-wrap gap-2">
                           {surah && (
                             <Link
-                              href={practiseHref(surah.slug, w.ayah, w.wordIndex, w.word)}
+                              href={practiseHref(surah.slug, w.ayah, w.wordIndex, w.word, 'my-progress')}
                               className="inline-flex min-h-11 items-center justify-center rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1FA36B]"
                             >
                               {t('prog.practiseWord')}
@@ -1806,7 +1806,7 @@ export default function MyProgressClient() {
                           );
                         })()}
                         {surah && (
-                          <Link href={practiseHref(surah.slug, m.ayah, m.wordIndex, m.word)} className="font-semibold text-[#1FA36B] underline">
+                          <Link href={practiseHref(surah.slug, m.ayah, m.wordIndex, m.word, 'my-progress')} className="font-semibold text-[#1FA36B] underline">
                             {t('common.retry')}
                           </Link>
                         )}
@@ -1910,7 +1910,7 @@ export default function MyProgressClient() {
                     {t('rb.dash.difficultRow').replace('{a}', String(d.attempts)).replace('{times}', d.attempts === 1 ? t('common.time') : t('common.times')).replace('{b}', String(d.words)).replace('{words}', d.words === 1 ? t('ins.wordOne') : t('ins.wordMany')).replace('{date}', new Date(d.lastMistake).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }))}
                   </span>
                   {surah && (
-                    <Link href={`/hifz/recite?surah=${surah.slug}&ayah=${d.ayah}`} className="ml-auto font-semibold text-[#1FA36B] underline">
+                    <Link href={`/hifz/recite?surah=${surah.slug}&ayah=${d.ayah}&from=my-progress`} className="ml-auto font-semibold text-[#1FA36B] underline">
                       {t('prog.reviseNow')}
                     </Link>
                   )}
@@ -1968,7 +1968,7 @@ export default function MyProgressClient() {
                     return (
                       <li key={`${m.surah}:${m.ayah}`}>
                         <Link
-                          href={surah ? `/hifz/recite?surah=${surah.slug}&ayah=${m.ayah}` : '/hifz'}
+                          href={surah ? `/hifz/recite?surah=${surah.slug}&ayah=${m.ayah}&from=my-progress` : '/hifz'}
                           className="inline-flex min-h-11 items-center justify-center rounded-full bg-[#E4FFF2] px-3 py-1.5 text-sm font-semibold text-[#1FA36B] hover:underline"
                         >
                           {surah ? surah.name : `Surah ${m.surah}`} {m.surah}:{m.ayah}

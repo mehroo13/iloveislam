@@ -94,7 +94,7 @@ export default async function JuzPage({ params }: { params: Promise<{ n: string 
         {firstSurah && (
           <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
             <Link
-              href={`/hifz/recite?surah=${firstSurah.slug}&ayah=1`}
+              href={`/hifz/recite?surah=${firstSurah.slug}&ayah=1&from=juz:${juz.n}`}
               className="inline-block rounded-full bg-[#FFB800] px-6 py-3 text-sm font-bold text-[#102E26] hover:brightness-110"
             >
               Start reciting — Surah {firstSurah.name}

@@ -122,8 +122,8 @@ export default async function SurahPage({
       <section aria-labelledby="plans-heading" className="mt-8">
         <h2 id="plans-heading" className="text-2xl font-bold text-[#102E26]">Memorization plan</h2>
         <div className="mt-4 grid gap-4 md:grid-cols-2">
-          {plan7 && <PlanCard plan={plan7} surahSlug={surah.slug} surahName={surah.name} />}
-          {plan30 && <PlanCard plan={plan30} surahSlug={surah.slug} surahName={surah.name} />}
+          {plan7 && <PlanCard plan={plan7} surahSlug={surah.slug} surahName={surah.name} from={`surah:${surah.slug}`} />}
+          {plan30 && <PlanCard plan={plan30} surahSlug={surah.slug} surahName={surah.name} from={`surah:${surah.slug}`} />}
         </div>
         <p className="mt-3 text-sm text-[#5b6b62]">
           <Link href="/hifz/plans" className="font-semibold text-[#1FA36B] underline">See all plans</Link>

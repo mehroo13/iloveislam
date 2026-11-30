@@ -251,7 +251,7 @@ export default function MemorizeClient() {
                       ))}
                       <li>
                         <Link
-                          href={`/hifz/recite?surah=${s.slug}&ayah=1`}
+                          href={`/hifz/recite?surah=${s.slug}&ayah=1&from=memorize`}
                           className="mt-1 block rounded-lg bg-[#102E26] px-3 py-2 text-center text-sm font-semibold text-white hover:bg-[#1FA36B]"
                         >
                           {t('mem.reciteCoach').replace('{name}', s.name)}

@@ -76,7 +76,7 @@ export default function KhatmPlanCard() {
               </span>
               <span>{d.label}</span>
               <Link
-                href={`/hifz/recite?surah=${slug}&ayah=${d.startAyah}`}
+                href={`/hifz/recite?surah=${slug}&ayah=${d.startAyah}&from=plans`}
                 className="ml-auto inline-block shrink-0 py-1 text-xs font-semibold text-[#1FA36B] underline"
               >
                 {t('common.recite')}
