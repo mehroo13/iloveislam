@@ -440,7 +440,7 @@ export default function SurahList({ variant = 'full' }: { variant?: 'full' | 'dr
             {t('common.testMode')}
           </Link>
           {' · '}
-          <Link href="/hifz/voice-search" className="font-semibold text-[#1FA36B] underline">
+          <Link href="/hifz/search" className="font-semibold text-[#1FA36B] underline">
             {t('common.voiceSearch')}
           </Link>
           {' · '}

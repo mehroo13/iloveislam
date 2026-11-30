@@ -905,7 +905,7 @@ export default function MyProgressClient() {
     setOfflineProgress({ done: 0, total: 0 });
     try {
       const urls: string[] = [
-        '/', '/hifz', '/hifz/recite', '/hifz/test', '/hifz/voice-search',
+        '/', '/hifz', '/hifz/recite', '/hifz/test', '/hifz/search',
         '/hifz/my-progress', '/hifz/challenges', '/hifz/juz-amma', '/hifz/plans',
         ...ALL_SURAHS.map(
           (s) => `/api/quran/verses/by_chapter/${s.id}?fields=text_indopak,text_uthmani&translations=20&audio=7&per_page=all`,

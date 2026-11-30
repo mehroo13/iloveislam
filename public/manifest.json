@@ -66,10 +66,10 @@
       "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
     },
     {
-      "name": "Voice Search",
-      "short_name": "Voice",
-      "description": "Find any ayah by reciting it",
-      "url": "/hifz/voice-search",
+      "name": "Search",
+      "short_name": "Search",
+      "description": "Find any ayah by words or by reciting it",
+      "url": "/hifz/search",
       "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
     },
     {

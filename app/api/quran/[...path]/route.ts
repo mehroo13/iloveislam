@@ -12,12 +12,16 @@ import { NextResponse } from 'next/server';
 
 const UPSTREAM = 'https://api.quran.com/api/v4';
 
-/* Paths the reader actually uses. Anything else gets a 404. */
-const ALLOWED_PATH = /^(?:verses\/(?:by_chapter\/\d+|by_juz\/\d+|by_page\/\d+|by_key\/\d+:\d+)|chapters|search|tafsirs\/\d+\/by_ayah\/\d+:\d+)$/;
+/* Paths the reader actually uses. Anything else gets a 404.
+ *  `search` is NOT here: the old hub / voice search used this proxy
+ *  for word search, but Quran.com's search ignores `page` (page 2
+ *  repeats page 1) and returns no translations for Arabic queries —
+ *  the one search backend is /api/quran/word-search instead, which
+ *  fixes both. Retired 2026-11-30. */
+const ALLOWED_PATH = /^(?:verses\/(?:by_chapter\/\d+|by_juz\/\d+|by_page\/\d+|by_key\/\d+:\d+)|chapters|tafsirs\/\d+\/by_ayah\/\d+:\d+)$/;
 
 const TIMEOUT_MS = 12000;
 const STATIC_REVALIDATE = 86400; // Quran text, chapters, tafsir never change
-const SEARCH_REVALIDATE = 3600;
 
 async function fetchUpstream(url: string, revalidate: number): Promise<Response> {
   return fetch(url, {
@@ -72,7 +76,7 @@ export async function GET(
 
   const incoming = new URL(req.url);
   const upstreamUrl = `${UPSTREAM}/${joined}${incoming.search}`;
-  const revalidate = joined === 'search' ? SEARCH_REVALIDATE : STATIC_REVALIDATE;
+  const revalidate = STATIC_REVALIDATE;
   const isJuz = joined.startsWith('verses/by_juz/');
 
   for (let attempt = 0; attempt < 2; attempt++) {

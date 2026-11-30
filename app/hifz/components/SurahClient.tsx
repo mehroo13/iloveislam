@@ -129,6 +129,12 @@ export default function SurahClient({
         // The coach lives on /hifz/recite: go there on the requested
         // ayah (?ayah=, else ?from=, else 1) instead of opening the
         // inline coach, which ignored the range and started on ayah 1.
+        // REPLACE, not push (2026-11-30, search rebuild): the
+        // ?mode=recite URL is an intermediate redirect, not a page —
+        // pushing it leaves it in history, so Back from the coach
+        // lands back on it and it redirects forward again (Back ×3
+        // stays on recite). Replacing it means Back returns to the
+        // page before the surah page.
         const target =
           ayah >= 1 && ayah <= surah.ayahCount
             ? ayah
@@ -136,12 +142,16 @@ export default function SurahClient({
               ? from
               : 1;
         const backFrom = q.get('from') ?? undefined;
-        goRecite(target, backFrom);
-        // Safety net (2026-11-28, Issue 3): the SPA push above must
+        stopListen();
+        saveMode('recite');
+        router.replace(
+          `/hifz/recite?surah=${surah.slug}&ayah=${target}${backFrom ? `&from=${encodeURIComponent(backFrom)}` : ''}`,
+        );
+        // Safety net (2026-11-28, Issue 3): the SPA replace above must
         // never strand the user on this page — if we are still here on
         // ?mode=recite a moment later, hard-navigate to the coach
         // instead of leaving a "reload the page" error behind. The
-        // check re-reads the live URL, so a push that did land is a
+        // check re-reads the live URL, so a replace that did land is a
         // no-op, and the timeout is cleared if this unmounts first.
         fallback = window.setTimeout(() => {
           try {
@@ -1004,7 +1014,9 @@ export default function SurahClient({
            Chapter / Verse title + chevrons · bookmark · gear) ---------- */}
       <header className="mt-4 flex items-center gap-2 rounded-2xl border border-[#E5E7EB] bg-white px-2 py-2 shadow-sm sm:px-3" aria-label={t('surah.readerHeader')}>
         <Link href="/hifz" aria-label={t('surah.menuLabel')} className="rounded-full p-2 text-lg font-bold hover:bg-[#FFFBF2]">☰</Link>
-        <Link href="/hifz/search" aria-label={t('surah.searchLabel')} className="rounded-full p-2 text-lg font-bold hover:bg-[#FFFBF2]">⌕</Link>
+        {/* Search within this surah: the one search screen, scoped
+            (?surah=N) — same screen, same behaviour, narrowed. */}
+        <Link href={`/hifz/search?surah=${surah.id}`} aria-label={t('surah.searchLabel')} className="rounded-full p-2 text-lg font-bold hover:bg-[#FFFBF2]">⌕</Link>
         <div className="min-w-0 flex-1 text-center">
           <p className="truncate text-[13px] font-bold text-[#102E26] sm:text-sm"><span className="hidden sm:inline">{t('surah.chapter')} </span>{surah.name}</p>
           <p className="truncate text-xs text-[#5b6b62]">

@@ -1,12 +1,18 @@
-// app/api/quran/word-search/route.ts — word search for the reader's
-// Search screen (Part 5). Two modes, both edition-aware:
+// app/api/quran/word-search/route.ts — THE word search for the one
+// search screen (hub + reader overlay + voice, 2026-11-30 rebuild).
+// Two modes, both edition-aware:
 //
-//   ?q=<word>&edition=<id>   — ayahs containing the word, each with
-//     its mushaf page in the selected edition. Matching is Quran.com
-//     v4 search, which matches Arabic words diacritic-insensitively
-//     (a typed undiacritized word finds the Uthmani text), and the
-//     results are re-ranked exact-word-match first (a result whose
-//     matched word carries Quran.com's highlight flag sorts first).
+//   ?q=<word>&edition=<id>[&limit=N][&surah=N]
+//     — ayahs containing the word, each with its mushaf page in the
+//       selected edition and its translation. Matching is Quran.com
+//       v4 search, which matches Arabic words diacritic-insensitively
+//       (a typed undiacritized word finds the Uthmani text), and the
+//       results are re-ranked exact-word-match first (a result whose
+//       matched word carries Quran.com's highlight flag sorts first).
+//     `limit` caps the returned rows (default 20, max 20 — the
+//       screen's cap). `surah=N` scopes the search to one surah:
+//       the whole surah is scanned locally (verses/by_chapter) so
+//       the count is complete, not an estimate.
 //   ?verse=S:A&edition=<id>  — the mushaf page one ayah starts on,
 //     so a "1:4" reference jumps to the ayah itself, not the surah's
 //     first page.
@@ -17,20 +23,42 @@
 // Indo-Pak take the first word's page from the edition's own layout
 // map (server-only numbers, lib/mushaf-layouts.ts).
 //
-// NOTE: this is NOT /api/quran/search — that path is the same-origin
-// proxy the /hifz/search page and voice search already use, and a
-// static route here would hijack it. This route lives under its own
-// name so the proxy keeps working.
+// TRUTHFUL COUNTS (2026-11-30): Quran.com's search endpoint IGNORES
+// the `page` parameter (verified: page=1 and page=2 return the same
+// verses), so there is no honest "page 2" — this route fetches one
+// page and returns exactly what it got. `total` is the number of
+// rows actually returned; `totalMatches` is the upstream total
+// ("2,156 matches in the Quran"), shown so the user can narrow the
+// search. There is no Load more for word search. (The `size`
+// parameter is also approximate upstream — size=20 returns 7 rows
+// for "mercy" — so the route asks for 3× the rows wanted and slices
+// to the limit.)
+//
+// TRANSLATIONS (2026-11-30): the upstream search returns
+// translations ONLY when the query matched the translation text —
+// an Arabic query comes back with `translations: []`. So every
+// result that arrives without a translation gets one from a
+// by_key fetch (translations=20, cached). Nothing is ever faked:
+// a result whose translation fetch fails ships without one.
+// Translation text is stripped of footnote markers (<sup>…</sup>)
+// and all other markup, so "…Recompense.1" never reaches the UI.
+//
+// NOTE: this is NOT /api/quran/search — that path was the
+// same-origin proxy the old hub and voice search used, and it is
+// retired for search (its `search` path no longer proxies).
+// This route is the one search backend.
 import { NextResponse } from 'next/server';
 
 import { getSurahById } from '@/app/hifz/surahs';
 import { layoutForEdition } from '@/app/hifz/lib/mushaf-layouts';
 import { mushafEditionById, type MushafEditionId } from '@/app/hifz/lib/mushaf-edition';
+import { normalizeArabic } from '@/app/hifz/lib/search-jump';
 
 const UPSTREAM = 'https://api.quran.com/api/v4';
 const SEARCH_TIMEOUT_MS = 12000;
 const VERSE_TIMEOUT_MS = 8000;
 const MAX_RESULTS = 20;
+const TRANSLATION_ID = 20; // Saheeh International — the id the old hub used, so search results match what readers already saw
 
 export interface WordSearchResult {
   verse_key: string;
@@ -40,6 +68,9 @@ export interface WordSearchResult {
   page: number;
   /** Uthmani ayah text from Quran.com (snippet source for the UI). */
   text: string;
+  /** Translation text, markup- and footnote-free; '' when the
+   *  translation fetch failed (never invented). */
+  translation: string;
 }
 
 async function fetchJson(url: string, timeoutMs: number, revalidate: number): Promise<unknown | null> {
@@ -56,17 +87,34 @@ async function fetchJson(url: string, timeoutMs: number, revalidate: number): Pr
   }
 }
 
+/** Strip translation markup — footnote markers first (their digits
+ *  would otherwise survive as stray "1"s), then every other tag. */
+function cleanTranslation(s: string): string {
+  return s
+    .replace(/<sup[^>]*>.*?<\/sup>/gi, '')
+    .replace(/<[^>]*>/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 /** The mushaf page an ayah starts on, in the selected edition.
  *  Non-1405 editions: the first word's page in the edition's own
  *  layout map. Madani 1405 (no layout file — the Quran.com default
- *  data IS the 1405 layout): the verse's own page_number. */
-async function pageForVerseKey(key: string, edition: MushafEditionId): Promise<number | null> {
+ *  data IS the 1405 layout): the verse's own page_number.
+ *  `known1405Page` skips the extra fetch when the caller already
+ *  has the verse's page_number. */
+async function pageForVerseKey(
+  key: string,
+  edition: MushafEditionId,
+  known1405Page?: number,
+): Promise<number | null> {
   if (edition !== 'madani-1405') {
     const layout = layoutForEdition(edition);
     const map = layout?.words[key];
     if (Array.isArray(map) && map.length > 0 && typeof map[0][0] === 'number') return map[0][0];
     // Fall through to the Quran.com lookup if the map has no entry.
   }
+  if (typeof known1405Page === 'number' && known1405Page >= 1) return known1405Page;
   const data = await fetchJson(
     `${UPSTREAM}/verses/by_key/${encodeURIComponent(key)}?fields=text_uthmani`,
     VERSE_TIMEOUT_MS,
@@ -82,9 +130,40 @@ function parseVerseKey(key: string): { surah: number; ayah: number } | null {
   return { surah: Number(m[1]), ayah: Number(m[2]) };
 }
 
+/** One verse's translation (Khattab id 20 — see note above), or ''
+ *  when the fetch fails. Never throws. */
+async function translationForVerseKey(key: string): Promise<string> {
+  const data = await fetchJson(
+    `${UPSTREAM}/verses/by_key/${encodeURIComponent(key)}?fields=text_uthmani&translations=${TRANSLATION_ID}&language=en`,
+    VERSE_TIMEOUT_MS,
+    86400,
+  );
+  const verse = (data as { verse?: { translations?: { text?: string }[] } } | null)?.verse;
+  const raw = Array.isArray(verse?.translations) ? verse.translations[0]?.text : undefined;
+  return typeof raw === 'string' ? cleanTranslation(raw) : '';
+}
+
+/** True when the query holds Arabic letters. */
+const HAS_ARABIC = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/;
+
+/** Normalise English text for matching: lower-case, punctuation to
+ *  spaces, single spaces. */
+function normalizeEnglish(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export async function GET(req: Request) {
   const params = new URL(req.url).searchParams;
   const edition = mushafEditionById(params.get('edition') as MushafEditionId | null).id;
+  const limitParam = params.get('limit');
+  const limitRaw = limitParam === null ? NaN : Number(limitParam);
+  const limit = Number.isFinite(limitRaw)
+    ? Math.max(1, Math.min(MAX_RESULTS, Math.floor(limitRaw)))
+    : MAX_RESULTS;
 
   // Mode 1: one ayah -> its page.
   const verseParam = params.get('verse')?.trim() ?? '';
@@ -105,19 +184,34 @@ export async function GET(req: Request) {
       ayah: parsed.ayah,
       page,
       text: '',
+      translation: '',
     };
     return NextResponse.json({ verse: result });
   }
 
   // Mode 2: word search.
   const q = params.get('q')?.trim() ?? '';
-  if (!q) return NextResponse.json({ query: '', total: 0, results: [] });
+  if (!q) return NextResponse.json({ query: '', total: 0, totalMatches: 0, results: [] });
   if (q.length > 200) {
     return NextResponse.json({ error: 'search is too long' }, { status: 400 });
   }
 
+  // Mode 2a: scoped to one surah — scan the whole surah locally, so
+  // the count is complete. Quran.com search has no surah filter.
+  const surahParam = Number(params.get('surah') ?? '');
+  if (Number.isInteger(surahParam) && surahParam >= 1 && surahParam <= 114) {
+    return scopedSearch(q, surahParam, edition, limit);
+  }
+
+  // Upstream quirk (verified 2026-11-30): `size` is NOT the row
+  // count returned — size=20 returns 7 rows for "mercy", size=50
+  // returns 16, and no size returns more than the query's own
+  // ceiling (16 for "mercy", all 45 for "الرحمن"). So ask for
+  // three times the rows wanted and slice to `limit` — the route
+  // returns what upstream actually gave, never more.
+  const upstreamSize = Math.min(100, limit * 3);
   const data = await fetchJson(
-    `${UPSTREAM}/search?q=${encodeURIComponent(q)}&size=${MAX_RESULTS}&language=en`,
+    `${UPSTREAM}/search?q=${encodeURIComponent(q)}&size=${upstreamSize}&language=en`,
     SEARCH_TIMEOUT_MS,
     3600,
   );
@@ -133,6 +227,7 @@ export async function GET(req: Request) {
     verse_key?: string;
     text?: string;
     words?: { highlight?: boolean }[];
+    translations?: { text?: string }[];
   };
   const raw = search.results as RawResult[];
 
@@ -158,6 +253,15 @@ export async function GET(req: Request) {
       if (!parsed || !surah) return null;
       const page = await pageForVerseKey(key, edition);
       if (page === null) return null;
+      // Upstream search returns translations only when the query
+      // matched the translation text — Arabic queries arrive with
+      // translations: []. Fill the gap per verse; a failed fetch
+      // leaves '' (honest, never invented).
+      let translation = '';
+      if (Array.isArray(r.translations) && typeof r.translations[0]?.text === 'string') {
+        translation = cleanTranslation(r.translations[0].text as string);
+      }
+      if (!translation) translation = await translationForVerseKey(key);
       return {
         verse_key: key,
         surah: parsed.surah,
@@ -165,14 +269,124 @@ export async function GET(req: Request) {
         ayah: parsed.ayah,
         page,
         text: String(r.text ?? '').trim(),
+        translation,
       } satisfies WordSearchResult;
     }),
   );
-  const results = resolved.filter((r): r is WordSearchResult => r !== null).slice(0, MAX_RESULTS);
+  const results = resolved.filter((r): r is WordSearchResult => r !== null).slice(0, limit);
 
+  // `total` is what is actually returned; `totalMatches` is the
+  // upstream total. Upstream pagination is ignored by Quran.com, so
+  // there is no page 2 to fetch — the UI says how many more exist
+  // instead of pretending Load more works.
   return NextResponse.json({
     query: q,
-    total: typeof search.total_results === 'number' ? search.total_results : results.length,
+    total: results.length,
+    totalMatches: typeof search.total_results === 'number' ? search.total_results : results.length,
     results,
   });
+}
+
+/** Word search inside one surah: every verse of the surah is fetched
+ *  (verses/by_chapter, 50 per page) and matched locally, so the
+ *  result set and its count are complete. Arabic queries match the
+ *  Uthmani text diacritic-insensitively; English queries match the
+ *  translation. Exact-word matches first, then surah order. */
+async function scopedSearch(
+  q: string,
+  surahId: number,
+  edition: MushafEditionId,
+  limit: number,
+): Promise<NextResponse> {
+  const surah = getSurahById(surahId);
+  if (!surah) return NextResponse.json({ error: 'no such surah' }, { status: 400 });
+  const arabic = HAS_ARABIC.test(q);
+  const needle = arabic ? normalizeArabic(q) : normalizeEnglish(q);
+  if (!needle) return NextResponse.json({ query: q, total: 0, totalMatches: 0, results: [] });
+
+  type ChapterVerse = {
+    verse_key?: string;
+    verse_number?: number;
+    page_number?: number;
+    text_uthmani?: string;
+    translations?: { text?: string }[];
+  };
+  const verses: ChapterVerse[] = [];
+  let totalPages = 1;
+  for (let page = 1; page <= totalPages; page++) {
+    const data = await fetchJson(
+      `${UPSTREAM}/verses/by_chapter/${surahId}?words=true&translations=${TRANSLATION_ID}&per_page=50&page=${page}&fields=text_uthmani`,
+      SEARCH_TIMEOUT_MS,
+      86400,
+    );
+    const body = data as { verses?: ChapterVerse[]; pagination?: { total_pages?: number } } | null;
+    if (!body || !Array.isArray(body.verses)) {
+      return NextResponse.json(
+        { error: 'Word search is unavailable right now — try again in a moment.' },
+        { status: 502 },
+      );
+    }
+    verses.push(...body.verses);
+    totalPages = Number(body.pagination?.total_pages ?? 1) || 1;
+    if (page > 10) break; // safety net — no surah needs more than 6 pages at 50/page
+  }
+
+  const matched: { v: ChapterVerse; exact: boolean }[] = [];
+  for (const v of verses) {
+    const key = v.verse_key ?? '';
+    const parsed = parseVerseKey(key);
+    if (!parsed) continue;
+    let exact = false;
+    let hit = false;
+    if (arabic) {
+      const text = normalizeArabic(String(v.text_uthmani ?? ''));
+      const words = text.split(/\s+/).filter(Boolean);
+      if (words.includes(needle)) {
+        exact = true;
+        hit = true;
+      } else if (text.includes(needle)) {
+        hit = true;
+      }
+    } else {
+      const trans = normalizeEnglish(
+        Array.isArray(v.translations) && typeof v.translations[0]?.text === 'string'
+          ? cleanTranslation(v.translations[0].text as string)
+          : '',
+      );
+      const words = trans.split(/\s+/).filter(Boolean);
+      if (words.includes(needle)) {
+        exact = true;
+        hit = true;
+      } else if (trans.includes(needle)) {
+        hit = true;
+      }
+    }
+    if (hit) matched.push({ v, exact });
+  }
+  matched.sort((a, b) => Number(b.exact) - Number(a.exact));
+
+  const resolved = await Promise.all(
+    matched.slice(0, limit).map(async ({ v }) => {
+      const key = v.verse_key as string;
+      const parsed = parseVerseKey(key);
+      if (!parsed) return null;
+      const page = await pageForVerseKey(key, edition, v.page_number);
+      if (page === null) return null;
+      const rawTrans =
+        Array.isArray(v.translations) && typeof v.translations[0]?.text === 'string'
+          ? cleanTranslation(v.translations[0].text as string)
+          : '';
+      return {
+        verse_key: key,
+        surah: parsed.surah,
+        surahName: surah.name,
+        ayah: parsed.ayah,
+        page,
+        text: String(v.text_uthmani ?? '').trim(),
+        translation: rawTrans,
+      } satisfies WordSearchResult;
+    }),
+  );
+  const results = resolved.filter((r): r is WordSearchResult => r !== null);
+  return NextResponse.json({ query: q, total: results.length, totalMatches: matched.length, results });
 }

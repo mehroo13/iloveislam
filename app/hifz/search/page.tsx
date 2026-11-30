@@ -1,7 +1,8 @@
 // app/hifz/search/page.tsx — Search hub (spec §22).
-// Tarteel-style minimal screen: no breadcrumb, no big page heading — the
-// SearchClient renders the back arrow + "Search" title, the empty results
-// area and the bottom-docked search pill itself.
+// The ONE search screen: Tarteel-style minimal layout (back arrow +
+// "Search" title, sticky pill at the top, live suggestions, one
+// result list). ?q= deep-links a query (mistake sheet, shared link);
+// ?surah=N scopes the search to one surah (from a surah page).
 import type { Metadata } from 'next';
 import SearchClient from '../components/SearchClient';
 import { Attribution } from '../components/HifzShared';
@@ -18,12 +19,16 @@ export const metadata: Metadata = {
 export default async function SearchPage({
   searchParams,
 }: {
-  searchParams?: Promise<{ q?: string }>;
+  searchParams?: Promise<{ q?: string; surah?: string }>;
 }) {
-  const q = (await searchParams)?.q ?? '';
+  const params = await searchParams;
+  const q = params?.q ?? '';
+  const surahRaw = Number(params?.surah ?? '');
+  const surahScopeId =
+    Number.isInteger(surahRaw) && surahRaw >= 1 && surahRaw <= 114 ? surahRaw : null;
   return (
     <main className="mx-auto w-full max-w-3xl pb-10">
-      <SearchClient initialQuery={q} />
+      <SearchClient initialQuery={q} surahScopeId={surahScopeId} />
       <div className="px-4 pt-6">
         <Attribution reciterName="Mishary Alafasy" />
       </div>

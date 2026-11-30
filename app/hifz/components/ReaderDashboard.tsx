@@ -549,7 +549,6 @@ const DASHBOARD_FEATURES: { label: string; href: string; icon: string }[] = [
   { label: 'My Progress', href: '/hifz/my-progress', icon: '📊' },
   { label: 'Mistakes overview', href: '/hifz/mistakes', icon: '⚠' },
   { label: 'Search', href: '/hifz/search', icon: '🔍' },
-  { label: 'Voice Search', href: '/hifz/voice-search', icon: '🎤' },
   { label: 'Memorize', href: '/hifz/memorize', icon: '📖' },
   { label: 'Goals', href: '/hifz/goals', icon: '🎯' },
   { label: 'Plans', href: '/hifz/plans', icon: '🗓' },

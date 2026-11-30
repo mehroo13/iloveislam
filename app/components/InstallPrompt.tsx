@@ -8,7 +8,7 @@ const TOOL_INSTALL_MESSAGES: Record<string, { message: string; emoji: string }> 
   '/hifz': { message: 'Install the Hifz coach for offline use', emoji: '' },
   '/hifz/recite': { message: 'Install the Hifz coach for offline use', emoji: '' },
   '/hifz/test': { message: 'Install the Hifz coach for offline use', emoji: '' },
-  '/hifz/voice-search': { message: 'Install the Hifz coach for offline use', emoji: '' },
+  '/hifz/search': { message: 'Install the Hifz coach for offline use', emoji: '' },
   '/hifz/plans': { message: 'Install the Hifz coach for offline use', emoji: '' },
   '/hifz/my-progress': { message: 'Install the Hifz coach for offline use', emoji: '' },
 };

@@ -36,7 +36,7 @@ const NETWORK_FIRST_ROUTES = [
   '/hifz',
   '/hifz/recite',
   '/hifz/test',
-  '/hifz/voice-search',
+  '/hifz/search',
   '/hifz/plans',
   '/hifz/my-progress',
   '/hifz/challenges',

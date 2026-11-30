@@ -6,7 +6,7 @@ import { MUSHAF_TOTAL_PAGES } from '../hifz/mushaf';
 // 2026-11-21). The old tool pages and blog redirect to /hifz and are NOT
 // listed. The legal pages, About and Contact ARE listed (2026-11-21 SEO /
 // AdSense fix — AdSense reviewers look for About, Contact, Privacy and
-// Terms). Interactive tool pages (/hifz/recite, /hifz/test, /hifz/voice-search,
+// Terms). Interactive tool pages (/hifz/recite, /hifz/test,
 // /hifz/search, /hifz/memorize, /hifz/goals, /hifz/my-progress) are noindex
 // by their own metadata, so they are not listed either — a sitemap must
 // never list a noindex URL (2026-11-27 Search Console fix).

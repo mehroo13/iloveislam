@@ -2,13 +2,15 @@
 // (2026-11-26, the "five" build: Recent Search History).
 //
 // Every search surface in the Hifz app reads and writes THIS store, so
-// there is exactly one recent-searches list wherever the user searches:
-//   - the reader's Search overlay (ReaderSearch) — records when the user
-//     taps a result (the honest trigger: they found what they wanted
-//     and jumped to it), never per keystroke or per debounced fetch;
-//   - the Search hub page (SearchClient) — records a submitted query;
-//   - Voice Search (VoiceSearchClient) — records a submitted query
-//     (typed or recited).
+// there is exactly one recent-searches list wherever the user searches.
+// Since the one-search rebuild (2026-11-30) there is exactly one
+// search component, and exactly ONE recording rule:
+//
+//   Record on submit AND on result tap — but ONLY when the search
+//   found something. A failed search, a 0-result search and a dead
+//   end are never recorded. Entries are truncated to 60 characters,
+//   so a pasted paragraph never becomes a giant chip.
+//
 // A row tap re-runs that query. Device-local only, like everything else
 // in the Hifz app — no account, no sync, nothing uploaded.
 //
@@ -22,20 +24,25 @@ export const RECENT_SEARCHES_KEY = 'ili_recent_searches_v1';
 /** Legacy key (SearchClient / VoiceSearchClient, cap 15) — import-only. */
 export const LEGACY_RECENT_SEARCHES_KEY = 'ili_hifz_recent_searches_v1';
 export const MAX_RECENT_SEARCHES = 25;
+/** A stored entry is never longer than this — a pasted paragraph
+ *  becomes a short chip, not a wall of text. */
+export const MAX_RECENT_SEARCH_LENGTH = 60;
 
 /** Event fired on window whenever the list changes, so a mounted
  *  search surface picks up a change made elsewhere without a reload
  *  (same pattern as the test-settings store). */
 export const RECENT_SEARCHES_EVENT = 'ili:recent-searches-changed';
 
-/** Normalise one stored entry: trimmed, non-empty strings only. */
+/** Normalise one stored entry: trimmed, non-empty strings only,
+ *  truncated to the display cap (an old over-long entry shrinks on
+ *  read, the same self-heal as the cap). */
 function clean(entries: unknown): string[] {
   if (!Array.isArray(entries)) return [];
   const seen = new Set<string>();
   const out: string[] = [];
   for (const x of entries) {
     if (typeof x !== 'string') continue;
-    const trimmed = x.trim();
+    const trimmed = x.trim().slice(0, MAX_RECENT_SEARCH_LENGTH).trim();
     if (!trimmed) continue;
     const lower = trimmed.toLowerCase();
     if (seen.has(lower)) continue;
@@ -98,10 +105,13 @@ function write(entries: string[]): string[] {
 }
 
 /** Record a search: most-recent-first, deduped (a repeat moves to the
- *  top, never duplicates), capped at 25. Empty queries are ignored.
- *  Returns the new list. */
-export function recordRecentSearch(query: string): string[] {
-  const trimmed = query.trim();
+ *  top, never duplicates), capped at 25, truncated to 60 characters.
+ *  Empty queries are ignored — and so is any query that found nothing
+ *  (`found === false`): failed and 0-result searches never enter the
+ *  history. Returns the new list. */
+export function recordRecentSearch(query: string, found = true): string[] {
+  if (!found) return loadRecentSearches();
+  const trimmed = query.trim().slice(0, MAX_RECENT_SEARCH_LENGTH).trim();
   if (!trimmed) return loadRecentSearches();
   const lower = trimmed.toLowerCase();
   const next = [

@@ -4938,15 +4938,18 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       />
 
       {/* Search screen (Step 3): full-screen overlay. A result jumps
-          the reader straight to its page. */}
+          the reader straight to its page — an ayah result lands
+          ANCHORED on the ayah (jumpToPage's third argument), never
+          on the top of the page. */}
       <ReaderSearch
         open={openModal === 'search'}
         onClose={() => setOpenModal(null)}
-        onSelectPage={(p, surahId) => {
+        onSelectPage={(p, surahId, ayah) => {
           setOpenModal(null);
-          jumpToPage(p, surahId);
+          jumpToPage(p, surahId, ayah);
         }}
         edition={edition}
+        currentSurahId={surahsOnMushafPageForEdition(visiblePage, edition)[0] ?? 1}
       />
 
       {/* Welcome / gift overlay (Step 4): closing returns to the

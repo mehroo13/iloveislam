@@ -30,7 +30,7 @@ const FULL_OFFLINE_TOOLS = [
 const LIMITED_OFFLINE_TOOLS = [
   '/hifz/recite',
   '/hifz/test',
-  '/hifz/voice-search',
+  '/hifz/search',
 ];
 
 const NEEDS_INTERNET_TOOLS: string[] = [];
