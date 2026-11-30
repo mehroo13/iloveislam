@@ -231,23 +231,37 @@ type ProgressTab = (typeof TABS)[number]['id'];
 
 /** Tarteel-style top bar for the progress hub: back arrow in a circle
  *  (left), our own I Love Islam logo mark centred, profile + settings
- *  (right). The logo is our own mark (public/logo.svg) — never Tarteel's. */
-function HubTopBar() {
+ *  (right). The logo is our own mark (public/logo.svg) — never Tarteel's.
+ *  Back unwinds one level (2026-11-30): on a non-Dashboard tab it
+ *  resets to the Dashboard tab (`unwind`); only on the Dashboard tab
+ *  does it go to the Features menu. */
+function HubTopBar({ unwind }: { unwind?: () => void }) {
   const t = useT();
+  const backChevron = (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M15 18l-6-6 6-6" />
+    </svg>
+  );
+  const backClass =
+    'flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[#111827] text-[#111827] hover:bg-white';
   return (
     <div className="flex items-center justify-between">
       {/* Back goes to the Features menu (the reader with the Dashboard
           open), not the bare reader home — fixed destination, never
           router.back(). */}
-      <Link
-        href="/?dashboard=1"
-        aria-label={t('rb.search.goBack')}
-        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[#111827] text-[#111827] hover:bg-white"
-      >
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M15 18l-6-6 6-6" />
-        </svg>
-      </Link>
+      {unwind ? (
+        <button type="button" aria-label={t('rb.search.goBack')} onClick={unwind} className={backClass}>
+          {backChevron}
+        </button>
+      ) : (
+        <Link
+          href="/?dashboard=1"
+          aria-label={t('rb.search.goBack')}
+          className={backClass}
+        >
+          {backChevron}
+        </Link>
+      )}
       <Link href="/" aria-label={`I Love Islam — ${t('nav.home')}`} className="shrink-0">
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src="/logo.svg" alt="I Love Islam" width={36} height={36} className="h-9 w-9" />
@@ -1105,7 +1119,7 @@ export default function MyProgressClient() {
 
   return (
     <div className="space-y-6">
-      <HubTopBar />
+      <HubTopBar unwind={tab !== 'dashboard' ? () => setTab('dashboard') : undefined} />
       {notice && (
         <p role="status" className="rounded-xl border border-[#E8EAED] bg-white px-4 py-3 text-sm text-[#6B7280]">
           {notice}
@@ -1529,7 +1543,7 @@ export default function MyProgressClient() {
                       {item.daysSincePeek === 0 ? t('rb.dash.todaySuffix') : t('rb.dash.daysAgo').replace('{n}', String(item.daysSincePeek)).replace('{unit}', item.daysSincePeek === 1 ? t('common.day') : t('common.days'))}
                     </span>
                     <Link
-                      href={surah ? `/hifz/${surah.slug}?mode=recite&ayah=${item.ayah}` : '/hifz'}
+                      href={surah ? `/hifz/recite?surah=${surah.slug}&ayah=${item.ayah}` : '/hifz'}
                       className="ml-auto font-semibold text-[#1FA36B] underline"
                     >
                       {t('prog.reviseNow')}
@@ -1554,7 +1568,7 @@ export default function MyProgressClient() {
                     {item.daysSincePractised} {item.daysSincePractised === 1 ? t('prog.dayAgo') : t('prog.daysAgo')}
                   </span>
                   <Link
-                    href={surah ? `/hifz/${surah.slug}?mode=recite&ayah=${item.ayah}` : '/hifz'}
+                    href={surah ? `/hifz/recite?surah=${surah.slug}&ayah=${item.ayah}` : '/hifz'}
                     className="ml-auto font-semibold text-[#1FA36B] underline"
                   >
                     {t('prog.reviseNow')}
@@ -1896,7 +1910,7 @@ export default function MyProgressClient() {
                     {t('rb.dash.difficultRow').replace('{a}', String(d.attempts)).replace('{times}', d.attempts === 1 ? t('common.time') : t('common.times')).replace('{b}', String(d.words)).replace('{words}', d.words === 1 ? t('ins.wordOne') : t('ins.wordMany')).replace('{date}', new Date(d.lastMistake).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }))}
                   </span>
                   {surah && (
-                    <Link href={`/hifz/${surah.slug}?mode=recite&ayah=${d.ayah}`} className="ml-auto font-semibold text-[#1FA36B] underline">
+                    <Link href={`/hifz/recite?surah=${surah.slug}&ayah=${d.ayah}`} className="ml-auto font-semibold text-[#1FA36B] underline">
                       {t('prog.reviseNow')}
                     </Link>
                   )}
@@ -1954,7 +1968,7 @@ export default function MyProgressClient() {
                     return (
                       <li key={`${m.surah}:${m.ayah}`}>
                         <Link
-                          href={surah ? `/hifz/${surah.slug}?mode=recite&ayah=${m.ayah}` : '/hifz'}
+                          href={surah ? `/hifz/recite?surah=${surah.slug}&ayah=${m.ayah}` : '/hifz'}
                           className="inline-flex min-h-11 items-center justify-center rounded-full bg-[#E4FFF2] px-3 py-1.5 text-sm font-semibold text-[#1FA36B] hover:underline"
                         >
                           {surah ? surah.name : `Surah ${m.surah}`} {m.surah}:{m.ayah}

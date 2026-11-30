@@ -24,6 +24,7 @@ import { getJuz } from '../juz';
 import { saveBestTestPct } from '../badges';
 import { loadTestSessions, saveTestSession, loadInProgressTest, saveInProgressTest, clearInProgressTest, type TestSessionRecord, type InProgressTest } from '../lib/mode';
 import { RangeWheel, type RangeSelection } from './SharedSheets';
+import { setPageBackHandler } from './HifzShared';
 import { useT } from '../lib/i18n';
 import { playTestFeedback } from '../lib/sounds';
 import { loadTestSettings, saveTestSettings } from '../lib/test-settings';
@@ -87,6 +88,45 @@ export default function TestClient() {
   const [moreOpen, setMoreOpen] = useState(false);
   const [ranges, setRanges] = useState<RangeSelection[]>([]);
   const [phase, setPhase] = useState<Phase>('setup');
+  // Back unwinds one level (2026-11-30): the page-level back button
+  // lives in test/page.tsx, above this component, so the unwind is
+  // registered with BackToReader (see HifzShared). First press
+  // closes the "More settings" row, then ends the test back to the
+  // setup screen (an unfinished test stays resumable from setup);
+  // only at setup does Back go to the Features menu.
+  const backOwnerRef = useRef({});
+  const backRef = useRef<() => boolean>(() => false);
+  backRef.current = () => {
+    if (moreOpen) {
+      setMoreOpen(false);
+      return true;
+    }
+    if (phase !== 'setup') {
+      // A mark-flash advance pending (900ms) would yank setup back
+      // to the next question / done screen — cancel it first.
+      if (advanceRef.current) {
+        clearTimeout(advanceRef.current);
+        advanceRef.current = null;
+      }
+      setPhase('setup');
+      // The in-progress test was persisted while testing; refresh
+      // the setup screen's resume card from the store, so Back
+      // leaves the test resumable in this same mount (not only
+      // after a reload).
+      try {
+        setUnfinished(loadInProgressTest());
+      } catch {
+        /* store unreadable — no resume card */
+      }
+      return true;
+    }
+    return false;
+  };
+  useEffect(() => {
+    const owner = backOwnerRef.current;
+    setPageBackHandler(owner, () => backRef.current());
+    return () => setPageBackHandler(owner, null);
+  }, []);
   const [questions, setQuestions] = useState<TestQuestion[]>([]);
   const [idx, setIdx] = useState(0);
   const [results, setResults] = useState<boolean[]>([]);
@@ -757,7 +797,7 @@ export default function TestClient() {
                   <span className="block mt-0.5 leading-relaxed text-[#5b6b62]">{ins.body}</span>
                   {surah && ins.ayah && (
                     <Link
-                      href={`/hifz/${surah.slug}?mode=recite&ayah=${ins.ayah}`}
+                      href={`/hifz/recite?surah=${surah.slug}&ayah=${ins.ayah}`}
                       className="mt-1 inline-block font-semibold text-[#1FA36B] underline"
                     >
                       {t('test.reciteCoach')}
@@ -789,7 +829,7 @@ export default function TestClient() {
                       {q.span > 1 ? `–${q.ayah + q.span - 1}` : ''}
                     </span>
                     <Link
-                      href={surah ? `/hifz/${surah.slug}?mode=recite&ayah=${q.ayah}` : '/hifz'}
+                      href={surah ? `/hifz/recite?surah=${surah.slug}&ayah=${q.ayah}` : '/hifz'}
                       className="ml-auto font-semibold text-[#1FA36B] underline"
                     >
                       {t('test.reciteCoach')}
@@ -816,7 +856,7 @@ export default function TestClient() {
                   {q.span > 1 ? `–${q.ayah + q.span - 1}` : ''}
                 </span>
                 <Link
-                  href={surah ? `/hifz/${surah.slug}?mode=recite&ayah=${q.ayah}` : '/hifz'}
+                  href={surah ? `/hifz/recite?surah=${surah.slug}&ayah=${q.ayah}` : '/hifz'}
                   className="ml-auto font-semibold text-[#1FA36B] underline"
                 >
                   {t('test.reciteCoach')}
@@ -1430,7 +1470,7 @@ export default function TestClient() {
                 <span className="block mt-0.5 leading-relaxed text-[#5b6b62]">{ins.body}</span>
                 {surah && ins.ayah && (
                   <Link
-                    href={`/hifz/${surah.slug}?mode=recite&ayah=${ins.ayah}`}
+                    href={`/hifz/recite?surah=${surah.slug}&ayah=${ins.ayah}`}
                     className="mt-1 inline-block font-semibold text-[#1FA36B] underline"
                   >
                     {t('test.reciteCoach')}

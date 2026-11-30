@@ -1,14 +1,16 @@
 // app/hifz/components/AyahClient.tsx — the per-ayah study page island (spec §4.3).
 // Server page fetches the verse + word-by-word; this island owns translation
-// picking, audio, tafsir (only in Tafsir mode), word display and the coach
-// scoped to this one ayah (dynamic import, only when opened).
+// picking, audio, tafsir (only in Tafsir mode) and word display. The coach
+// lives on ONE screen (/hifz/recite) — every recite entry here navigates
+// there; no inline coach is mounted on this page (the old green inline
+// coach was deleted 2026-11-30).
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import dynamic from 'next/dynamic';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import {
-  API, AUDIO_BASE, TRANSLATIONS, RECITERS, TAFSIRS, TAFSIR_ID, KHATTAB_TRANSLATION_ID, groupByLanguage, cleanTranslationText, cleanIndopak, verseText, translationLangDir, translationLangTag,
+  API, AUDIO_BASE, TRANSLATIONS, RECITERS, TAFSIRS, TAFSIR_ID, KHATTAB_TRANSLATION_ID, groupByLanguage, cleanTranslationText, verseText, translationLangDir, translationLangTag,
   type Verse,
 } from '../../quran/lib';
 import type { HifzSurah } from '../surahs';
@@ -20,12 +22,9 @@ import TafsirBlock from './TafsirBlock';
 import SearchablePicker from './SearchablePicker';
 import SimilarVerses from './SimilarVerses';
 import { useT } from '../lib/i18n';
-import type { CoachAyah } from './RecitationCoach';
 import type { WordInfo } from '../lib/fetch';
 import { pairWords } from '../lib/fetch';
 import { MODE_EVENT, saveMode, type HifzMode } from '../lib/mode';
-
-const RecitationCoach = dynamic(() => import('./RecitationCoach'), { ssr: false });
 
 const TAFSIR_KEY = 'ili_hifz_tafsir_v1';
 /** Exported so the Tafsir screen writes the same key AyahClient reads. */
@@ -39,7 +38,6 @@ export default function AyahClient({
   initialVerse,
   initialWords,
   initialTafsir,
-  coachOpen: initialCoachOpen = false,
   prevKey,
   nextKey,
 }: {
@@ -48,11 +46,11 @@ export default function AyahClient({
   initialVerse: Verse;
   initialWords: WordInfo[];
   initialTafsir: string;
-  coachOpen?: boolean;
   prevKey: string | null;
   nextKey: string | null;
 }) {
   const t = useT();
+  const router = useRouter();
   const [verse, setVerse] = useState<Verse>(initialVerse);
   const [translationId, setTranslationId] = useState(20);
   const [reciterId, setReciterId] = useState(7);
@@ -60,14 +58,33 @@ export default function AyahClient({
   const translationGroups = useMemo(() => groupByLanguage(TRANSLATIONS), []);
   const tafsirGroups = useMemo(() => groupByLanguage(TAFSIRS), []);
   const [viewMode, setViewMode] = useState<ViewMode>('translation');
-  const [coachOpen, setCoachOpen] = useState(initialCoachOpen);
   const [script, setScript] = useScriptPref();
 
-  /* ?mode=recite is read client-side so the server page stays static. */
+  /* ?mode=recite is read client-side so the server page stays static.
+   * The coach lives on /hifz/recite: go there (REPLACE, not push — the
+   * ?mode=recite URL is an intermediate redirect, not a page; pushing
+   * it leaves it in history, so Back from the coach lands back on it
+   * and it redirects forward again). from=surah:<slug> so the coach's
+   * back arrow returns to the surah page. Safety net (2026-11-28,
+   * Issue 3): if we are still here a moment later, hard-navigate. */
   useEffect(() => {
+    let fallback: number | undefined;
     try {
       if (new URLSearchParams(window.location.search).get('mode') === 'recite') {
-        setCoachOpen(true);
+        saveMode('recite');
+        router.replace(`/hifz/recite?surah=${surah.slug}&ayah=${ayah}&from=surah%3A${surah.slug}`);
+        fallback = window.setTimeout(() => {
+          try {
+            if (new URLSearchParams(window.location.search).get('mode') === 'recite') {
+              window.location.assign(`/hifz/recite?surah=${surah.slug}&ayah=${ayah}&from=surah%3A${surah.slug}`);
+            }
+          } catch {
+            /* ignore */
+          }
+        }, 2500);
+        return () => {
+          if (fallback !== undefined) window.clearTimeout(fallback);
+        };
       }
     } catch {
       /* ignore */
@@ -262,22 +279,21 @@ export default function AyahClient({
   }, [stopWbwSeq]);
 
   /* Floating mode switcher (Stage 4): apply mode changes in place.
-     Closing the coach unmounts it, which aborts any live mic session
-     (Stage 3 cleanup); Listen stops this ayah's audio first. Memorise
-     and Test are not handled here — the switcher navigates to the surah
-     reader (?mode=memorise) or /hifz/test instead. */
+     Recite navigates to /hifz/recite (no inline coach on this page
+     since 2026-11-30); Listen stops this ayah's audio first, then
+     plays it. Memorise and Test are not handled here — the switcher
+     navigates to the surah reader (?mode=memorise) or /hifz/test
+     instead. */
   const applyModeRef = useRef<(mode: HifzMode) => void>(() => {});
   applyModeRef.current = (mode: HifzMode) => {
     if (mode === 'reading') {
       stopAudio();
-      setCoachOpen(false);
       saveMode('reading');
     } else if (mode === 'recite') {
       stopAudio();
-      setCoachOpen(true);
       saveMode('recite');
+      router.push(`/hifz/recite?surah=${surah.slug}&ayah=${ayah}&from=surah%3A${surah.slug}`);
     } else if (mode === 'listen') {
-      setCoachOpen(false);
       saveMode('listen');
       playAudio();
     }
@@ -350,19 +366,6 @@ export default function AyahClient({
       /* ignore */
     }
   };
-
-  const coachAyahs: CoachAyah[] = [
-    {
-      surah: surah.id,
-      ayah,
-      text: cleanIndopak(verse.text_indopak),
-      // Uthmani side for the engine + the REF->display alignment
-      // (word-numbering fix 2a).
-      uthmaniText: verse.text_uthmani,
-      translation,
-      audioUrl: verse.audio?.url,
-    },
-  ];
 
   return (
     <div>
@@ -573,26 +576,14 @@ export default function AyahClient({
       {/* Similar verses (mutashabihat) — derived from the Quran text itself. */}
       <SimilarVerses surah={surah.id} ayah={ayah} ayahText={verse.text_indopak} />
 
-      {/* Coach, scoped to this ayah */}
-      {coachOpen && (
-        <div className="mt-6 text-[#1C2420]">
-          <RecitationCoach
-            surah={surah.id}
-            surahName={surah.name}
-            ayahs={coachAyahs}
-            initialAyahIndex={0}
-            initialReciterId={reciterId}
-          />
-        </div>
-      )}
-      {!coachOpen && (
-        <Link
-          href={`/hifz/recite?surah=${surah.slug}&ayah=${ayah}`}
-          className="min-h-11 mt-6 inline-flex items-center gap-2 rounded-full bg-[#102E26] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#1FA36B]"
-        >
-          <ToolIcon name="mic" className="h-4 w-4" /> {t('ayah.reciteWithCoach')}
-        </Link>
-      )}
+      {/* Coach, on its own screen — this link is the only recite entry
+          here (the old inline coach was deleted 2026-11-30). */}
+      <Link
+        href={`/hifz/recite?surah=${surah.slug}&ayah=${ayah}`}
+        className="min-h-11 mt-6 inline-flex items-center gap-2 rounded-full bg-[#102E26] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#1FA36B]"
+      >
+        <ToolIcon name="mic" className="h-4 w-4" /> {t('ayah.reciteWithCoach')}
+      </Link>
 
       {/* Prev / next ayah */}
       <nav aria-label={t('ayah.prevNext')} className="mt-8 flex flex-wrap justify-between gap-2">

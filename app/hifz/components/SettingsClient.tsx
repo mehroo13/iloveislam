@@ -26,6 +26,7 @@ import { applyReaderTheme, type StoredTheme } from '../lib/reader-theme';
 import { writeListenSpeed, LISTEN_KEY, LISTEN_SPEEDS } from '../lib/listen-speed';
 import { SoundEffectPicker } from './SettingsScreens';
 import SearchablePicker from './SearchablePicker';
+import { setPageBackHandler } from './HifzShared';
 import {
   RECITERS, TRANSLATIONS, TAFSIRS, TAFSIR_ID, groupByLanguage,
   reciterName, tafsirName, translationName,
@@ -307,6 +308,25 @@ export default function SettingsClient() {
   const [settings, setSettings] = useState<HifzSettings | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
+  // Back unwinds one level (2026-11-30): the page-level back button
+  // is SettingsHeader in settings/page.tsx, above this component, so
+  // the unwind is registered with BackToReader (see HifzShared).
+  // First press closes the open panel (every expandable row); only
+  // with no panel open does Back go to the Features menu.
+  const backOwnerRef = useRef({});
+  const backRef = useRef<() => boolean>(() => false);
+  backRef.current = () => {
+    if (open !== null) {
+      setOpen(null);
+      return true;
+    }
+    return false;
+  };
+  useEffect(() => {
+    const owner = backOwnerRef.current;
+    setPageBackHandler(owner, () => backRef.current());
+    return () => setPageBackHandler(owner, null);
+  }, []);
   // Fix 2: deep link — /hifz/settings?section=reminders opens the real
   // Reminders section on arrival (the My Progress bell links here).
   // Read from window.location on mount (client-only; no Suspense

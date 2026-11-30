@@ -22,6 +22,7 @@ import { loadSimilarWordSet } from '../lib/similar-phrases';
 import { writeReaderSavedPos } from '../lib/reader-position';
 import { MODE_EVENT, ayahKeyForRevealedWord, lastReadSlug, requestMode, saveMode, type HifzMode } from '../lib/mode';
 import MushafPageFrame, { MUSHAF_PAGE_WIDTH } from './MushafPageFrame';
+import { BackToReader } from './HifzShared';
 import { MushafTopBar, MushafBottomBar, ReaderSheet } from './MushafReader';
 import SurahList from './SurahList';
 import { useT } from '../lib/i18n';
@@ -454,6 +455,14 @@ export default function MushafPageView({
 
   return (
     <div>
+      {/* Back (2026-11-30): the single-page view had no on-screen
+          back button at all — it goes to the continuous reader
+          (/hifz/mushaf), the home surface this page is a sub-screen
+          of. Not sticky: it scrolls away with the page, like the
+          back button on every other feature screen. */}
+      <div className="pb-2 pt-3">
+        <BackToReader href="/hifz/mushaf" />
+      </div>
       {/* Tarteel-clean top bar (sticky): hamburger | centre location
           pill | bookmark / search / settings. No gift icon (Premium
           affordance). Hide, zoom, script and tajweed controls

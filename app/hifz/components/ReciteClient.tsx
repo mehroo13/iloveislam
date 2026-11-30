@@ -360,12 +360,24 @@ export default function ReciteClient({
   // Back destination (2026-11-28, Issue 2): the coach returns to where
   // the user came from — Home (/) from Practice Mode, the surah page
   // from a surah-page entry, the mistakes overview from a practise /
-  // drill entry, the Features menu otherwise. The `from` value comes
-  // from the URL, so only these exact shapes are honoured; anything
-  // else falls back to the Features menu.
+  // drill entry, the search results from a search entry
+  // (`from=search:<query>`, URL-encoded by UnifiedSearch), the
+  // Features menu otherwise. The `from` value comes from the URL, so
+  // only these exact shapes are honoured; anything else falls back
+  // to the Features menu.
   const backHref = (() => {
     if (from === 'home') return '/';
     if (from === 'mistakes') return '/hifz/mistakes';
+    if (from?.startsWith('search:')) {
+      const raw = from.slice('search:'.length);
+      try {
+        const decoded = decodeURIComponent(raw);
+        if (decoded) return `/hifz/search?q=${encodeURIComponent(decoded)}`;
+      } catch {
+        /* malformed — fall through to the bare search page */
+      }
+      return '/hifz/search';
+    }
     if (from?.startsWith('surah:')) {
       const slug = from.slice('surah:'.length);
       if (/^[a-z0-9-]+$/.test(slug) && ALL_SURAHS.some((s) => s.slug === slug)) return `/hifz/${slug}`;
@@ -377,9 +389,11 @@ export default function ReciteClient({
       ? 'Back to Home'
       : backHref === '/hifz/mistakes'
         ? 'Back to mistakes'
-        : backHref.startsWith('/hifz/')
-          ? 'Back to surah'
-          : 'Back to Features';
+        : backHref.startsWith('/hifz/search')
+          ? 'Back to search'
+          : backHref.startsWith('/hifz/')
+            ? 'Back to surah'
+            : 'Back to Features';
 
   const fetchAyah = useCallback(async (s: HifzSurah, a: number) => {
     const run = runRef.current + 1;

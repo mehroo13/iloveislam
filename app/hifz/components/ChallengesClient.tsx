@@ -348,7 +348,7 @@ export default function ChallengesClient() {
                       {t('chal.did5')}
                     </button>
                     <Link
-                      href={`/hifz/${ALL_SURAHS.find((s) => s.id === c.surahId)?.slug ?? 'al-fatihah'}?mode=recite`}
+                      href={`/hifz/recite?surah=${ALL_SURAHS.find((s) => s.id === c.surahId)?.slug ?? 'al-fatihah'}&ayah=1`}
                       className="inline-flex min-h-11 items-center justify-center rounded-full border border-[#E5E7EB] px-4 py-2 text-sm font-semibold hover:border-[#1FA36B]"
                     >
                       {t('chal.reciteCoach')}

@@ -398,6 +398,17 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
   /* One modal open at a time (Phase 1): opening any modal closes
    * all others. */
   const [openModal, setOpenModal] = useState<ReaderModal | null>(null);
+  /** Query carried by the current `?search=` entry, if any — the
+   *  overlay re-opens with this query on Back/Forward/direct load.
+   *  `undefined` = no search param. (Overlay Back redesign,
+   *  2026-11-30: the overlay pushes real history entries — see
+   *  syncSearchFromUrl / openSearch / closeSearch below.) */
+  const [searchRestoreQuery, setSearchRestoreQuery] = useState<string | undefined>(undefined);
+  /** True once THIS session has pushed a search entry (open/submit/
+   *  tap). Guards the overlay back arrow: only router.back() when
+   *  there is an in-session entry to pop — a direct load of
+   *  `/?search=…` must never back the user out of the site. */
+  const searchEntryPushedRef = useRef(false);
   /* Practice-mode sheet (R2 fix, 2026-11-26): the "/" reader had no
    * Practice mode button — the 5-mode switcher lived only in
    * MushafBottomBar (/hifz/mushaf), so Quran Text (the default
@@ -509,6 +520,66 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  /** Open/close the search overlay from the URL, and re-run its
+   *  query (overlay Back redesign, 2026-11-30). Runs on mount
+   *  (direct load / refresh on `/?search=…`) and on every popstate
+   *  (Back/Forward through the search entries). NEVER pushes —
+   *  pushing here would corrupt the Back chain (a restore that
+   *  pushes makes the user's Back press land on a duplicate entry).
+   *  Declared immediately after the ?dashboard=1 effect, so the
+   *  search wins if both params ever co-occur. The dashboard effect
+   *  above strips only `dashboard` (rest preserved), so a
+   *  `/?dashboard=1&search=…` URL still reaches here intact. */
+  const syncSearchFromUrl = useCallback(() => {
+    const q = new URLSearchParams(window.location.search).get('search');
+    if (q === null) {
+      setSearchRestoreQuery(undefined);
+      setOpenModal((cur) => (cur === 'search' ? null : cur));
+      return;
+    }
+    setSearchRestoreQuery(q); // '' = bare `/?search` → empty overlay
+    setOpenModal('search');
+  }, []);
+  useEffect(() => {
+    syncSearchFromUrl(); // mount: direct load / refresh
+    window.addEventListener('popstate', syncSearchFromUrl);
+    return () => window.removeEventListener('popstate', syncSearchFromUrl);
+  }, [syncSearchFromUrl]);
+  /** Open the search overlay AND push its history entry: a bare
+   *  `/?search`, so Back with the overlay open (nothing tapped)
+   *  closes the overlay instead of leaving the reader. No duplicate
+   *  push when the URL already carries a search entry (e.g.
+   *  reopening after Back landed on one). */
+  const openSearch = useCallback(() => {
+    setOpenModal('search');
+    if (typeof window !== 'undefined' &&
+        !new URLSearchParams(window.location.search).has('search')) {
+      searchEntryPushedRef.current = true;
+      void router.push('/?search', { scroll: false });
+    }
+  }, [router]);
+  /** Close the search overlay. The entry this session pushed is on
+   *  top: pop it, and the popstate listener closes the overlay.
+   *  Direct-load / refresh (no in-session entry): just close and
+   *  strip the param — never back() out of the site. The strip is a
+   *  plain history.replaceState, NOT router.replace: measured
+   *  2026-11-30, router.replace('/', {scroll:false}) resolves but
+   *  leaves the URL on /?search=… (Next no-ops this same-route param
+   *  strip). replaceState is exact here — the overlay is already
+   *  closed via state, `/` is static with no searchParams to fetch,
+   *  and replaceState fires no popstate, so no restore loop. Same
+   *  precedent as the ?dashboard=1 strip above. */
+  const closeSearch = useCallback(() => {
+    if (searchEntryPushedRef.current) {
+      router.back();
+      return;
+    }
+    setOpenModal(null);
+    if (typeof window !== 'undefined' &&
+        new URLSearchParams(window.location.search).has('search')) {
+      window.history.replaceState(null, '', '/');
+    }
+  }, [router]);
   /* Settings subtree: the reader's translation + tafsir (Settings →
    * Translations / Tafsir). Defaults equal the reader's behaviour
    * before the screens existed (Khattab; Ibn Kathir Abridged). */
@@ -4501,7 +4572,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
           <button
             type="button"
             aria-label="Search"
-            onClick={() => setOpenModal('search')}
+            onClick={openSearch}
             className="flex h-9 w-9 items-center justify-center"
           >
             <IconSearch />
@@ -4940,10 +5011,17 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       {/* Search screen (Step 3): full-screen overlay. A result jumps
           the reader straight to its page — an ayah result lands
           ANCHORED on the ayah (jumpToPage's third argument), never
-          on the top of the page. */}
+          on the top of the page. The overlay's back arrow is
+          closeSearch (router.back() when this session pushed a search
+          entry, else close + strip the param); a result tap pushes
+          the search entry and then the jumped entry (see
+          UnifiedSearch), so browser Back re-opens the overlay with
+          the results. initialQuery is the ?search= restore query —
+          the overlay re-runs it on Back/Forward/direct load. */}
       <ReaderSearch
         open={openModal === 'search'}
-        onClose={() => setOpenModal(null)}
+        onClose={closeSearch}
+        initialQuery={searchRestoreQuery}
         onSelectPage={(p, surahId, ayah) => {
           setOpenModal(null);
           jumpToPage(p, surahId, ayah);

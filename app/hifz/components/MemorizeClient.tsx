@@ -4,12 +4,13 @@
 // reveal practice picker + Test Mode entry. All free, all on-device.
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ALL_SURAHS, getSurahById } from '../surahs';
 import { SURAH_FIRST_PAGE, SURAH_LAST_PAGE } from '../mushaf';
 import { JUZ_PAGES } from '../juz';
 import { loadProgress, type HifzProgress } from '../progress';
+import { setPageBackHandler } from './HifzShared';
 import { useT } from '../lib/i18n';
 
 type Tab = 'chapter' | 'juz' | 'hizb';
@@ -27,6 +28,30 @@ export default function MemorizeClient() {
   const [expanded, setExpanded] = useState<number | null>(null);
   const [practiceSurah, setPracticeSurah] = useState(2);
   const t = useT();
+  // Back unwinds one level (2026-11-30): the page-level back button
+  // lives in memorize/page.tsx, above this component, so the unwind
+  // is registered with BackToReader (see HifzShared). First press
+  // collapses an expanded surah row, then resets the Juz/Hizb tab
+  // to Chapter; only at the top level does Back go to the Features
+  // menu.
+  const backOwnerRef = useRef({});
+  const backRef = useRef<() => boolean>(() => false);
+  backRef.current = () => {
+    if (expanded !== null) {
+      setExpanded(null);
+      return true;
+    }
+    if (tab !== 'chapter') {
+      setTab('chapter');
+      return true;
+    }
+    return false;
+  };
+  useEffect(() => {
+    const owner = backOwnerRef.current;
+    setPageBackHandler(owner, () => backRef.current());
+    return () => setPageBackHandler(owner, null);
+  }, []);
 
   useEffect(() => {
     try {
@@ -226,7 +251,7 @@ export default function MemorizeClient() {
                       ))}
                       <li>
                         <Link
-                          href={`/hifz/${s.slug}?mode=recite`}
+                          href={`/hifz/recite?surah=${s.slug}&ayah=1`}
                           className="mt-1 block rounded-lg bg-[#102E26] px-3 py-2 text-center text-sm font-semibold text-white hover:bg-[#1FA36B]"
                         >
                           {t('mem.reciteCoach').replace('{name}', s.name)}

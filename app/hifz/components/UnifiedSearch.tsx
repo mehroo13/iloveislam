@@ -37,10 +37,15 @@
 // query in the URL (/hifz/search?q=…) — every submit syncs it, and
 // every jump tap leaves it in history before leaving for the coach —
 // so browser Back lands on a URL that re-runs the search instead of
-// the empty state. The overlay has no URL (it lives over the reader),
-// so it never touches history; the rule is hub-only. Same-route
-// Back/Forward (one search to another) re-runs from the ?q= prop.
-// No intermediate URL redirects forward again — there is no loop.
+// the empty state. The reader overlay does the same on its own param
+// (/?search=…, 2026-11-30 overlay redesign): push at open (bare
+// /?search), push at submit (/?search=<q>), and at tap push the
+// search entry first and then the jumped reader (bare /) — the tap
+// MUST produce two entries, in order, or Back has nothing to land
+// on. The restore never pushes (a restore that pushes corrupts the
+// Back chain). Same-route Back/Forward (one search to another)
+// re-runs from the ?q= / initialQuery prop. No intermediate URL
+// redirects forward again — there is no loop.
 //
 // Overlong queries (route answers `tooLong`, never a 400) show an
 // honest "too long" message and are never recorded as recents.
@@ -227,12 +232,11 @@ export default function UnifiedSearch({
   const scopeSurah = surahScopeId != null ? getSurahById(surahScopeId) : undefined;
   const ctxSurahId = surahScopeId ?? contextSurahId ?? undefined;
 
-  // Latest-query refs, so the ?q= restore effect below can compare
+  // Latest-query ref, so the ?q= restore effect below can compare
   // the incoming prop against what is already on screen without
   // re-running on every keystroke (q changes as you type).
   const qRef = useRef(q);
   qRef.current = q;
-  const lastInitialQueryRef = useRef(initialQuery ?? '');
 
   /** Hub only: the URL that re-runs this query (the surah scope
    *  rides along, so a scoped search restores scoped). */
@@ -304,6 +308,43 @@ export default function UnifiedSearch({
       router.push(dest);
     },
     [isHub, router, searchUrlFor],
+  );
+
+  /** Overlay only: the URL that re-opens this query's results. */
+  const overlaySearchUrlFor = useCallback(
+    (query: string) => `/?search=${encodeURIComponent(query)}`,
+    [],
+  );
+
+  /** Overlay only: make sure a search entry for this query sits in
+   *  history BEFORE the jumped entry (see the header note). No-op
+   *  when the URL already carries this query (a submit already
+   *  pushed it). Waits for the navigation to commit — the same 50ms
+   *  poll / 1.5s cap as leaveSearchFor, for the same reason
+   *  (2026-11-30 lesson: a destination push can supersede a search
+   *  push before its entry is usable). Resolves on the cap
+   *  regardless, so a stall never strands the tap. */
+  const ensureOverlaySearchEntry = useCallback(
+    (query: string): Promise<void> => {
+      if (isHub || typeof window === 'undefined') return Promise.resolve();
+      if (new URLSearchParams(window.location.search).get('search') === query) return Promise.resolve();
+      void router.push(overlaySearchUrlFor(query), { scroll: false });
+      return new Promise((resolve) => {
+        const started = Date.now();
+        const checkCommitted = () => {
+          if (
+            new URLSearchParams(window.location.search).get('search') === query ||
+            Date.now() - started > 1500
+          ) {
+            resolve();
+            return;
+          }
+          window.setTimeout(checkCommitted, 50);
+        };
+        window.setTimeout(checkCommitted, 50);
+      });
+    },
+    [isHub, router, overlaySearchUrlFor],
   );
 
   // Edition: the overlay passes the reader's; the hub reads the
@@ -405,10 +446,21 @@ export default function UnifiedSearch({
             sub,
             go: go(() => {
               if (isHub) {
-                leaveSearchFor(query, `/hifz/recite?surah=${s.slug}&ayah=${ayah}`);
+                // The coach's back arrow returns to these results:
+                // carry the query as from=search:<query> (encoded —
+                // the query itself may contain & or =).
+                leaveSearchFor(query, `/hifz/recite?surah=${s.slug}&ayah=${ayah}&from=search:${encodeURIComponent(query)}`);
               } else if (onSelectPage) {
                 return (async () => {
                   const page = await resolveAyahPage(s.id, ayah);
+                  // Overlay: search entry first (no-op if the submit
+                  // already pushed it), then the jumped-reader entry,
+                  // then the in-place jump. The `/` push is what makes
+                  // Back land on the search entry instead of leaving
+                  // the reader — without it the tap jumps in place on
+                  // the search entry and Back pops the search itself.
+                  await ensureOverlaySearchEntry(query);
+                  void router.push('/', { scroll: false });
                   onSelectPage(page ?? surahFirstPageForEdition(edition)[s.id] ?? 1, s.id, `${s.id}:${ayah}`);
                 })();
               }
@@ -423,10 +475,12 @@ export default function UnifiedSearch({
           label: `Surah ${s.name}`,
           sub: `${s.ayahCount} ayahs · Starts on Mushaf page ${firstPage[s.id] ?? '?'}`,
           note: jump.fuzzy ? t('search.didYouMean').replace('{s}', `Surah ${s.name}`) : undefined,
-          go: go(() => {
+          go: go(async () => {
             if (isHub) {
               leaveSearchFor(query, `/hifz/${s.slug}`);
             } else if (onSelectPage) {
+              await ensureOverlaySearchEntry(query);
+              void router.push('/', { scroll: false });
               onSelectPage(firstPage[s.id] ?? 1, s.id, `${s.id}:1`);
             }
           }),
@@ -443,10 +497,12 @@ export default function UnifiedSearch({
             key: `pg-${n}`,
             label: `Mushaf page ${n}`,
             sub: names || 'Mushaf page',
-            go: go(() => {
+            go: go(async () => {
               if (isHub) {
                 leaveSearchFor(query, `/hifz/mushaf?page=${n}`);
               } else if (onSelectPage) {
+                await ensureOverlaySearchEntry(query);
+                void router.push('/', { scroll: false });
                 onSelectPage(n);
               }
             }),
@@ -462,17 +518,19 @@ export default function UnifiedSearch({
           key: `juz-${n}`,
           label: `Juz ${n}`,
           sub: juzInfo ? `${juzInfo.totalAyahs} ayahs · Starts on page ${firstPage}` : 'Open this Juz',
-          go: go(() => {
+          go: go(async () => {
             if (isHub) {
               leaveSearchFor(query, `/hifz/juz/${n}`);
             } else if (onSelectPage) {
+              await ensureOverlaySearchEntry(query);
+              void router.push('/', { scroll: false });
               onSelectPage(firstPage, undefined, seg ? `${seg.surahId}:${seg.fromAyah}` : null);
             }
           }),
         },
       ];
     },
-    [edition, isHub, leaveSearchFor, onSelectPage, recordFound, resolveAyahPage, t],
+    [edition, isHub, leaveSearchFor, onSelectPage, recordFound, resolveAyahPage, t, ensureOverlaySearchEntry, router],
   );
 
   /** Word search through the one backend. Returns the rows, the
@@ -508,12 +566,22 @@ export default function UnifiedSearch({
 
   /** Full search (submit): jump card first, then ayah rows. */
   const runSearch = useCallback(
-    async (query: string) => {
+    async (query: string, opts?: { fromRestore?: boolean }) => {
       const queryTrim = query.trim();
       if (!queryTrim) return;
       // Hub: the submitted query goes in the URL, so Back from the
       // coach lands on a URL that re-runs it (see the header note).
       syncSearchUrl(queryTrim);
+      // Overlay: push the submitted query, so Back from the tap
+      // lands on it. Skipped on restore calls (mount / ?q= effect):
+      // restoring must never push, and the guard below already skips
+      // when the URL carries it. PUSH, not replace, mirroring the
+      // hub: Back then walks one search to the previous one instead
+      // of skipping earlier queries.
+      if (!isHub && !opts?.fromRestore && typeof window !== 'undefined' &&
+          new URLSearchParams(window.location.search).get('search') !== queryTrim) {
+        void router.push(overlaySearchUrlFor(queryTrim), { scroll: false });
+      }
       setLoading(true);
       setError(null);
       setSubmitted(true);
@@ -625,7 +693,7 @@ export default function UnifiedSearch({
         setLoading(false);
       }
     },
-    [ctxSurahId, fetchWords, getTranslationId, jumpActions, recordFound, syncSearchUrl, t],
+    [ctxSurahId, fetchWords, getTranslationId, jumpActions, recordFound, syncSearchUrl, t, overlaySearchUrlFor, router],
   );
 
   // Live suggestions as you type (debounced): jump cards, reference
@@ -687,14 +755,19 @@ export default function UnifiedSearch({
   // the empty state. The guard against re-running the query already
   // on screen is what stops the URL sync in runSearch from looping:
   // syncing pushes ?q=<the query just run>, which arrives here with
-  // next === q and is skipped. The overlay never receives an
-  // initialQuery, so this is hub-only in practice.
+  // next === q and is skipped. (There is deliberately NO separate
+  // "last prop value" guard: the effect only runs when initialQuery
+  // changes, and the on-screen query is the comparison that matters
+  // — a prop-only guard would treat '' as unchanged and leave stale
+  // results on the bare entry after Back, 2026-11-30.) The overlay
+  // receives the same prop as initialQuery from ReaderScreen's
+  // ?search= restore, so this effect is the overlay's Back/Forward
+  // restore too — with fromRestore so a restore never pushes (a
+  // restore that pushes would corrupt the Back chain).
   const runSearchRef = useRef(runSearch);
   runSearchRef.current = runSearch;
   useEffect(() => {
     const next = (initialQuery ?? '').trim();
-    if (next === lastInitialQueryRef.current) return;
-    lastInitialQueryRef.current = next;
     if (!next) {
       if (qRef.current.trim() === '') return;
       setQ('');
@@ -711,14 +784,14 @@ export default function UnifiedSearch({
     }
     if (next === qRef.current.trim()) return;
     setQ(next);
-    void runSearchRef.current(next);
+    void runSearchRef.current(next, { fromRestore: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialQuery]);
 
   useEffect(() => {
     if (initialRanRef.current) return;
     initialRanRef.current = true;
-    if (initialQuery && initialQuery.trim()) void runSearch(initialQuery.trim());
+    if (initialQuery && initialQuery.trim()) void runSearch(initialQuery.trim(), { fromRestore: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -816,17 +889,23 @@ export default function UnifiedSearch({
 
   /** One ayah row's jump (the same rule as the jump cards). */
   const goToAyah = useCallback(
-    (r: WordResult) => {
+    async (r: WordResult) => {
       const query = q.trim();
       if (query) recordFound(query);
       if (isHub) {
         const surah = getSurahById(r.surah);
-        leaveSearchFor(query, `/hifz/recite?surah=${surah?.slug ?? r.surah}&ayah=${r.ayah}`);
+        // The coach's back arrow returns to these results:
+        // carry the query as from=search:<query>.
+        leaveSearchFor(query, `/hifz/recite?surah=${surah?.slug ?? r.surah}&ayah=${r.ayah}&from=search:${encodeURIComponent(query)}`);
       } else if (onSelectPage) {
+        // Overlay: search entry first, then the jumped-reader entry,
+        // then the in-place jump (see the ayah jump card above).
+        await ensureOverlaySearchEntry(query);
+        void router.push('/', { scroll: false });
         onSelectPage(r.page, r.surah, `${r.surah}:${r.ayah}`);
       }
     },
-    [isHub, leaveSearchFor, onSelectPage, q, recordFound],
+    [isHub, leaveSearchFor, onSelectPage, q, recordFound, ensureOverlaySearchEntry, router],
   );
 
   const clearRecentSearches = useCallback(() => {
@@ -898,7 +977,7 @@ export default function UnifiedSearch({
           <li key={r.verse_key} className={`border-b ${rowBorder} pb-5 last:border-0 last:pb-0`}>
             <button
               type="button"
-              onClick={() => goToAyah(r)}
+              onClick={() => void goToAyah(r)}
               className="block w-full text-left"
             >
               <span className="flex items-center gap-2 text-sm">
@@ -933,7 +1012,7 @@ export default function UnifiedSearch({
                 </button>
                 <button
                   type="button"
-                  onClick={() => goToAyah(r)}
+                  onClick={() => void goToAyah(r)}
                   className={`ml-auto text-sm font-semibold text-[#1FA36B]`}
                 >
                   {t('search.openInCoach')} →

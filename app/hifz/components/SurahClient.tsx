@@ -2,17 +2,16 @@
 // Server page fetches the verses; this client island renders them (SSR'd on
 // first paint) and owns all interaction: coach entry, read/pagination,
 // listen + repeat controls, word-by-word, view modes incl. tafsir, bookmarks,
-// mark-memorised. The RecitationCoach is loaded ONLY via dynamic import
-// when the user opens it (?mode=recite or taps "Recite") — never in the
-// first-paint bundle (spec §6).
+// mark-memorised. The coach lives on ONE screen (/hifz/recite) — every
+// recite entry here navigates there; no inline coach is mounted on this
+// page (the old green inline coach was deleted 2026-11-30).
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
-  API, AUDIO_BASE, TRANSLATIONS, RECITERS, TAFSIRS, TAFSIR_ID, KHATTAB_TRANSLATION_ID, groupByLanguage, cleanTranslationText, cleanIndopak, verseText, translationLangDir, translationLangTag,
+  API, AUDIO_BASE, TRANSLATIONS, RECITERS, TAFSIRS, TAFSIR_ID, KHATTAB_TRANSLATION_ID, groupByLanguage, cleanTranslationText, verseText, translationLangDir, translationLangTag,
   type Verse,
 } from '../../quran/lib';
 import { ALL_SURAHS, type HifzSurah } from '../surahs';
@@ -33,10 +32,7 @@ import TafsirBlock from './TafsirBlock';
 import SearchablePicker from './SearchablePicker';
 import WordByWord from './WordByWord';
 import { TajweedGuide, HiddenWords, tajweedClass } from './SharedSheets';
-import type { CoachAyah } from './RecitationCoach';
 import { useT, t as tr, getUiLocale } from '../lib/i18n';
-
-const RecitationCoach = dynamic(() => import('./RecitationCoach'), { ssr: false });
 
 type ViewMode = 'arabic' | 'translation' | 'tafsir';
 const PAGE_SIZE = 25;
@@ -88,12 +84,10 @@ function loadListenSettings(ayahCount: number, surahId?: number): ListenSettings
 export default function SurahClient({
   surah,
   initialVerses,
-  coachOpen: initialCoachOpen = false,
   initialAyah = 1,
 }: {
   surah: HifzSurah;
   initialVerses: Verse[];
-  coachOpen?: boolean;
   initialAyah?: number;
 }) {
   const [verses, setVerses] = useState<Verse[]>(initialVerses);
@@ -107,28 +101,22 @@ export default function SurahClient({
   const tafsirGroups = useMemo(() => groupByLanguage(TAFSIRS), []);
   const [script, setScript] = useScriptPref();
   const [page, setPage] = useState(1);
-  const [coachOpen, setCoachOpen] = useState(initialCoachOpen);
   const [coachAyahIndex, setCoachAyahIndex] = useState(
     Math.max(0, Math.min(initialAyah - 1, Math.max(0, initialVerses.length - 1))),
   );
-  // Audit C-2: ?from= / ?to= from the /hifz/recite picker — the coach
-  // opens on that range (0-based indices) instead of a single ayah.
-  const [coachScope, setCoachScope] = useState<{ kind: 'single' | 'range' | 'whole'; from: number; to: number } | null>(null);
 
   /* ?mode=recite / ?mode=listen / ?mode=memorise / ?ayah=N are read
    * client-side (the server page stays fully static — reading searchParams
    * server-side would force dynamic rendering of all 6,236 ayah pages). */
   useEffect(() => {
-    let fallback: number | undefined;
     try {
       const q = new URLSearchParams(window.location.search);
       const ayah = Number(q.get('ayah') ?? '');
       const from = Number(q.get('from') ?? '');
-      const to = Number(q.get('to') ?? '');
       if (q.get('mode') === 'recite') {
         // The coach lives on /hifz/recite: go there on the requested
-        // ayah (?ayah=, else ?from=, else 1) instead of opening the
-        // inline coach, which ignored the range and started on ayah 1.
+        // ayah (?ayah=, else ?from=, else 1) — the old inline coach
+        // that used to open here was deleted 2026-11-30.
         // REPLACE, not push (2026-11-30, search rebuild): the
         // ?mode=recite URL is an intermediate redirect, not a page —
         // pushing it leaves it in history, so Back from the coach
@@ -141,48 +129,35 @@ export default function SurahClient({
             : from >= 1 && from <= surah.ayahCount
               ? from
               : 1;
-        const backFrom = q.get('from') ?? undefined;
+        const backFrom = q.get('from') ?? `surah:${surah.slug}`;
         stopListen();
         saveMode('recite');
-        router.replace(
-          `/hifz/recite?surah=${surah.slug}&ayah=${target}${backFrom ? `&from=${encodeURIComponent(backFrom)}` : ''}`,
+        // Hard replace, NOT router.replace (2026-11-30, SU2 probe):
+        // the SPA replace left router residue — a later router.push to
+        // this surah route re-attached ?mode=recite&ayah=…, so the
+        // coach's Back landed on the redirect URL and bounced straight
+        // back to the coach (Back could never land on the surah page;
+        // measured: push to /hifz/al-baqarah produced
+        // /hifz/al-baqarah?mode=recite&ayah=255, while a plain <a> and
+        // a direct coach load both landed bare). location.replace has
+        // the same history semantics as router.replace (the ?mode=
+        // recite URL is an intermediate redirect, not a page — it
+        // leaves no entry, so Back from the coach returns to the page
+        // before the surah page), and a full document load of the
+        // coach carries no such residue. The old 2.5s safety-net
+        // fallback (window.location.assign) is subsumed by this.
+        window.location.replace(
+          `/hifz/recite?surah=${surah.slug}&ayah=${target}&from=${encodeURIComponent(backFrom)}`,
         );
-        // Safety net (2026-11-28, Issue 3): the SPA replace above must
-        // never strand the user on this page — if we are still here on
-        // ?mode=recite a moment later, hard-navigate to the coach
-        // instead of leaving a "reload the page" error behind. The
-        // check re-reads the live URL, so a replace that did land is a
-        // no-op, and the timeout is cleared if this unmounts first.
-        fallback = window.setTimeout(() => {
-          try {
-            if (new URLSearchParams(window.location.search).get('mode') === 'recite') {
-              window.location.assign(
-                `/hifz/recite?surah=${surah.slug}&ayah=${target}${backFrom ? `&from=${encodeURIComponent(backFrom)}` : ''}`,
-              );
-            }
-          } catch {
-            /* ignore */
-          }
-        }, 2500);
-        return () => {
-          if (fallback !== undefined) window.clearTimeout(fallback);
-        };
+        return;
       }
       if (q.get('mode') === 'listen') setAutoListen(true);
       if (q.get('mode') === 'memorise') {
         setMemoriseMode(true);
-        setCoachOpen(true);
         setHideMode('ayah');
         setHiddenAyahs(new Set(initialVerses.map((v) => v.verse_number)));
       }
       if (ayah >= 1 && ayah <= surah.ayahCount) setCoachAyahIndex(ayah - 1);
-      if (from >= 1 && to >= from && to <= surah.ayahCount) {
-        setCoachScope({
-          kind: from === 1 && to === surah.ayahCount ? 'whole' : 'range',
-          from: from - 1,
-          to: to - 1,
-        });
-      }
       const pos = loadListenPosition();
       if (pos && pos.surah === surah.id) setSavedListenPos(pos.ayah);
     } catch {
@@ -393,22 +368,6 @@ export default function SurahClient({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [translationId, reciterId]);
-
-  /* ---------- coach ayahs ---------- */
-  const coachAyahs: CoachAyah[] = useMemo(
-    () =>
-      verses.map((v) => ({
-        surah: surah.id,
-        ayah: v.verse_number,
-        text: cleanIndopak(v.text_indopak),
-        // Uthmani side for the engine + the REF->display alignment
-        // (word-numbering fix 2a).
-        uthmaniText: v.text_uthmani,
-        translation: cleanTranslationText(v.translations?.[0]?.text ?? ''),
-        audioUrl: v.audio?.url,
-      })),
-    [verses, surah.id],
-  );
 
   /* ---------- bookmarks / memorised ---------- */
   const isBookmarked = (ayah: number) =>
@@ -696,23 +655,26 @@ export default function SurahClient({
   const router = useRouter();
 
   /* ---------- recite: the coach lives on ONE screen (/hifz/recite) ----------
-     Every recite entry on this page navigates there instead of opening
-     the inline coach (2026-11-27): the inline coach ignored ?from/&to
-     (coachScope was passed but unused) and always started on ayah 1.
-     `ayah` is the 1-based ayah to open on. `from` is the coach's back
-     destination (2026-11-28, Issue 2): an explicit argument wins,
-     otherwise ?from= from this page's own URL is forwarded, so a
+     Every recite entry on this page navigates there (2026-11-27; the old
+     inline coach was deleted 2026-11-30). `ayah` is the 1-based ayah to
+     open on. `from` is the coach's back destination (2026-11-28,
+     Issue 2): an explicit argument wins, otherwise ?from= from this
+     page's own URL is forwarded, otherwise it defaults to
+     surah:<slug> — so the coach's back arrow returns to this surah
+     page (2026-11-30: a normally-reached surah page carries no
+     ?from=, and the coach used to default to the Dashboard). A
      Practice-Mode hop (?mode=recite&from=home) keeps its destination.
-     Memorise mode keeps the inline coach — it is the memorise
-     feature's own surface, not a recite entry. */
+     Memorise mode hides the ayahs in place (its own surface, not a
+     recite entry) — its recitation goes through the same /hifz/recite
+     coach. */
   const goRecite = useCallback(
     (ayah: number, from?: string) => {
       const a = Math.max(1, Math.min(ayah, surah.ayahCount));
       const backFrom =
-        from ?? new URLSearchParams(window.location.search).get('from') ?? undefined;
+        from ?? new URLSearchParams(window.location.search).get('from') ?? `surah:${surah.slug}`;
       stopListen();
       saveMode('recite');
-      router.push(`/hifz/recite?surah=${surah.slug}&ayah=${a}${backFrom ? `&from=${encodeURIComponent(backFrom)}` : ''}`);
+      router.push(`/hifz/recite?surah=${surah.slug}&ayah=${a}&from=${encodeURIComponent(backFrom)}`);
     },
     [router, surah, stopListen],
   );
@@ -800,8 +762,8 @@ export default function SurahClient({
 
   /* ---------- floating mode switcher: apply mode changes in place ----------
      Switching must stop the previous mode cleanly (Stage 3 contract):
-     - leaving Recite unmounts the coach, whose cleanup aborts the live
-       Tilawa session and stops its audio — no invisible mic session.
+     - Recite navigates to /hifz/recite (no inline coach on this page
+       since 2026-11-30); leaving it is a plain navigation back.
      - leaving Listen calls stopListen(): both <audio> elements pause and
        the queue clears. Test is not handled here: the switcher navigates
        to /hifz/test instead (no preventDefault). */
@@ -810,7 +772,6 @@ export default function SurahClient({
     if (mode === 'test') return; // let the switcher navigate
     if (mode === 'reading') {
       stopListen();
-      setCoachOpen(false);
       setMemoriseMode(false);
       setHiddenAyahs(new Set());
       saveMode('reading');
@@ -819,14 +780,12 @@ export default function SurahClient({
       // Back returns to this surah page (2026-11-28, Issue 2).
       goRecite(coachAyahIndex + 1, `surah:${surah.slug}`);
     } else if (mode === 'listen') {
-      setCoachOpen(false);
       setListenMode(true);
       saveMode('listen');
       startListen();
     } else if (mode === 'memorise') {
       stopListen();
       setMemoriseMode(true);
-      setCoachOpen(true);
       setHideMode('ayah');
       setHiddenAyahs(new Set(verses.map((v) => v.verse_number)));
       saveMode('memorise');
@@ -1052,9 +1011,10 @@ export default function SurahClient({
             ['test', t('surah.modeTest')],
           ] as const
         ).map(([m, label]) => {
+          // Recitation is never active here: it navigates to
+          // /hifz/recite instead of opening anything in place.
           const active =
-            (m === 'reading' && !coachOpen && !memoriseMode && !listenMode) ||
-            (m === 'recitation' && coachOpen && !memoriseMode) ||
+            (m === 'reading' && !memoriseMode && !listenMode) ||
             (m === 'listening' && listenMode) ||
             (m === 'memorisation' && memoriseMode);
           if (m === 'test') {
@@ -1075,10 +1035,8 @@ export default function SurahClient({
                     stopListen();
                     saveMode('reading');
                   } else {
-                    // Listening is a real mode now, not a scroll: close the
-                    // coach (unmount aborts any live mic session) and
-                    // start play-all from the saved range.
-                    setCoachOpen(false);
+                    // Listening is a real mode now, not a scroll: leave
+                    // memorise mode and start play-all from the saved range.
                     setMemoriseMode(false);
                     startListen();
                   }
@@ -1101,14 +1059,12 @@ export default function SurahClient({
                 } else if (m === 'memorisation') {
                   stopListen();
                   setMemoriseMode(true);
-                  setCoachOpen(true);
                   saveMode('memorise');
                   setHideMode('ayah');
                   setHiddenAyahs(new Set(verses.map((v) => v.verse_number)));
                   document.querySelector(`[aria-label="${t('surah.coachAria')}"]`)?.scrollIntoView({ behavior: 'smooth' });
                 } else {
                   stopListen();
-                  setCoachOpen(false);
                   setMemoriseMode(false);
                   setHiddenAyahs(new Set());
                   saveMode('reading');
@@ -1286,36 +1242,16 @@ export default function SurahClient({
               {t('surah.reciteIntro')}
             </p>
           </div>
-          {!coachOpen && (
-            <button
-              type="button"
-              onClick={() => goRecite(coachAyahIndex + 1, `surah:${surah.slug}`)}
-              className="shrink-0 rounded-full bg-[#FFB800] min-h-11 px-5 py-2.5 text-sm font-semibold text-[#102E26] hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
-            >
-              {t('surah.reciteThis')}
-            </button>
-          )}
+          {/* The coach itself lives on /hifz/recite — this card is only
+              the entry to it (the old inline coach was deleted 2026-11-30). */}
+          <button
+            type="button"
+            onClick={() => goRecite(coachAyahIndex + 1, `surah:${surah.slug}`)}
+            className="shrink-0 rounded-full bg-[#FFB800] min-h-11 px-5 py-2.5 text-sm font-semibold text-[#102E26] hover:brightness-110 focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
+          >
+            {t('surah.reciteThis')}
+          </button>
         </div>
-        {coachOpen && coachAyahs.length > 0 && (
-          <div className="mt-5 text-[#1C2420]">
-            <RecitationCoach
-              surah={surah.id}
-              surahName={surah.name}
-              ayahs={coachAyahs}
-              initialAyahIndex={coachAyahIndex}
-              initialReciterId={reciterId}
-              initialScopeKind={coachScope?.kind}
-              initialRangeFrom={coachScope?.from}
-              initialRangeTo={coachScope?.to}
-              onAyahChange={(ayah) => setCoachAyahIndex(Math.max(0, ayah - 1))}
-            />
-          </div>
-        )}
-        {coachOpen && coachAyahs.length === 0 && (
-          <p className="mt-4 rounded-xl bg-white/10 px-4 py-3 text-sm">
-            {t('surah.versesFailed')}
-          </p>
-        )}
       </section>
 
       {/* ---------- READER CONTROLS ---------- */}

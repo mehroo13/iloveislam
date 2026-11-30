@@ -23,6 +23,7 @@ export default function ReaderSearch({
   onSelectPage,
   edition,
   currentSurahId,
+  initialQuery,
 }: {
   open: boolean;
   onClose: () => void;
@@ -36,6 +37,11 @@ export default function ReaderSearch({
   /** The surah open in the reader — what a bare "ayah N" resolves
    *  against. */
   currentSurahId?: number;
+  /** The `?search=` restore query (ReaderScreen, overlay Back
+   *  redesign): on Back/Forward/direct load the overlay re-opens
+   *  with this query and UnifiedSearch re-runs it. `undefined` =
+   *  a fresh open — empty overlay. */
+  initialQuery?: string;
 }) {
   const [rendered, setRendered] = useState(open);
   const [shown, setShown] = useState(false);
@@ -64,6 +70,7 @@ export default function ReaderSearch({
     >
       <UnifiedSearch
         variant="overlay"
+        initialQuery={initialQuery}
         edition={edition}
         contextSurahId={currentSurahId}
         onClose={onClose}

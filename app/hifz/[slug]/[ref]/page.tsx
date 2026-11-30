@@ -115,10 +115,11 @@ export default async function AyahPage({
         ]}
       />
 
-      {/* Audit C2: ayah pages had no back button at all. Same fixed
-          destination as every other feature screen — the Features menu
-          (/?dashboard=1), never router.back(). */}
-      <BackToReader />
+      {/* Back goes to the parent surah page (2026-11-30): the ayah
+          page is a sub-screen of its surah page, not a top-level
+          feature screen — Back returns to /hifz/<slug>, not the
+          Features menu. */}
+      <BackToReader href={`/hifz/${surah.slug}`} />
       <header className="mt-4 rounded-2xl bg-[#102E26] px-5 py-8 text-center text-white shadow-sm sm:px-8">
         <p className="text-xs font-bold uppercase tracking-[0.15em] text-[#FFB800]">
           Surah {surah.name} · {key}

@@ -1060,13 +1060,18 @@ function ActivityTab({
   sessions,
   streak,
   onNewGoal,
+  showAllBadges,
+  onToggleBadges,
 }: {
   sessions: CoachSessionRecord[];
   streak: StreakInfo;
   onNewGoal: () => void;
+  /** Lifted to ReaderDashboard (2026-11-30): the header back button
+   *  must unwind the expanded badge list, and it lives in the parent. */
+  showAllBadges: boolean;
+  onToggleBadges: () => void;
 }) {
   const [rangeDays, setRangeDays] = useState<3 | 7 | 30>(3);
-  const [showAllBadges, setShowAllBadges] = useState(false);
   const recentRef = useRef<HTMLElement | null>(null);
   const recent = [...sessions].reverse();
 
@@ -1167,7 +1172,7 @@ function ActivityTab({
           </h2>
           <button
             type="button"
-            onClick={() => setShowAllBadges((v) => !v)}
+            onClick={onToggleBadges}
             aria-expanded={showAllBadges}
             className="text-[13px]"
             style={{ color: MUTED }}
@@ -1775,6 +1780,9 @@ export default function ReaderDashboard({
   const [rendered, setRendered] = useState(open);
   const [shown, setShown] = useState(false);
   const [tab, setTab] = useState<string>('Dashboard');
+  // Badges "See All" expansion, lifted from ActivityTab (2026-11-30):
+  // the header back button unwinds it, and it lives up here.
+  const [showAllBadges, setShowAllBadges] = useState(false);
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   // Greeting name: null = guest with no name stored ("Salam!").
   const [displayName, setDisplayName] = useState<string | null>(null);
@@ -1845,6 +1853,7 @@ export default function ReaderDashboard({
     if (open) {
       setRendered(true);
       setTab('Dashboard');
+      setShowAllBadges(false);
       const raf = requestAnimationFrame(() => requestAnimationFrame(() => setShown(true)));
       return () => cancelAnimationFrame(raf);
     }
@@ -1852,6 +1861,14 @@ export default function ReaderDashboard({
     const timer = window.setTimeout(() => setRendered(false), 200);
     return () => window.clearTimeout(timer);
   }, [open ]);
+
+  // Leaving the Activity tab collapses the badge list — the old
+  // local state was lost on unmount when the tab switched, and the
+  // lifted state must behave the same (otherwise Back on the
+  // Dashboard tab would spend a press collapsing an invisible list).
+  useEffect(() => {
+    if (tab !== 'Activity') setShowAllBadges(false);
+  }, [tab]);
 
   // Switching tabs scrolls the content back to the top.
   useEffect(() => {
@@ -1914,12 +1931,29 @@ export default function ReaderDashboard({
       style={{ backgroundColor: 'var(--reader-bg)', opacity: shown ? 1 : 0 }}
     >
       {/* Header: back button left, logo centre, profile + gear right.
-          Stays fixed while the content below scrolls. */}
+          Stays fixed while the content below scrolls. Back unwinds
+          one level (2026-11-30): close the account card, else
+          collapse the expanded badge list and return to the Dashboard
+          tab, else close the overlay to the reader. (The new-goal
+          modal and the Community create/join sheet cover this button
+          when open, so they are not unwindable from here — their own
+          Cancel closes them.) */}
       <header className="flex shrink-0 items-center justify-between px-4 pb-2 pt-4">
         <button
           type="button"
           aria-label="Back to reader"
-          onClick={onClose}
+          onClick={() => {
+            if (accountOpen) {
+              setAccountOpen(false);
+              return;
+            }
+            if (showAllBadges || tab !== 'Dashboard') {
+              setShowAllBadges(false);
+              setTab('Dashboard');
+              return;
+            }
+            onClose();
+          }}
           className="flex h-7 w-7 items-center justify-center rounded-full border border-[#D1D5DB] bg-white"
         >
           <IconChevronLeft />
@@ -2035,7 +2069,13 @@ export default function ReaderDashboard({
         )}
         {tab === 'Memorization' && <MemorizationTab goals={activeGoals(goals)} onNewGoal={openGoalModal} />}
         {tab === 'Activity' && (
-          <ActivityTab sessions={sessions} streak={streak} onNewGoal={() => openGoalModal('Memorize')} />
+          <ActivityTab
+            sessions={sessions}
+            streak={streak}
+            onNewGoal={() => openGoalModal('Memorize')}
+            showAllBadges={showAllBadges}
+            onToggleBadges={() => setShowAllBadges((v) => !v)}
+          />
         )}
         {tab === 'Community' && <CommunityTab />}
       </div>

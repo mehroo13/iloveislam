@@ -8,7 +8,7 @@ import { notFound, redirect } from 'next/navigation';
 import { getJuz, JUZ_PAGES } from '../../juz';
 import { JUZ_FIRST_PAGE } from '../../mushaf';
 import { getSurahById } from '../../surahs';
-import { Breadcrumb, Attribution} from '../../components/HifzShared';
+import { Breadcrumb, Attribution, BackToReader } from '../../components/HifzShared';
 import ResumeWriter from '../../components/ResumeWriter';
 import { SITE_URL } from '../../lib/fetch';
 
@@ -75,6 +75,10 @@ export default async function JuzPage({ params }: { params: Promise<{ n: string 
           { label: `Juz ${juz.n}` },
         ]}
       />
+      {/* Back (2026-11-30): the Juz page had no on-screen back button
+          at all — it goes to the Features menu, like every other
+          top-level feature screen. */}
+      <BackToReader />
 
       <header className="mt-4 rounded-2xl bg-[#102E26] px-5 py-8 text-center text-white shadow-sm sm:px-8">
         <p dir="rtl" lang="ar" className="font-quran text-3xl text-[#FFB800]">
@@ -90,7 +94,7 @@ export default async function JuzPage({ params }: { params: Promise<{ n: string 
         {firstSurah && (
           <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
             <Link
-              href={`/hifz/${firstSurah.slug}?mode=recite`}
+              href={`/hifz/recite?surah=${firstSurah.slug}&ayah=1`}
               className="inline-block rounded-full bg-[#FFB800] px-6 py-3 text-sm font-bold text-[#102E26] hover:brightness-110"
             >
               Start reciting — Surah {firstSurah.name}

@@ -35,7 +35,7 @@ function DayList({ days, surahSlug }: { days: (PlanDay & { surahSlug?: string | 
             </span>
             {linkSlug && (
               <Link
-                href={`/hifz/${linkSlug}?mode=recite${linkAyah ? `&ayah=${linkAyah}` : ''}`}
+                href={`/hifz/recite?surah=${linkSlug}&ayah=${linkAyah ?? 1}`}
                 className="ml-auto inline-block shrink-0 py-1 text-xs font-semibold text-[#1FA36B] underline"
               >
                 {t('common.recite')}

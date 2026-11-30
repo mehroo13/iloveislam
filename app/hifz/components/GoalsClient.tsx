@@ -14,7 +14,7 @@
 // sends no push notifications and never claims to.
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ALL_SURAHS } from '../surahs';
 import { getJuz } from '../juz';
@@ -23,6 +23,7 @@ import { useT } from '../lib/i18n';
 // The goal store lives in lib/goals.ts (Phase 4) so the reader
 // dashboard writes the same shape to the same key.
 import { loadGoals, saveGoals, newGoalId, type Goal, type GoalAction } from '../lib/goals';
+import { setPageBackHandler } from './HifzShared';
 
 /**
  * The ayahs a goal's range covers, as "surah:ayah" keys — from the real
@@ -123,6 +124,30 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
   const [showArchived, setShowArchived] = useState(false);
   // m9: Delete goal asks first (same two-step pattern as delete-all).
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  // Back unwinds one level (2026-11-30): the page-level back button
+  // lives in goals/page.tsx, above this component, so the unwind is
+  // registered with BackToReader (see HifzShared). First press
+  // cancels a pending delete, then closes the create/edit form;
+  // only at the top level does Back go to the Features menu.
+  const backOwnerRef = useRef({});
+  const backRef = useRef<() => boolean>(() => false);
+  backRef.current = () => {
+    if (confirmDeleteId !== null) {
+      setConfirmDeleteId(null);
+      return true;
+    }
+    if (showCreate) {
+      setShowCreate(false);
+      setEditingId(null);
+      return true;
+    }
+    return false;
+  };
+  useEffect(() => {
+    const owner = backOwnerRef.current;
+    setPageBackHandler(owner, () => backRef.current());
+    return () => setPageBackHandler(owner, null);
+  }, []);
 
   useEffect(() => {
     const loaded = loadGoals();

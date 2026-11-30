@@ -53,7 +53,7 @@ export default function JuzAmmaPage() {
         </p>
         <div className="mt-5 flex flex-wrap gap-3">
           <Link
-            href="/hifz/al-ikhlas?mode=recite"
+            href="/hifz/recite?surah=al-ikhlas&ayah=1"
             className="rounded-full bg-[#FFB800] px-6 py-3 text-sm font-bold text-[#102E26] hover:brightness-110"
           >
             Start with Al-Ikhlas
@@ -105,7 +105,7 @@ export default function JuzAmmaPage() {
                 <SurahProgressBar surahId={s.id} ayahCount={s.ayahCount} />
               </div>
               <div className="mt-4 flex flex-wrap gap-2">
-                <Link href={`/hifz/${s.slug}?mode=recite`} className="inline-flex min-h-11 items-center justify-center rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1FA36B]">
+                <Link href={`/hifz/recite?surah=${s.slug}&ayah=1`} className="inline-flex min-h-11 items-center justify-center rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1FA36B]">
                   Recite
                 </Link>
                 <Link href={`/hifz/${s.slug}`} className="inline-flex min-h-11 items-center justify-center rounded-full border border-[#E5E7EB] px-4 py-2 text-sm font-semibold hover:border-[#1FA36B]">

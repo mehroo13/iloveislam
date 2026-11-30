@@ -314,7 +314,21 @@ export default function MistakesOverviewClient() {
   return (
     <div className="space-y-6">
       <div>
-        <BackToReader />
+        {/* Back unwinds one level (2026-11-30): with a word, recent
+            or day detail open it collapses the detail and stays on
+            this page; only at the top level does it go to the
+            Features menu. */}
+        <BackToReader
+          onBack={
+            selectedWord !== null || selectedRecent !== null || selectedDay !== null
+              ? () => {
+                  setSelectedWord(null);
+                  setSelectedRecent(null);
+                  setSelectedDay(null);
+                }
+              : undefined
+          }
+        />
         <h1 className="mt-2 text-[22px] font-bold text-[#111827]">{t('mistakes.title')}</h1>
         <p className="mt-1 text-sm text-[#6B7280]">{t('mistakes.subtitle')}</p>
       </div>

@@ -7,7 +7,7 @@ import { fetchVerseByKey, fetchVerseWords, fetchTafsir, ayahJsonLd, SITE_URL } f
 import { getVirtue } from '../virtues';
 import AyahClient from '../components/AyahClient';
 import VirtuesBlock from '../components/VirtuesBlock';
-import { Breadcrumb, Attribution} from '../components/HifzShared';
+import { Breadcrumb, Attribution, BackToReader } from '../components/HifzShared';
 import { cleanTranslationText, cleanIndopak } from '../../quran/lib';
 
 const KEY = AYAT_AL_KURSI.key; // "2:255"
@@ -63,6 +63,10 @@ export default async function AyatAlKursiPage() {
           { label: 'Ayat al-Kursi' },
         ]}
       />
+      {/* Back (2026-11-30): the page had no on-screen back button at
+          all — it goes to the Features menu, like every other
+          top-level feature screen. */}
+      <BackToReader />
       <header className="mt-4 rounded-2xl bg-[#102E26] px-5 py-8 text-center text-white shadow-sm sm:px-8">
         <p dir="rtl" lang="ar" className="font-quran text-4xl text-[#FFB800] sm:text-5xl">آية الكرسي</p>
         <h1 className="mt-3 text-3xl font-bold tracking-tight sm:text-4xl">Ayat al-Kursi</h1>
@@ -110,7 +114,7 @@ export default async function AyatAlKursiPage() {
           every word. By day 7, recite it three times correctly in a row — that is memorised.
         </p>
         <Link
-          href="/hifz/al-baqarah/2-255?mode=recite"
+          href="/hifz/recite?surah=al-baqarah&ayah=255"
           className="mt-4 inline-block rounded-full bg-[#102E26] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#1FA36B]"
         >
           Recite Ayat al-Kursi now

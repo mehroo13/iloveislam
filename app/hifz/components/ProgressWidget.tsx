@@ -159,7 +159,7 @@ export default function ProgressWidget() {
       (a) => progress.ayahs[`${planSurah.id}:${a}`]?.status !== 'memorised',
     );
     if (firstOpen) {
-      nextHref = `/hifz/${planSurah.slug}?mode=recite`;
+      nextHref = `/hifz/recite?surah=${planSurah.slug}&ayah=${firstOpen}`;
       nextLabel = `${t('common.continue')} ${t('common.surah')} ${planSurah.name} — ${t('common.ayah')} ${firstOpen}`;
     } else {
       nextHref = `/hifz/${planSurah.slug}`;
@@ -172,7 +172,7 @@ export default function ProgressWidget() {
       ),
     );
     if (open) {
-      nextHref = `/hifz/${open.slug}?mode=recite`;
+      nextHref = `/hifz/recite?surah=${open.slug}&ayah=1`;
       nextLabel = `${t('common.continue')} ${t('common.surah')} ${open.name} — ${t('hub.juzAmma')}`;
     }
   }

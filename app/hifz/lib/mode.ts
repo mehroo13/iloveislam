@@ -16,14 +16,17 @@
 // in place (surah reader, ayah page, mushaf pages) calls
 // `event.preventDefault()` and applies it; if nobody prevents the
 // default, the switcher navigates instead (last-read surah with
-// ?mode=…, or /hifz/test for Test). This keeps the switcher working on
-// every /hifz/* route without it having to know which page is mounted.
+// ?mode=…, or /hifz/test for Test). Recite is the exception: no page
+// applies it in place since 2026-11-30 (the old inline coach was
+// deleted) — surah/ayah pages navigate to /hifz/recite, and the reader
+// goes there directly. This keeps the switcher working on every
+// /hifz/* route without it having to know which page is mounted.
 // The current mode is persisted in localStorage so the switcher can
 // show it on any page and the reader pages can restore it on load.
 //
 // SWITCHING CLEANLY — the rule from Stage 3: never abandon a live mic
 // session or playing audio invisibly. Pages that handle a mode change
-// must stop the previous mode first: closing the coach unmounts
+// must stop the previous mode first: leaving the coach page unmounts
 // RecitationCoach, whose unmount cleanup aborts the live Tilawa session
 // and stops its audio; SurahClient's stopListen() pauses both <audio>
 // elements and clears the queue. The switcher itself never touches the
