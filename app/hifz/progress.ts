@@ -12,9 +12,10 @@
 //     (correct = all words correct, no peeks). One miss resets correctStreak
 //     to 0. A peek counts as a miss.
 //   - A streak day counts when the daily goal is met: the daily-goal minutes
-//     (default 10, settable 5/10/15/30) OR 5 ayahs practised — whichever the
-//     user hits first. Local calendar date. A missed day resets the count to 0;
-//     continuity is never faked.
+//     (default 10, settable 5/10/15/30) OR 5 ayahs practised OR any per-type
+//     daily goal (Memorization / Revision / Reading) met for that day —
+//     whichever the user hits first. Local calendar date. A missed day
+//     resets the count to 0; continuity is never faked.
 //   - Mistake log: kept in full — every mistake stays until the user clears it.
 //     "Heard" is only stored if the engine returns it — never invent a heard word.
 //   - Storage failure (unavailable / full / blocked): the site still works for
@@ -585,14 +586,24 @@ export function markManualPractice(
   return { ...progress, ayahs: nextAyahs };
 }
 
-/** True when the daily goal is met: goal minutes OR 5 ayahs practised, whichever first. */
+/** True when the daily goal is met: goal minutes OR 5 ayahs practised,
+ *  whichever first — OR any per-type daily goal (Memorization / Revision /
+ *  Reading) met for that day. A user who meets their own 3-a-day goal has
+ *  practised, even though 3 < 5, so a met type goal counts as a streak day. */
 export function isDailyGoalMet(progress: HifzProgress, dateStr: string): boolean {
   const minutes =
     progress.minutesToday.date === dateStr ? progress.minutesToday.minutes : 0;
-  return (
-    minutes >= progress.dailyGoalMinutes ||
-    ayahsPractisedOn(progress, dateStr) >= AYAHS_FOR_DAILY_GOAL
-  );
+  if (minutes >= progress.dailyGoalMinutes) return true;
+  if (ayahsPractisedOn(progress, dateStr) >= AYAHS_FOR_DAILY_GOAL) return true;
+  // Met type goal: read the stored goal dates directly, so a goal counts
+  // only on the day it was met. A target of 0 never counts (done >= 0
+  // would be trivially true). Older saves without typeGoals have none met.
+  const goals = progress.typeGoals;
+  if (!goals) return false;
+  return (Object.keys(goals) as GoalType[]).some((t) => {
+    const g = goals[t];
+    return g !== undefined && g.date === dateStr && g.target > 0 && g.done >= g.target;
+  });
 }
 
 /**
