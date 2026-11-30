@@ -117,6 +117,13 @@ const nextConfig: NextConfig = {
           //   ep1.adtrafficquality.google — Google Ads quality (sodar)
           //     calls; connect-src only (2026-12-01: live verification
           //     proved the CSP blocked these four hosts' fetches).
+          //   ep2.adtrafficquality.google — the sodar2.js script itself
+          //     (script-src) + its calls (connect-src, added
+          //     proactively — same host family as ep1); doubleclick +
+          //     tpc in script-src so the AdSense loader can load its
+          //     scripts; pagead2 in img-src for the gen_204 beacons.
+          //     Second round 2026-12-01, after the Accept path proved
+          //     script-src/img-src blocks. No wildcard anywhere.
           //   formspree.io — contact form posts
           // NOT YET LIVE-VERIFIED: this policy has not been exercised
           // against a running app (mic recitation, audio playback,
@@ -127,11 +134,11 @@ const nextConfig: NextConfig = {
             key: 'Content-Security-Policy',
             value: [
               "default-src 'self'",
-              "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://tilawa.dev https://www.googletagmanager.com https://pagead2.googlesyndication.com",
+              "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://tilawa.dev https://www.googletagmanager.com https://pagead2.googlesyndication.com https://ep2.adtrafficquality.google https://googleads.g.doubleclick.net https://tpc.googlesyndication.com",
               "style-src 'self' 'unsafe-inline'",
-              "img-src 'self' data: blob:",
+              "img-src 'self' data: blob: https://pagead2.googlesyndication.com",
               "font-src 'self' data:",
-              "connect-src 'self' https://api.quran.com https://cdn.jsdelivr.net https://tilawa.dev https://*.supabase.co https://www.googletagmanager.com https://www.google-analytics.com https://formspree.io https://ep1.adtrafficquality.google https://pagead2.googlesyndication.com https://googleads.g.doubleclick.net https://tpc.googlesyndication.com",
+              "connect-src 'self' https://api.quran.com https://cdn.jsdelivr.net https://tilawa.dev https://*.supabase.co https://www.googletagmanager.com https://www.google-analytics.com https://formspree.io https://ep1.adtrafficquality.google https://ep2.adtrafficquality.google https://pagead2.googlesyndication.com https://googleads.g.doubleclick.net https://tpc.googlesyndication.com",
               "media-src 'self' blob: https://*.quran.com https://cdn.jsdelivr.net",
               "worker-src 'self' blob:",
               "frame-src https://googleads.g.doubleclick.net https://tpc.googlesyndication.com",
