@@ -405,8 +405,10 @@ export default function ReciteClient({
       const [slug, n] = from.slice('ayah:'.length).split(':');
       const num = Number(n);
       const s = ALL_SURAHS.find((x) => x.slug === slug);
+      // The ayah page route is /hifz/<slug>/<surahId>-<ayah> — a bare
+      // /hifz/<slug>/<ayah> 404s ([ref] must match /^\d+-\d+$/).
       if (s && /^[a-z0-9-]+$/.test(slug) && Number.isInteger(num) && num >= 1 && num <= s.ayahCount)
-        return { href: `/hifz/${slug}/${num}`, label: 'Back to ayah' };
+        return { href: `/hifz/${slug}/${s.id}-${num}`, label: 'Back to ayah' };
     }
     if (from?.startsWith('juz:')) {
       const n = Number(from.slice('juz:'.length));
