@@ -53,7 +53,8 @@ import {
   type MistakeType,
 } from '../progress';
 import { readListenSpeed } from '../lib/listen-speed';
-import { isNonSpokenToken, splitWords } from '../lib/alignment';
+import { isNonSpokenToken, normalizeArabic, splitWords } from '../lib/alignment';
+import { useT } from '../lib/i18n';
 import { AdaptiveVad } from '../lib/vad';
 import { saveSessionAudio } from '../lib/store';
 import { recordCoachSession } from '../lib/session-records';
@@ -129,6 +130,17 @@ export interface RecitationCoachProps {
    *  the picker stays hidden (their ayah data is fetched once by
    *  the parent). */
   onSettingsChange?: () => void;
+  /** Practise landing (from /hifz/mistakes): the word to name and
+   *  highlight on this ayah. `wordIndex0` is the 0-based SPOKEN rank
+   *  when known; null means the coach finds the word by text match
+   *  on `display`. Cleared when the user retries the ayah. */
+  targetWord?: { display: string; wordIndex0: number | null };
+  /** Weak-words drill: the "don't progress until fixed" hold is
+   *  bypassed so the drill can move to the next word. */
+  drillMode?: boolean;
+  /** Label for the Next button (the drill says "Next word" /
+   *  "Finish drill"). Default 'Next ayah'. */
+  nextLabel?: string;
 }
 
 type EngineState = 'idle' | 'loading' | 'ready' | 'failed' | 'unsupported';
@@ -218,7 +230,11 @@ export default function RecitationCoach({
   onNextAyah,
   hasNextAyah,
   onSettingsChange,
+  targetWord,
+  drillMode,
+  nextLabel,
 }: RecitationCoachProps) {
+  const t = useT();
   const [currentIndex, setCurrentIndex] = useState<number>(
     Math.max(0, Math.min(initialAyahIndex, Math.max(0, ayahs.length - 1))),
   );
@@ -242,6 +258,32 @@ export default function RecitationCoach({
   // Phase: ready (show the ayah, Listen / Hide / mic) or feedback
   // (the small result card). Recording is micState === 'recording'.
   const [phase, setPhase] = useState<'ready' | 'feedback'>('ready');
+
+  // Practise landing (from /hifz/mistakes): the word to name +
+  // highlight. Held in state so resetAttempt (Try again / next ayah)
+  // can clear it — the feedback chips already name the missed words
+  // after a take.
+  const [activeTarget, setActiveTarget] = useState(targetWord);
+  useEffect(() => {
+    setActiveTarget(targetWord);
+  }, [targetWord]);
+
+  /** 0-based spoken rank of the target word: the index when known,
+   *  else a normalised text match on the ayah's spoken words. Null
+   *  when the target cannot be located on this ayah. */
+  const targetEngineIndex = useMemo((): number | null => {
+    if (!activeTarget) return null;
+    if (
+      activeTarget.wordIndex0 !== null &&
+      activeTarget.wordIndex0 >= 0 &&
+      activeTarget.wordIndex0 < words.length
+    ) {
+      return activeTarget.wordIndex0;
+    }
+    const norm = normalizeArabic(activeTarget.display);
+    const idx = words.findIndex((w) => normalizeArabic(w.display) === norm);
+    return idx >= 0 ? idx : null;
+  }, [activeTarget, words]);
 
   // Arabic visibility + peek tracking. A peek counts as a mistake in
   // scoring (persistAttempt marks 'peek') — that rule is unchanged.
@@ -510,9 +552,15 @@ export default function RecitationCoach({
       progress = recordTypeActivity(progress, 'memorisation', 1);
       saveProgress(progress);
       if (opts.mistakes.length > 0) {
+        // Direct audio path: the session id is known from the take
+        // that just ended, so these rows can offer "hear my
+        // recitation" without the same-day fallback. (A repeat of a
+        // word already logged today bumps its attempts and keeps the
+        // earlier take's session id — addMistake's existing rule.)
+        const sessionId = sessionIdRef.current ?? undefined;
         let log = loadMistakes();
         for (const m of opts.mistakes) {
-          log = addMistake(log, { ...m, date: new Date().toISOString() });
+          log = addMistake(log, { ...m, date: new Date().toISOString(), ...(sessionId ? { sessionId } : {}) });
         }
         saveMistakes(log);
       }
@@ -1078,6 +1126,7 @@ export default function RecitationCoach({
     setPlayingWordKey(null);
     setWordNote(null);
     setMicError(null);
+    setActiveTarget(undefined);
     mistakeSoundKeysRef.current.clear();
     setPhase('ready');
   }, [stopAudio]);
@@ -1089,7 +1138,10 @@ export default function RecitationCoach({
 
   const internalHasNext = currentIndex < ayahs.length - 1;
   const canGoNext = onNextAyah ? (hasNextAyah ?? true) : internalHasNext;
-  const nextBlockedByFix = pendingFix && feedbackWords.some((w) => w.status === 'missed' || w.status === 'wrong');
+  // Drill mode bypasses the "don't progress until fixed" hold — the
+  // drill's Next is owned by the parent, and stranding the user on a
+  // drilled word would break the queue.
+  const nextBlockedByFix = !drillMode && pendingFix && feedbackWords.some((w) => w.status === 'missed' || w.status === 'wrong');
   const nextAyah = useCallback(() => {
     // Leaving mid-take (the main-row Next ayah is always visible):
     // end the live session first so no invisible mic session survives
@@ -1217,6 +1269,14 @@ export default function RecitationCoach({
     const live = liveWords[key];
     if (live === 'correct') return 'live-word-correct';
     if (live === 'wrong' || live === 'missed') return 'live-word-wrong';
+    // Practise target: amber — never green/red, which mean
+    // "sounding now" / "mistake". Live + feedback colours win.
+    if (
+      targetEngineIndex !== null &&
+      key === wordKey(surah, current?.ayah ?? 0, targetEngineIndex + 1)
+    ) {
+      return 'target-word';
+    }
     return undefined;
   };
 
@@ -1228,6 +1288,43 @@ export default function RecitationCoach({
         <p role="status" className="mb-3 text-sm text-[#5b6b62]">
           You are offline. Listen needs a connection; the mic still works on-device.
         </p>
+      )}
+
+      {/* Practise landing — name the missed word, highlight it in the
+          ayah below, and offer to hear just that word. The word is
+          split out of the sentence so the Arabic renders RTL inside
+          the English line. */}
+      {activeTarget && (
+        <div className="mb-3 rounded-xl border border-[#F59E0B] bg-[#FFFBEB] px-4 py-3">
+          <p className="text-sm font-semibold text-[#1C2420]">
+            {(() => {
+              const parts = t('coach.missedWordHere').split('{word}');
+              return (
+                <>
+                  {parts[0]}
+                  <span dir="rtl" lang="ar" className="font-quran text-lg">
+                    {activeTarget.display}
+                  </span>
+                  {parts[1] ?? ''}
+                </>
+              );
+            })()}
+          </p>
+          {targetEngineIndex !== null && (
+            <button
+              type="button"
+              onClick={() => playWord(targetEngineIndex)}
+              className="mt-2 min-h-11 rounded-full border border-[#E5E7EB] bg-white px-4 py-2 text-sm font-semibold text-[#1C2420] hover:border-[#1C2420] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
+            >
+              {t('mistakes.hearCorrectWord')}
+            </button>
+          )}
+          {wordNote && (
+            <p role="status" className="mt-2 text-sm text-[#5b6b62]">
+              {wordNote}
+            </p>
+          )}
+        </div>
       )}
 
       {/* The ayah — big Arabic, translation small underneath in grey. */}
@@ -1242,7 +1339,10 @@ export default function RecitationCoach({
               live === 'correct' ||
               live === 'wrong' ||
               live === 'missed' ||
-              w.engineIndex < revealedCount;
+              w.engineIndex < revealedCount ||
+              // The target word is always visible, or the banner
+              // would name a word the user cannot see.
+              (targetEngineIndex !== null && w.engineIndex === targetEngineIndex);
             if (!shown) {
               return (
                 <span
@@ -1386,7 +1486,7 @@ export default function RecitationCoach({
               disabled={!canGoNext || nextBlockedByFix || micState === 'requesting' || micState === 'checking'}
               className="min-h-11 rounded-full border border-[#E5E7EB] bg-white px-5 py-2.5 text-sm font-semibold text-[#1C2420] hover:border-[#1C2420] disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
             >
-              Next ayah
+              {nextLabel ?? 'Next ayah'}
             </button>
           </div>
           <button
@@ -1496,7 +1596,7 @@ export default function RecitationCoach({
               disabled={!canGoNext || nextBlockedByFix}
               className="min-h-11 rounded-full border border-[#E5E7EB] bg-white px-5 py-2.5 text-sm font-semibold text-[#1C2420] hover:border-[#1C2420] disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
             >
-              Next ayah
+              {nextLabel ?? 'Next ayah'}
             </button>
           </div>
           {nextBlockedByFix && (

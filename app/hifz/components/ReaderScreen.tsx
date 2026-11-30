@@ -64,7 +64,7 @@ import { MIN_READER_SESSION_MS, saveReaderSession, surahName } from '../lib/read
 import { useSyncUiPrefs, useT } from '../lib/i18n';
 import { MODE_EVENT, lastReadSlug, requestMode, saveMode, type HifzMode } from '../lib/mode';
 import { PracticeModeList, ReaderSheet } from './MushafReader';
-import { DEFAULT_RECITER_ID, DEFAULT_TRANSLATION_ID, loadSettings, saveSettings } from '../progress';
+import { DEFAULT_RECITER_ID, DEFAULT_TRANSLATION_ID, addMistake, loadMistakes, loadSettings, saveMistakes, saveSettings } from '../progress';
 import { READER_POS_KEY, readReaderSavedPos, writeReaderSavedPos, type ReaderSavedPos } from '../lib/reader-position';
 import { readListenSpeed, writeListenSpeed } from '../lib/listen-speed';
 import { type PeekInfo, type ReaderMistake, loadFrequentMistakeKeys } from '../lib/reader-mistakes';
@@ -2176,6 +2176,31 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         }
         setMistakeMap(finalMistakes);
         setMistakeTooltip(null);
+        // The saved log is the reader's archive too: fold this take's
+        // word mistakes into it (peeks are not word mistakes and are
+        // skipped), so the Mistakes modal's saved-log section and
+        // /hifz/mistakes stay truthful for reader users. addMistake
+        // dedupes a repeat of the same word in the same ayah on the
+        // same day into attempts, never a duplicate row.
+        {
+          let log = loadMistakes();
+          let changed = false;
+          for (const m of finalMistakes.values()) {
+            if (m.word <= 0) continue;
+            log = addMistake(log, {
+              surah: m.surah,
+              ayah: m.ayah,
+              word: m.display,
+              expected: m.display,
+              date: new Date().toISOString(),
+              wordIndex: m.word - 1,
+              type: m.type === 'wrong' ? 'incorrect' : 'missed',
+              source: 'engine',
+            });
+            changed = true;
+          }
+          if (changed) saveMistakes(log);
+        }
         if (finalMistakes.size > 0) {
           console.log(
             '[reader-mic] mistakes:',

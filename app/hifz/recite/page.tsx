@@ -16,16 +16,20 @@ export const metadata: Metadata = {
 export default async function RecitePage({
   searchParams,
 }: {
-  searchParams?: Promise<{ surah?: string; ayah?: string; from?: string }>;
+  searchParams?: Promise<{ surah?: string; ayah?: string; from?: string; word?: string; wordText?: string; drill?: string }>;
 }) {
   const sp = await searchParams;
   const ayah = sp?.ayah ? Number(sp.ayah) : undefined;
+  const word = sp?.word ? Number(sp.word) : undefined;
   return (
     <main className="min-h-dvh bg-[#F4F5F7] text-[#1C2420]">
       <ReciteClient
         initialSurah={sp?.surah}
         initialAyah={Number.isFinite(ayah) ? ayah : undefined}
         initialFrom={sp?.from}
+        initialWordIndex={Number.isFinite(word) ? word : undefined}
+        initialWordText={sp?.wordText}
+        initialDrill={sp?.drill}
       />
     </main>
   );

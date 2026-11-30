@@ -316,7 +316,7 @@ export function MushafBottomBar({
       <div className="mx-auto flex max-w-5xl items-end justify-between gap-2 px-3 sm:px-4">
         <div className="pointer-events-auto flex items-center gap-2">
           <Link
-            href="/hifz/my-progress"
+            href="/hifz/mistakes"
             className="inline-flex min-h-11 items-center rounded-full bg-white px-4 py-2 text-sm font-bold text-[#111827] shadow-md ring-1 ring-[#E8EAED] hover:bg-[#F3F4F6]"
           >{t('rb.common.mistakes')}</Link>
           <Link

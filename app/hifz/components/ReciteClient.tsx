@@ -5,15 +5,23 @@
 // the surah page. Reciter and translation come from Settings.
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import dynamic from 'next/dynamic';
 import { API, KHATTAB_TRANSLATION_ID, cleanIndopak } from '../../quran/lib';
 import { ALL_SURAHS, getSurahById, type HifzSurah } from '../surahs';
-import { loadSettings } from '../progress';
+import {
+  loadMistakes,
+  loadSettings,
+  markWordMistakesCorrectedByWord,
+  saveMistakes,
+  type MistakeEntry,
+} from '../progress';
 import { lastReadSlug } from '../lib/mode';
 import { audioSpokenKeys } from '../lib/reader-words';
+import { isNonSpokenToken, splitWords } from '../lib/alignment';
+import { useT } from '../lib/i18n';
 import { ATTRIBUTION } from '../lib/fetch';
 import type { AudioSegment, CoachAyah } from './RecitationCoach';
 
@@ -54,10 +62,195 @@ function resolveSurah(param: string | undefined): HifzSurah {
   return resolveSurahFromParam(param) ?? ALL_SURAHS.find((s) => s.slug === lastReadSlug()) ?? ALL_SURAHS[0];
 }
 
+/** One weak word to drill: surah + ayah + the 0-based SPOKEN word
+ *  rank when known (null for legacy entries without wordIndex). */
+export interface DrillItem {
+  surah: number;
+  ayah: number;
+  wordIndex: number | null;
+}
+
+/** Parse `?drill=2:255:7,3:12:0` — compact surah:ayah:wordIndex
+ *  triples, comma-joined, no Arabic text in the URL. Bad triples
+ *  are skipped, never crash. Capped at 10, matching the overview. */
+function parseDrillParam(raw: string | undefined): DrillItem[] {
+  if (!raw) return [];
+  const out: DrillItem[] = [];
+  for (const part of raw.split(',')) {
+    const [s, a, w] = part.split(':');
+    const surah = getSurahById(Number(s));
+    if (!surah) continue;
+    const ayahNum = Number(a);
+    const ayah = Number.isFinite(ayahNum) ? Math.max(1, Math.min(ayahNum, surah.ayahCount)) : 1;
+    const wi = w === '' || w === undefined ? null : Number(w);
+    out.push({ surah: surah.id, ayah, wordIndex: Number.isFinite(wi) ? wi : null });
+  }
+  return out.slice(0, 10);
+}
+
+/** The coach's spoken words for one ayah text (same merge rule as
+ *  RecitationCoach: a standalone pause mark rides on the previous
+ *  spoken word, never becomes an entry of its own). */
+function spokenWords(text: string): { engineIndex: number; display: string }[] {
+  const out: { engineIndex: number; display: string }[] = [];
+  for (const w of splitWords(text)) {
+    if (isNonSpokenToken(w.display)) {
+      if (out.length > 0) out[out.length - 1].display += w.display;
+      continue;
+    }
+    out.push({ engineIndex: out.length, display: w.display });
+  }
+  return out;
+}
+
+/** Drill-end panel (below the coach — ReciteClient owns the queue):
+ *  one row per drilled word with its outcome, a Mark corrected
+ *  button for anything still to fix, and the way back. The coach
+ *  already auto-marks an ayah corrected on a clean take, so most
+ *  words arrive cleared. */
+function DrillEndPanel({
+  queue,
+  resolvedWords,
+  onRestart,
+}: {
+  queue: DrillItem[];
+  /** Word display text, keyed `surah:ayah:wordIndex`, resolved from
+   *  the ayah text as each item was visited. */
+  resolvedWords: Record<string, string>;
+  onRestart: () => void;
+}) {
+  const t = useT();
+  const [log, setLog] = useState<MistakeEntry[]>(() => {
+    try {
+      return loadMistakes();
+    } catch {
+      return [];
+    }
+  });
+  const [undoPrev, setUndoPrev] = useState<MistakeEntry[] | null>(null);
+  const [undoMsg, setUndoMsg] = useState(false);
+
+  // The word text for one item: the resolved display, else the log
+  // entry at that surah/ayah/wordIndex.
+  const wordFor = (item: DrillItem): string | undefined => {
+    if (item.wordIndex !== null) {
+      const key = `${item.surah}:${item.ayah}:${item.wordIndex}`;
+      if (resolvedWords[key]) return resolvedWords[key];
+    }
+    const entry = log.find(
+      (m) =>
+        m.surah === item.surah &&
+        m.ayah === item.ayah &&
+        (item.wordIndex === null || m.wordIndex === item.wordIndex),
+    );
+    return entry?.word;
+  };
+
+  const markItem = (item: DrillItem, word: string | undefined) => {
+    if (!word) return;
+    setUndoPrev(log);
+    setUndoMsg(false);
+    const next = markWordMistakesCorrectedByWord(log, word);
+    saveMistakes(next);
+    setLog(next);
+  };
+
+  const undoLast = () => {
+    if (!undoPrev) return;
+    saveMistakes(undoPrev);
+    setLog(undoPrev);
+    setUndoPrev(null);
+    setUndoMsg(true);
+  };
+
+  return (
+    <div className="mt-4 rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-sm">
+      <p className="text-base font-bold text-[#1C2420]">{t('mistakes.drillDoneTitle')}</p>
+      {undoMsg && (
+        <p role="status" className="mt-2 text-sm font-semibold text-[#1FA36B]">
+          {t('mistakes.undone')}
+        </p>
+      )}
+      <ul className="mt-3 space-y-2">
+        {queue.map((item) => {
+          const surah = getSurahById(item.surah);
+          const word = wordFor(item);
+          const entries = log.filter(
+            (m) =>
+              m.surah === item.surah &&
+              m.ayah === item.ayah &&
+              (word ? m.word === word : item.wordIndex === null || m.wordIndex === item.wordIndex),
+          );
+          const cleared = entries.length > 0 && entries.every((m) => m.corrected);
+          return (
+            <li key={`${item.surah}:${item.ayah}:${item.wordIndex ?? ''}`} className="flex flex-wrap items-center gap-2 rounded-xl bg-[#F4F5F7] px-3 py-2 text-sm">
+              {word ? (
+                <span dir="rtl" lang="ar" className="font-quran text-lg">{word}</span>
+              ) : (
+                <span className="font-semibold text-[#1C2420]">
+                  {t('rb.dash.wordNum').replace('{n}', String((item.wordIndex ?? 0) + 1))}
+                </span>
+              )}
+              <span className="text-[#5b6b62]">
+                {surah ? surah.name : `Surah ${item.surah}`} {item.surah}:{item.ayah}
+              </span>
+              {cleared ? (
+                <span className="ml-auto rounded-full bg-[#E4FFF2] px-2 py-0.5 text-xs font-bold text-[#1FA36B]">
+                  ✓ {t('mistakes.drillCleared')}
+                </span>
+              ) : (
+                <>
+                  <span className="ml-auto text-xs font-semibold text-[#6B7280]">{t('mistakes.drillStillToFix')}</span>
+                  {word && (
+                    <button
+                      type="button"
+                      onClick={() => markItem(item, word)}
+                      className="inline-flex min-h-9 items-center justify-center rounded-full border border-[#1FA36B] px-3 py-1 text-xs font-semibold text-[#1FA36B] hover:bg-[#E4FFF2]"
+                    >
+                      {t('mistakes.markCorrected')}
+                    </button>
+                  )}
+                </>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      <div className="mt-4 flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={onRestart}
+          className="inline-flex min-h-11 items-center justify-center rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1FA36B]"
+        >
+          {t('mistakes.drillAgain')}
+        </button>
+        <Link
+          href="/hifz/mistakes"
+          className="inline-flex min-h-11 items-center justify-center rounded-full border border-[#E5E7EB] bg-white px-4 py-2 text-sm font-semibold text-[#1C2420] hover:border-[#1C2420]"
+        >
+          {t('mistakes.viewOverview')}
+        </Link>
+        {undoPrev && (
+          <button
+            type="button"
+            onClick={undoLast}
+            className="inline-flex min-h-11 items-center justify-center rounded-full border border-[#E5E7EB] bg-white px-4 py-2 text-sm font-semibold text-[#1C2420] hover:border-[#1C2420]"
+          >
+            {t('prog.undo')}
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export default function ReciteClient({
   initialSurah,
   initialAyah,
   initialFrom,
+  initialWordIndex,
+  initialWordText,
+  initialDrill,
 }: {
   /** ?surah= slug or id, from the page's search params. */
   initialSurah?: string;
@@ -66,8 +259,18 @@ export default function ReciteClient({
   /** ?from= back destination, from the page's search params:
    *  'home' (Practice Mode on the reader) → back goes to /;
    *  'surah:<slug>' (a surah page) → back goes to that surah page;
-   *  anything else / absent → back goes to the Features menu. */
+   *  'mistakes' (the mistakes overview / drill) → back goes to
+   *  /hifz/mistakes; anything else / absent → back goes to the
+   *  Features menu. */
   initialFrom?: string;
+  /** ?word= 0-based spoken word rank to practise, from the mistakes
+   *  overview. */
+  initialWordIndex?: number;
+  /** ?wordText= the word itself (legacy entries without a rank) —
+   *  the coach finds it by text match. */
+  initialWordText?: string;
+  /** ?drill= compact surah:ayah:wordIndex triples (weak-words drill). */
+  initialDrill?: string;
 }) {
   const router = useRouter();
   // Initial state is param-only (resolveSurahFromParam): it must match
@@ -80,6 +283,16 @@ export default function ReciteClient({
     return Math.max(1, Math.min(a, s.ayahCount));
   });
   const [from, setFrom] = useState<string | undefined>(initialFrom);
+  const [wordIndex, setWordIndex] = useState<number | null>(() => initialWordIndex ?? null);
+  const [wordText, setWordText] = useState<string | undefined>(initialWordText);
+  const [drillParam, setDrillParam] = useState<string | undefined>(initialDrill);
+  const [drillQueue, setDrillQueue] = useState<DrillItem[]>(() => parseDrillParam(initialDrill));
+  const [drillPos, setDrillPos] = useState(0);
+  const [drillDone, setDrillDone] = useState(false);
+  /** Word display text per drill item, resolved from the ayah text
+   *  as each item is visited (the drill URL carries no Arabic). */
+  const [drillWords, setDrillWords] = useState<Record<string, string>>({});
+  const lastDrillRef = useRef<string | undefined>(initialDrill);
   const [coachAyah, setCoachAyah] = useState<CoachAyah | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -97,23 +310,45 @@ export default function ReciteClient({
     setSurah((prev) => (prev.id === next.id ? prev : next));
     setAyah((prev) => (prev === nextAyah ? prev : nextAyah));
     setFrom((prev) => (prev === initialFrom ? prev : initialFrom));
+    setWordIndex(initialWordIndex ?? null);
+    setWordText(initialWordText);
+    // A new drill string means a fresh drill (a link in, or
+    // back/forward to another drill); the same string carried by
+    // goTo must NOT reset the position mid-drill.
+    if (initialDrill !== lastDrillRef.current) {
+      lastDrillRef.current = initialDrill;
+      setDrillParam(initialDrill);
+      setDrillQueue(parseDrillParam(initialDrill));
+      setDrillPos(0);
+      setDrillDone(false);
+      setDrillWords({});
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialSurah, initialAyah, initialFrom]);
+  }, [initialSurah, initialAyah, initialFrom, initialWordIndex, initialWordText, initialDrill]);
 
   // Back destination (2026-11-28, Issue 2): the coach returns to where
   // the user came from — Home (/) from Practice Mode, the surah page
-  // from a surah-page entry, the Features menu otherwise. The `from`
-  // value comes from the URL, so only these exact shapes are honoured;
-  // anything else falls back to the Features menu.
+  // from a surah-page entry, the mistakes overview from a practise /
+  // drill entry, the Features menu otherwise. The `from` value comes
+  // from the URL, so only these exact shapes are honoured; anything
+  // else falls back to the Features menu.
   const backHref = (() => {
     if (from === 'home') return '/';
+    if (from === 'mistakes') return '/hifz/mistakes';
     if (from?.startsWith('surah:')) {
       const slug = from.slice('surah:'.length);
       if (/^[a-z0-9-]+$/.test(slug) && ALL_SURAHS.some((s) => s.slug === slug)) return `/hifz/${slug}`;
     }
     return '/?dashboard=1';
   })();
-  const backLabel = backHref === '/' ? 'Back to Home' : backHref.startsWith('/hifz/') ? 'Back to surah' : 'Back to Features';
+  const backLabel =
+    backHref === '/'
+      ? 'Back to Home'
+      : backHref === '/hifz/mistakes'
+        ? 'Back to mistakes'
+        : backHref.startsWith('/hifz/')
+          ? 'Back to surah'
+          : 'Back to Features';
 
   const fetchAyah = useCallback(async (s: HifzSurah, a: number) => {
     const run = runRef.current + 1;
@@ -182,10 +417,21 @@ export default function ReciteClient({
   }, [surah, ayah, fetchAyah]);
 
   const goTo = useCallback(
-    (s: HifzSurah, a: number) => {
+    (s: HifzSurah, a: number, opts?: { wordIndex?: number | null; wordText?: string; keepDrill?: boolean }) => {
       const clamped = Math.max(1, Math.min(a, s.ayahCount));
       setSurah(s);
       setAyah(clamped);
+      // The target word belongs to the landing ayah only — a plain
+      // move drops it (the next ayah has a different word).
+      const wi = opts?.wordIndex ?? null;
+      setWordIndex(wi);
+      setWordText(opts?.wordText);
+      if (!opts?.keepDrill) {
+        setDrillQueue([]);
+        setDrillParam(undefined);
+        setDrillPos(0);
+        setDrillDone(false);
+      }
       try {
         localStorage.setItem(
           'ili_last_read_v1',
@@ -195,18 +441,74 @@ export default function ReciteClient({
         /* storage unavailable */
       }
       // Keep ?from= so the back destination survives navigation inside
-      // the coach (Next ayah, sheet Go).
-      router.push(`/hifz/recite?surah=${s.slug}&ayah=${clamped}${from ? `&from=${encodeURIComponent(from)}` : ''}`);
+      // the coach (Next ayah, sheet Go), and ?drill= while drilling.
+      const params = new URLSearchParams();
+      params.set('surah', s.slug);
+      params.set('ayah', String(clamped));
+      if (wi !== null) params.set('word', String(wi));
+      else if (opts?.wordText) params.set('wordText', opts.wordText);
+      if (opts?.keepDrill && drillParam) params.set('drill', drillParam);
+      if (from) params.set('from', from);
+      router.push(`/hifz/recite?${params.toString()}`);
     },
-    [router, from],
+    [router, from, drillParam],
   );
 
   const nextSurah = ALL_SURAHS.find((s) => s.id === surah.id + 1) ?? null;
   const hasNext = ayah < surah.ayahCount || nextSurah !== null;
+  const drilling = drillQueue.length > 0;
   const goNext = useCallback(() => {
+    if (drilling) {
+      // The drill owns the queue: advance through it, then show the
+      // drill-end panel instead of the next surah.
+      if (drillPos < drillQueue.length - 1) {
+        const next = drillQueue[drillPos + 1];
+        const ns = getSurahById(next.surah) ?? surah;
+        setDrillPos(drillPos + 1);
+        goTo(ns, next.ayah, { wordIndex: next.wordIndex, keepDrill: true });
+      } else {
+        setDrillDone(true);
+      }
+      return;
+    }
     if (ayah < surah.ayahCount) goTo(surah, ayah + 1);
     else if (nextSurah) goTo(nextSurah, 1);
-  }, [ayah, surah, nextSurah, goTo]);
+  }, [drilling, drillPos, drillQueue, goTo, surah, ayah, nextSurah]);
+
+  // Resolve each drilled word's display text from the ayah once it
+  // loads (the drill URL carries no Arabic text).
+  useEffect(() => {
+    if (!drilling || drillDone) return;
+    const item = drillQueue[drillPos];
+    if (!item || item.surah !== surah.id || item.ayah !== ayah || !coachAyah) return;
+    if (item.wordIndex === null) return;
+    const key = `${item.surah}:${item.ayah}:${item.wordIndex}`;
+    if (drillWords[key]) return;
+    const display = spokenWords(coachAyah.text)[item.wordIndex]?.display;
+    if (display) setDrillWords((prev) => ({ ...prev, [key]: display }));
+  }, [drilling, drillDone, drillQueue, drillPos, surah, ayah, coachAyah, drillWords]);
+
+  // The coach's target word: the current drill item (when it matches
+  // the ayah on screen), else the single-word landing (?word= /
+  // ?wordText=). The display is resolved from the fetched ayah text.
+  const drillItem = drilling && !drillDone ? drillQueue[drillPos] ?? null : null;
+  const targetWord = useMemo((): { display: string; wordIndex0: number | null } | undefined => {
+    if (drillItem && drillItem.surah === surah.id && drillItem.ayah === ayah) {
+      if (drillItem.wordIndex !== null) {
+        const key = `${drillItem.surah}:${drillItem.ayah}:${drillItem.wordIndex}`;
+        const display =
+          drillWords[key] ?? (coachAyah ? spokenWords(coachAyah.text)[drillItem.wordIndex]?.display : undefined);
+        if (display) return { display, wordIndex0: drillItem.wordIndex };
+      }
+      return undefined;
+    }
+    if (wordIndex !== null) {
+      const display = coachAyah ? spokenWords(coachAyah.text)[wordIndex]?.display : undefined;
+      return display ? { display, wordIndex0: wordIndex } : undefined;
+    }
+    if (wordText) return { display: wordText, wordIndex0: null };
+    return undefined;
+  }, [drillItem, drillWords, coachAyah, surah, ayah, wordIndex, wordText]);
 
   const openSheet = () => {
     setSheetSurah(surah);
@@ -261,14 +563,30 @@ export default function ReciteClient({
         )}
         {coachAyah && (
           <RecitationCoach
-            key={`${surah.id}:${ayah}`}
+            key={`${surah.id}:${ayah}:${drilling ? drillPos : ''}`}
             surah={surah.id}
             surahName={surah.name}
             ayahs={[coachAyah]}
             initialAyahIndex={0}
             onNextAyah={goNext}
-            hasNextAyah={hasNext}
+            hasNextAyah={drilling ? true : hasNext}
             onSettingsChange={() => void fetchAyah(surah, ayah)}
+            targetWord={targetWord}
+            drillMode={drilling}
+            nextLabel={drilling ? (drillPos < drillQueue.length - 1 ? 'Next word' : 'Finish drill') : undefined}
+          />
+        )}
+        {drilling && drillDone && (
+          <DrillEndPanel
+            queue={drillQueue}
+            resolvedWords={drillWords}
+            onRestart={() => {
+              const first = drillQueue[0];
+              if (!first) return;
+              setDrillPos(0);
+              setDrillDone(false);
+              goTo(getSurahById(first.surah) ?? surah, first.ayah, { wordIndex: first.wordIndex, keepDrill: true });
+            }}
           />
         )}
       </div>

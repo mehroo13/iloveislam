@@ -14,6 +14,7 @@ const MORE_LINKS: { href: string; labelKey: string; noteKey: string }[] = [
   { href: '/hifz/plans', labelKey: 'hub.plans', noteKey: 'hub.plansNote' },
   { href: '/hifz/juz-amma', labelKey: 'hub.juzAmma', noteKey: 'hub.juzAmmaNote' },
   { href: '/hifz/my-progress', labelKey: 'hub.myProgress', noteKey: 'hub.myProgressNote' },
+  { href: '/hifz/mistakes', labelKey: 'mistakes.title', noteKey: 'hub.mistakesNote' },
 ];
 
 const SUGGESTIONS: { href: string; labelKey: string; noteKey: string }[] = [

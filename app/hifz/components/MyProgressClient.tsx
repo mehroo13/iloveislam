@@ -29,6 +29,12 @@ import {
 import { listCoachSessions, type CoachSessionRecord } from '../lib/session-records';
 import { loadSessionAudio } from '../lib/store';
 import {
+  MistakeAudioButton,
+  audioStatusForMistake,
+  mistakeTypeLabelT,
+  practiseHref,
+} from './MistakeAudioButton';
+import {
   ShareAudioButtons, audioExtension, fileNameForStoredAudio, sharedRecordingFromStored,
   type SharedRecording,
 } from './ShareAudio';
@@ -64,67 +70,6 @@ function GoalRing({ done, target }: { done: number; target: number }) {
   );
 }
 
-
-/** Per-mistake "hear my recitation" button (BB). The recording is the
- *  session's stored blob from loadSessionAudio (lib/store.ts), keyed by
- *  the session id. A mistake with no recording honestly says "No
- *  recording" — never a fake player. */
-function MistakeAudioButton({ sessionId }: { sessionId?: string }) {
-  const t = useT();
-  const [state, setState] = useState<'idle' | 'loading' | 'playing' | 'none' | 'error'>('idle');
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const urlRef = useRef<string | null>(null);
-  useEffect(() => () => {
-    audioRef.current?.pause();
-    if (urlRef.current && urlRef.current.startsWith('blob:')) URL.revokeObjectURL(urlRef.current);
-  }, []);
-  if (!sessionId) {
-    return <span className="text-xs text-[#6B7280]">{t('rb.dash.audioNoRecording')}</span>;
-  }
-  const play = async () => {
-    if (state === 'playing') {
-      audioRef.current?.pause();
-      setState('idle');
-      return;
-    }
-    setState('loading');
-    try {
-      const entry = await loadSessionAudio(sessionId);
-      if (!entry) {
-        setState('none');
-        return;
-      }
-      const url = URL.createObjectURL(entry.blob);
-      urlRef.current = url;
-      const audio = new Audio(url);
-      audioRef.current = audio;
-      audio.onended = () => setState('idle');
-      audio.onerror = () => setState('error');
-      await audio.play();
-      setState('playing');
-    } catch {
-      setState('error');
-    }
-  };
-  return (
-    <button
-      type="button"
-      onClick={play}
-      disabled={state === 'loading'}
-      className="font-semibold text-[#1FA36B] underline disabled:opacity-50"
-    >
-      {state === 'loading'
-        ? t('common.loading')
-        : state === 'playing'
-          ? t('rb.dash.audioPauseRecitation')
-          : state === 'none'
-            ? t('rb.dash.audioNoRecording')
-            : state === 'error'
-              ? t('rb.dash.audioCouldntPlay')
-              : t('rb.dash.audioHearRecitation')}
-    </button>
-  );
-}
 
 /** Session-history "Share audio" control (share-audio feature, 2026-11-26).
  *  One control per coach history row. Tapping it loads that session's
@@ -204,27 +149,6 @@ function HistoryAudioShare({ audioId }: { audioId?: string }) {
   );
 }
 
-/** Local translated labels for stored enum values (progress.ts keeps
- *  English labels for these; the client maps them to translated keys
- *  instead — progress.ts itself is never touched). */
-function goalTypeLabel(type: GoalType, t: (key: string) => string): string {
-  return type === 'memorisation' ? t('goal.typeMemorisation') : type === 'revision' ? t('goal.typeRevision') : t('goal.typeReading');
-}
-function goalTypeDesc(type: GoalType, t: (key: string) => string): string {
-  return type === 'memorisation' ? t('goal.typeMemorisationDesc') : type === 'revision' ? t('goal.typeRevisionDesc') : t('goal.typeReadingDesc');
-}
-function mistakeTypeLabelT(type: MistakeType | undefined, t: (key: string) => string): string {
-  switch (type) {
-    case 'incorrect': return t('mistake.typeIncorrect');
-    case 'extra': return t('mistake.typeExtra');
-    case 'repeated': return t('mistake.typeRepeated');
-    case 'sequence': return t('mistake.typeSequence');
-    case 'skipped': return t('mistake.typeSkipped');
-    case 'missed':
-    default: return t('coach.missed');
-  }
-}
-
 /** M2: the Incorrect / Missed filter classifies by the mistake's TYPE —
  *  never by whether the engine returned a `heard` value. Entries with
  *  no type (older saves) read as 'missed', like their row label does.
@@ -276,30 +200,14 @@ function coachAccuracyRecords(sessions: CoachSessionRecord[]): { at: string; pct
   return sessions.map((s) => ({ at: s.date, pct: s.accuracy }));
 }
 
-/**
- * BB: link a mistake to its session recording. Mistake entries carry no
- * session id (the coach never wrote one), so the match is by same local
- * day + the ayah falling inside the session's range ("67:1" or
- * "67:1–5"). Latest matching session that day wins. This is a lookup,
- * not a guess: no same-day session covering the ayah means no
- * recording, and the row says so.
- */
-function audioIdForMistake(m: MistakeEntry, sessions: CoachSessionRecord[]): string | undefined {
-  if (m.sessionId) return m.sessionId;
-  const day = m.date.slice(0, 10);
-  let best: CoachSessionRecord | null = null;
-  for (const s of sessions) {
-    if (!s.audioId) continue;
-    if (s.date.slice(0, 10) !== day) continue;
-    const match = /^(\d+):(\d+)(?:[–-](\d+))?$/.exec(s.range.trim());
-    if (!match) continue;
-    const surah = Number(match[1]);
-    const from = Number(match[2]);
-    const to = match[3] ? Number(match[3]) : from;
-    if (surah !== m.surah || m.ayah < from || m.ayah > to) continue;
-    if (!best || s.date > best.date) best = s;
-  }
-  return best?.audioId;
+/** Local translated labels for stored enum values (progress.ts keeps
+ *  English labels for these; the client maps them to translated keys
+ *  instead — progress.ts itself is never touched). */
+function goalTypeLabel(type: GoalType, t: (key: string) => string): string {
+  return type === 'memorisation' ? t('goal.typeMemorisation') : type === 'revision' ? t('goal.typeRevision') : t('goal.typeReading');
+}
+function goalTypeDesc(type: GoalType, t: (key: string) => string): string {
+  return type === 'memorisation' ? t('goal.typeMemorisationDesc') : type === 'revision' ? t('goal.typeRevisionDesc') : t('goal.typeReadingDesc');
 }
 
 /** Colours for the mistake-type-over-time stacked bars. */
@@ -1805,7 +1713,7 @@ export default function MyProgressClient() {
                         <div className="mt-3 flex flex-wrap gap-2">
                           {surah && (
                             <Link
-                              href={`/hifz/${surah.slug}?mode=recite&ayah=${w.ayah}`}
+                              href={practiseHref(surah.slug, w.ayah, w.wordIndex, w.word)}
                               className="inline-flex min-h-11 items-center justify-center rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1FA36B]"
                             >
                               {t('prog.practiseWord')}
@@ -1872,11 +1780,19 @@ export default function MyProgressClient() {
                             The session id comes from the mistake itself
                             when present, otherwise from the same-day
                             coach session whose range covers this ayah
-                            (audioIdForMistake). No match = honest "No
-                            recording" state. */}
-                        <MistakeAudioButton sessionId={audioIdForMistake(m, coachSessions)} />
+                            (audioStatusForMistake). No match = honest
+                            "No recording" state, with the reason. */}
+                        {(() => {
+                          const audio = audioStatusForMistake(m, coachSessions);
+                          return (
+                            <MistakeAudioButton
+                              sessionId={audio.kind === 'ready' ? audio.sessionId : undefined}
+                              audioReason={audio.kind === 'ready' ? undefined : audio.kind}
+                            />
+                          );
+                        })()}
                         {surah && (
-                          <Link href={`/hifz/${surah.slug}?mode=recite&ayah=${m.ayah}`} className="font-semibold text-[#1FA36B] underline">
+                          <Link href={practiseHref(surah.slug, m.ayah, m.wordIndex, m.word)} className="font-semibold text-[#1FA36B] underline">
                             {t('common.retry')}
                           </Link>
                         )}

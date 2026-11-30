@@ -711,11 +711,16 @@ body {
 .live-word-wrong-fixed { color: #dc2626; }
 
 /* Mistake-history pastel washes (Tarteel §2.2): red → orange → yellow →
-   green by how often the word was missed in the last 12 memory sessions. */
+   green by how often the word was missed in total (all-time attempts). */
 .wash-most { background: rgba(239, 68, 68, 0.22); border-radius: 0.35em; padding: 0 0.2em; }
 .wash-often { background: rgba(249, 115, 22, 0.2); border-radius: 0.35em; padding: 0 0.2em; }
 .wash-some { background: rgba(250, 204, 21, 0.22); border-radius: 0.35em; padding: 0 0.2em; }
 .wash-few { background: rgba(34, 197, 94, 0.18); border-radius: 0.35em; padding: 0 0.2em; }
+
+/* Target word on the coach practise landing (from the mistakes
+   overview / drill): amber, deliberately NOT green/red — green means
+   "sounding now" and red means "mistake". */
+.target-word { background: rgba(245, 158, 11, 0.28); border-radius: 0.35em; padding: 0 0.2em; box-shadow: inset 0 -2px 0 #d97706; }
 
 /* Tajweed colours — DISPLAY ONLY, free (Tarteel §2.2). Word-level colouring
    so Arabic letter-joining is never broken by per-letter spans. This is

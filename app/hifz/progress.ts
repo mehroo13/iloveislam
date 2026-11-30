@@ -412,12 +412,37 @@ export function saveProgress(progress: HifzProgress): boolean {
   return writeKey(HIFZ_PROGRESS_KEY, JSON.stringify(progress));
 }
 
+/**
+ * A stored mistake row is valid only when it has the fields every
+ * reader of the log depends on. Rows missing them (hand-edited or
+ * corrupt localStorage, a bad import) are DROPPED at load — never
+ * repaired with invented values — so a single malformed entry can
+ * never crash the overview, the trend chart, or the sort. Same
+ * "drop junk rows" precedent as normaliseBookmarksLocal for imports.
+ */
+export function isValidMistakeEntry(m: unknown): m is MistakeEntry {
+  if (typeof m !== 'object' || m === null) return false;
+  const e = m as Record<string, unknown>;
+  return (
+    typeof e.surah === 'number' &&
+    Number.isFinite(e.surah) &&
+    typeof e.ayah === 'number' &&
+    Number.isFinite(e.ayah) &&
+    typeof e.word === 'string' &&
+    e.word.length > 0 &&
+    typeof e.date === 'string' &&
+    e.date.length > 0 &&
+    typeof e.attempts === 'number' &&
+    Number.isFinite(e.attempts)
+  );
+}
+
 export function loadMistakes(): MistakeEntry[] {
   const raw = readKey(HIFZ_MISTAKES_KEY);
   if (!raw) return [];
   try {
     const parsed: unknown = JSON.parse(raw);
-    if (Array.isArray(parsed)) return parsed as MistakeEntry[];
+    if (Array.isArray(parsed)) return parsed.filter(isValidMistakeEntry);
   } catch {
     // Corrupt log: start empty rather than crash.
   }
@@ -818,6 +843,7 @@ export function addMistake(
       m.surah === entry.surah &&
       m.ayah === entry.ayah &&
       m.word === entry.word &&
+      typeof m.date === 'string' &&
       m.date.slice(0, 10) === day,
   );
   let next: MistakeEntry[];
@@ -903,7 +929,7 @@ export function importProgress(json: string): ImportResult {
       error: 'That export is not version 1 progress data and cannot be imported.',
     };
   }
-  const mistakes = Array.isArray(doc.mistakes) ? (doc.mistakes as MistakeEntry[]) : [];
+  const mistakes = Array.isArray(doc.mistakes) ? (doc.mistakes as MistakeEntry[]).filter(isValidMistakeEntry) : [];
   const settings =
     typeof doc.settings === 'object' && doc.settings !== null
       ? (doc.settings as HifzSettings)
@@ -1380,7 +1406,7 @@ export function difficultAyahs(mistakes: MistakeEntry[], limit: number = 5): Dif
     }
   }
   return [...byAyah.values()]
-    .sort((a, b) => b.attempts - a.attempts || b.lastMistake.localeCompare(a.lastMistake))
+    .sort((a, b) => b.attempts - a.attempts || (b.lastMistake ?? '').localeCompare(a.lastMistake ?? ''))
     .slice(0, limit)
     .map((x) => ({ surah: x.surah, ayah: x.ayah, attempts: x.attempts, words: x.words.size, lastMistake: x.lastMistake }));
 }
@@ -1394,6 +1420,21 @@ export function difficultAyahs(mistakes: MistakeEntry[], limit: number = 5): Dif
 /*  still to fix, with corrected ones excluded from every count.      */
 /* ------------------------------------------------------------------ */
 
+export interface MistakeWordLocation {
+  surah: number;
+  ayah: number;
+  /** Summed attempts on this ayah. */
+  attempts: number;
+  /** ISO date-time of the most recent mistake on this ayah. */
+  lastMistake: string;
+  /** First heard value seen on THIS ayah only, when the engine
+   *  returned one — never borrowed from another ayah. */
+  heard?: string;
+  /** 0-based spoken word position, from the most recent entry on
+   *  this ayah that carries one. Older entries lack it. */
+  wordIndex?: number;
+}
+
 export interface MistakesWordGroup {
   /** Representative location: the surah/ayah where this word was missed
    *  most (most attempts, then most recent). One word can be missed in
@@ -1403,7 +1444,9 @@ export interface MistakesWordGroup {
   ayah: number;
   /** Expected word as stored (Uthmani, as rendered). */
   word: string;
-  /** First heard value seen, only when the engine returned one. */
+  /** First heard value seen on the REPRESENTATIVE ayah only, when the
+   *  engine returned one. Scoped this way so a ranked row never shows
+   *  a `heard` from a different ayah than its location. */
   heard?: string;
   /** Summed attempts across the group's entries (all ayahs). */
   attempts: number;
@@ -1413,16 +1456,28 @@ export interface MistakesWordGroup {
   corrected: boolean;
   /** ISO date-time of the most recent mistake in the group. */
   lastMistake: string;
+  /** ISO date-time the group was last corrected, when corrected. */
+  correctedAt?: string;
   /** Distinct ayahs this word was missed in. */
   ayahs: number;
+  /** Every ayah this word was missed in, most attempts first. */
+  locations: MistakeWordLocation[];
+  /** Dominant mistake type in the group: most attempts, tie broken by
+   *  most recent. Older entries without a type read as 'missed'. */
+  type: MistakeType;
+  /** 0-based spoken word position at the representative location,
+   *  when known. Older entries lack it. */
+  wordIndex?: number;
 }
 
 /**
- * Most-missed words, ranked by attempts (most first). One group per
- * WORD — a word missed in two ayahs is one row with its attempts
- * summed, so the true most-missed word tops the list. A word missed
- * once still ranks — unlike the 2+ frequent-marking threshold, the
- * overview shows the whole picture.
+ * Most-missed words, ranked by UNCORRECTED attempts (most first) —
+ * a fully-corrected word sinks to the bottom of the All list (still
+ * visible, with its corrected badge) instead of topping it. One
+ * group per WORD — a word missed in two ayahs is one row with its
+ * attempts summed, so the true most-missed word tops the list. A
+ * word missed once still ranks — unlike the 2+ frequent-marking
+ * threshold, the overview shows the whole picture.
  */
 export function mistakesByWord(
   mistakes: MistakeEntry[],
@@ -1430,7 +1485,9 @@ export function mistakesByWord(
 ): MistakesWordGroup[] {
   const byWord = new Map<string, MistakesWordGroup>();
   // Attempts per word-per-ayah, to pick the representative location.
-  const locAttempts = new Map<string, Map<string, { surah: number; ayah: number; attempts: number; last: string }>>();
+  const locAttempts = new Map<string, Map<string, MistakeWordLocation & { wordIndexDate?: string }>>();
+  // Attempts per word-per-type, to pick the dominant type.
+  const typeAttempts = new Map<string, Map<MistakeType, { attempts: number; last: string }>>();
   for (const m of mistakes) {
     if (opts?.uncorrectedOnly && m.corrected) continue;
     const prev = byWord.get(m.word);
@@ -1438,19 +1495,21 @@ export function mistakesByWord(
       prev.attempts += m.attempts;
       if (!m.corrected) prev.uncorrectedAttempts += m.attempts;
       prev.corrected = prev.corrected && !!m.corrected;
-      if (!prev.heard && m.heard) prev.heard = m.heard;
       if (m.date > prev.lastMistake) prev.lastMistake = m.date;
+      if (m.correctedAt && (!prev.correctedAt || m.correctedAt > prev.correctedAt)) prev.correctedAt = m.correctedAt;
     } else {
       byWord.set(m.word, {
         surah: m.surah,
         ayah: m.ayah,
         word: m.word,
-        ...(m.heard ? { heard: m.heard } : {}),
         attempts: m.attempts,
         uncorrectedAttempts: m.corrected ? 0 : m.attempts,
         corrected: !!m.corrected,
         lastMistake: m.date,
+        ...(m.correctedAt ? { correctedAt: m.correctedAt } : {}),
         ayahs: 1,
+        locations: [],
+        type: m.type ?? 'missed',
       });
     }
     const locs = locAttempts.get(m.word) ?? new Map();
@@ -1459,29 +1518,69 @@ export function mistakesByWord(
     const loc = locs.get(lk);
     if (loc) {
       loc.attempts += m.attempts;
-      if (m.date > loc.last) loc.last = m.date;
+      if (m.date > loc.lastMistake) loc.lastMistake = m.date;
+      if (!loc.heard && m.heard) loc.heard = m.heard;
+      if (typeof m.wordIndex === 'number' && (!loc.wordIndexDate || m.date >= loc.wordIndexDate)) {
+        loc.wordIndex = m.wordIndex;
+        loc.wordIndexDate = m.date;
+      }
     } else {
-      locs.set(lk, { surah: m.surah, ayah: m.ayah, attempts: m.attempts, last: m.date });
+      locs.set(lk, {
+        surah: m.surah,
+        ayah: m.ayah,
+        attempts: m.attempts,
+        lastMistake: m.date,
+        ...(m.heard ? { heard: m.heard } : {}),
+        ...(typeof m.wordIndex === 'number' ? { wordIndex: m.wordIndex, wordIndexDate: m.date } : {}),
+      });
+    }
+    const types = typeAttempts.get(m.word) ?? new Map();
+    typeAttempts.set(m.word, types);
+    const tk = m.type ?? 'missed';
+    const ts = types.get(tk);
+    if (ts) {
+      ts.attempts += m.attempts;
+      if (m.date > ts.last) ts.last = m.date;
+    } else {
+      types.set(tk, { attempts: m.attempts, last: m.date });
     }
   }
   for (const [word, group] of byWord) {
     const locs = locAttempts.get(word);
-    if (!locs) continue;
-    group.ayahs = locs.size;
-    // Representative location: most attempts, then most recent.
-    let best: { surah: number; ayah: number; attempts: number; last: string } | null = null;
-    for (const loc of locs.values()) {
-      if (!best || loc.attempts > best.attempts || (loc.attempts === best.attempts && loc.last > best.last)) {
-        best = loc;
+    if (locs) {
+      group.ayahs = locs.size;
+      group.locations = [...locs.values()]
+        .map(({ wordIndexDate: _d, ...loc }) => loc)
+        .sort((a, b) => b.attempts - a.attempts || (b.lastMistake ?? '').localeCompare(a.lastMistake ?? ''));
+      // Representative location: most attempts, then most recent.
+      const best = group.locations[0] ?? null;
+      if (best) {
+        group.surah = best.surah;
+        group.ayah = best.ayah;
+        if (best.heard) group.heard = best.heard;
+        if (typeof best.wordIndex === 'number') group.wordIndex = best.wordIndex;
       }
     }
-    if (best) {
-      group.surah = best.surah;
-      group.ayah = best.ayah;
+    // Dominant type: most attempts, tie broken by most recent.
+    const types = typeAttempts.get(word);
+    if (types) {
+      let bestType: MistakeType = 'missed';
+      let bestStat: { attempts: number; last: string } | null = null;
+      for (const [tk, stat] of types) {
+        if (!bestStat || stat.attempts > bestStat.attempts || (stat.attempts === bestStat.attempts && stat.last > bestStat.last)) {
+          bestStat = stat;
+          bestType = tk;
+        }
+      }
+      group.type = bestType;
     }
   }
   return [...byWord.values()]
-    .sort((a, b) => b.attempts - a.attempts || b.lastMistake.localeCompare(a.lastMistake))
+    .sort(
+      (a, b) =>
+        b.uncorrectedAttempts - a.uncorrectedAttempts ||
+        (b.lastMistake ?? '').localeCompare(a.lastMistake ?? ''),
+    )
     .slice(0, opts?.limit ?? 10);
 }
 
@@ -1545,6 +1644,7 @@ export function mistakesPerDay(
   const byDay = new Map<string, number>();
   for (const m of mistakes) {
     if (opts?.uncorrectedOnly && m.corrected) continue;
+    if (typeof m.date !== 'string') continue;
     const day = m.date.slice(0, 10);
     byDay.set(day, (byDay.get(day) ?? 0) + m.attempts);
   }
@@ -1713,6 +1813,7 @@ export function mistakesByTypeOverTime(
     });
   }
   for (const m of mistakes) {
+    if (typeof m.date !== 'string') continue;
     const day = m.date.slice(0, 10);
     const bucket = buckets.find((b) => day >= b.weekStart && day <= b.end);
     if (!bucket) continue;
@@ -1758,6 +1859,7 @@ export function ayahMistakeTrend(
   }
   for (const m of mistakes) {
     if (m.surah !== surah || m.ayah !== ayah) continue;
+    if (typeof m.date !== 'string') continue;
     const day = m.date.slice(0, 10);
     const bucket = buckets.find((b) => day >= b.weekStart && day <= b.end);
     if (bucket) bucket.mistakes += m.attempts;
@@ -1812,6 +1914,7 @@ export function weekOverWeek(
     }
     let mistakeAttempts = 0;
     for (const mi of mistakes) {
+      if (typeof mi.date !== 'string') continue;
       const day = mi.date.slice(0, 10);
       if (day >= start && day <= end) mistakeAttempts += mi.attempts;
     }

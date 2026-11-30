@@ -1,17 +1,16 @@
 // app/hifz/components/ReaderMistakes.tsx — the "Mistakes" modal
 // (Phase 5). Opens from the Mistakes pill in the reader's bottom bar.
 //
-// REAL DATA ONLY: the list is the current take's mistakes, as
-// confirmed by the Tilawa checker (wrong_word / omitted_word /
-// skipped_passage) or by the final per-word result (words the
-// reciter demonstrably went past). The Phase 1 mock entries are
-// gone — there is no sample data anywhere in this file.
-//
-// The modal shows the CURRENT session only (this take on this
-// page). Mistakes from finished takes live in the saved session
-// record (coach store `ili_coach_sessions_v1`, Phase 4) and in the
-// Activity tab's session history — this modal is the live review,
-// not the archive.
+// REAL DATA ONLY, two sections:
+//   A. The CURRENT take's mistakes, as confirmed by the Tilawa
+//      checker (wrong_word / omitted_word / skipped_passage) or by
+//      the final per-word result. The Phase 1 mock entries are gone.
+//   B. The SAVED mistake log (loadMistakes(), the same log the coach
+//      writes and /hifz/mistakes shows), most recent first, capped
+//      at 20 — so a user with saved mistakes is never told to
+//      "recite first" when the log already knows them. Reader takes
+//      are persisted into that log at stop (ReaderScreen), so Section
+//      B is truthful for reader users too.
 //
 // Tashkeel (diacritic) mistakes are NOT listed here: the
 // FastConformer pass that could detect them is not wired up (see
@@ -20,9 +19,14 @@
 
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import { surahName } from '../lib/reader-sessions';
 import { mistakeTypeLabel, type ReaderMistake } from '../lib/reader-mistakes';
+import { isValidMistakeEntry, loadMistakes, type MistakeEntry } from '../progress';
+import { getSurahById } from '../surahs';
+import { formatMistakeDate, mistakeTypeLabelT, practiseHref } from './MistakeAudioButton';
+import { useT } from '../lib/i18n';
 
 const INK = 'var(--reader-ink)';
 const MUTED = 'var(--reader-muted)';
@@ -51,19 +55,38 @@ export default function ReaderMistakes({
   /** True while a take is recording (live mistakes may still arrive). */
   recording: boolean;
 }) {
+  const t = useT();
   const [rendered, setRendered] = useState(open);
   const [shown, setShown] = useState(false);
+  /** The saved log, re-read on every open (the modal unmounts 320ms
+   *  after close, so this is always fresh). */
+  const [saved, setSaved] = useState<MistakeEntry[]>([]);
 
   useEffect(() => {
     if (open) {
       setRendered(true);
+      try {
+        // loadMistakes validates JSON only, not rows — filter
+        // defensively, same guard as loadFrequentMistakeKeys.
+        setSaved(loadMistakes().filter(isValidMistakeEntry));
+      } catch {
+        setSaved([]);
+      }
       const raf = requestAnimationFrame(() => requestAnimationFrame(() => setShown(true)));
       return () => cancelAnimationFrame(raf);
     }
     setShown(false);
     const timer = window.setTimeout(() => setRendered(false), 320);
     return () => window.clearTimeout(timer);
-  }, [open ]);
+  }, [open]);
+
+  const savedRecent = useMemo(
+    () =>
+      [...saved]
+        .sort((a, b) => (b.date ?? '').localeCompare(a.date ?? ''))
+        .slice(0, 20),
+    [saved],
+  );
 
   if (!rendered) return null;
 
@@ -137,6 +160,66 @@ export default function ReaderMistakes({
             ))}
           </ul>
         )}
+
+        {/* Section B — the saved log. The heading sticks within the
+            sheet so the user never loses place in a long list; the
+            sheet keeps its single scroll (no nested scroll area). */}
+        <div className="mx-5 border-t border-[#E8EAED]" />
+        <div className="sticky top-0 z-10 border-b border-[#F0F0F0] bg-white px-5 py-3">
+          <p className="text-[16px] font-bold leading-tight" style={{ color: INK }}>
+            {t('mistakes.savedLog')}
+          </p>
+        </div>
+        {savedRecent.length === 0 ? (
+          <p className="px-5 pb-2 pt-4 text-[14px] leading-snug" style={{ color: MUTED }}>
+            {t('mistakes.savedLogEmpty')}
+          </p>
+        ) : (
+          <ul className="px-5 pb-2">
+            {savedRecent.map((m, i) => {
+              const surah = getSurahById(m.surah);
+              const when = formatMistakeDate(m.date);
+              return (
+                <li
+                  key={`${m.surah}:${m.ayah}:${m.word}:${m.date}:${i}`}
+                  data-testid={`saved-mistake-row-${m.surah}-${m.ayah}-${i}`}
+                  className="flex items-center gap-3 border-t border-[#F0F0F0] py-3.5"
+                >
+                  <span className="min-w-0 flex-1">
+                    <span dir="rtl" lang="ar" className="font-quran-madani block text-right text-[20px] leading-snug" style={{ color: INK }}>
+                      {m.word}
+                    </span>
+                    <span className="block pt-0.5 text-[12.5px] leading-tight" style={{ color: MUTED }}>
+                      {surahName(m.surah)} · Ayah {m.ayah}
+                      {when ? ` · ${when}` : ''}
+                    </span>
+                    <span className="block pt-0.5 text-[12.5px] leading-tight" style={{ color: MUTED }}>
+                      ×{m.attempts} · {mistakeTypeLabelT(m.type, t)}
+                      {m.corrected ? ` · ✓ ${t('mistakes.correctedLabel')}` : ''}
+                    </span>
+                  </span>
+                  {!m.corrected && surah && (
+                    <Link
+                      href={practiseHref(surah.slug, m.ayah, m.wordIndex, m.word)}
+                      className="shrink-0 text-[13px] font-semibold text-[#1FA36B] underline"
+                    >
+                      {t('prog.practiseWord')}
+                    </Link>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        <div className="px-5 pb-2 pt-1">
+          <Link
+            href="/hifz/mistakes"
+            onClick={onClose}
+            className="flex min-h-11 items-center justify-center rounded-full bg-[#102E26] px-5 py-2 text-sm font-semibold text-white"
+          >
+            {t('mistakes.viewOverview')}
+          </Link>
+        </div>
 
         <p className="px-5 pb-8 pt-1 text-center text-[12.5px] leading-snug" style={{ color: MUTED }}>
           Detected on your device as you recite. Word accuracy only — tap a red word on the page to see what was
