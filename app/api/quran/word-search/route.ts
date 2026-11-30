@@ -72,6 +72,12 @@ const UPSTREAM = 'https://api.quran.com/api/v4';
 const SEARCH_TIMEOUT_MS = 12000;
 const VERSE_TIMEOUT_MS = 8000;
 const MAX_RESULTS = 20;
+/** Word queries longer than this are answered with an honest
+ *  `tooLong` 200 (never a 400 — a 480-character query used to 400
+ *  here, verified live 2026-11-30): the UI says the search is too
+ *  long instead of failing. Same 200-char limit as before; only
+ *  the status and the shape changed. */
+const MAX_QUERY_CHARS = 200;
 /** The translation shown when the caller passes none: the user's
  *  default (Khattab, The Clear Quran) — the same default the coach
  *  shows, so search rows and the coach never disagree. */
@@ -242,8 +248,14 @@ export async function GET(req: Request) {
   // Mode 2: word search.
   const q = params.get('q')?.trim() ?? '';
   if (!q) return NextResponse.json({ query: '', total: 0, totalMatches: 0, results: [] });
-  if (q.length > 200) {
-    return NextResponse.json({ error: 'search is too long' }, { status: 400 });
+  // Overlong queries get an honest 200, never a 400: the UI shows
+  // "that search is too long" and records nothing. (A 480-char
+  // query used to 400 here — the only ≥400 in the 2026-11-30
+  // verification runs. Truncating instead would return results
+  // for a query the user never typed, so the route refuses
+  // cleanly and says so.)
+  if (q.length > MAX_QUERY_CHARS) {
+    return NextResponse.json({ query: q, total: 0, totalMatches: 0, results: [], tooLong: true });
   }
 
   // Mode 2a: scoped to one surah — scan the whole surah locally, so

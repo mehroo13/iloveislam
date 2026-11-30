@@ -789,6 +789,7 @@ const en: Dict = {
   'search.juz': 'Juz',
   'search.label': 'Search by Arabic or English words',
   'search.nothingFound': 'Nothing found for that search. Try fewer words, or the Arabic text.',
+  'search.tooLong': 'That search is too long — try fewer words (200 characters or less).',
   'search.openJuz': 'Open juz →',
   'search.openPage': 'Open page →',
   'search.openSurah': 'Open surah →',

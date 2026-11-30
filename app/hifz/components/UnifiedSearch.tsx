@@ -33,6 +33,18 @@
 // 20 of 2,156 matches" — there is no Load more because Quran.com's
 // search ignores `page`, so a page 2 would repeat page 1).
 //
+// BACK RESTORES RESULTS (2026-11-30 fix): the hub keeps the submitted
+// query in the URL (/hifz/search?q=…) — every submit syncs it, and
+// every jump tap leaves it in history before leaving for the coach —
+// so browser Back lands on a URL that re-runs the search instead of
+// the empty state. The overlay has no URL (it lives over the reader),
+// so it never touches history; the rule is hub-only. Same-route
+// Back/Forward (one search to another) re-runs from the ?q= prop.
+// No intermediate URL redirects forward again — there is no loop.
+//
+// Overlong queries (route answers `tooLong`, never a 400) show an
+// honest "too long" message and are never recorded as recents.
+//
 // Voice stays on the Web Speech API (prior decision, not
 // re-litigated): the mic lives in the pill and searches in place.
 // Interim transcripts fill the input as you speak; final
@@ -196,6 +208,7 @@ export default function UnifiedSearch({
   const [resultsTotal, setResultsTotal] = useState(0);
   const [resultsTotalMatches, setResultsTotalMatches] = useState(0);
   const [resultsDeadEnd, setResultsDeadEnd] = useState<string | null>(null);
+  const [resultsTooLong, setResultsTooLong] = useState(false);
   const [ayahCardText, setAyahCardText] = useState<{ text: string; translation: string } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -213,6 +226,85 @@ export default function UnifiedSearch({
 
   const scopeSurah = surahScopeId != null ? getSurahById(surahScopeId) : undefined;
   const ctxSurahId = surahScopeId ?? contextSurahId ?? undefined;
+
+  // Latest-query refs, so the ?q= restore effect below can compare
+  // the incoming prop against what is already on screen without
+  // re-running on every keystroke (q changes as you type).
+  const qRef = useRef(q);
+  qRef.current = q;
+  const lastInitialQueryRef = useRef(initialQuery ?? '');
+
+  /** Hub only: the URL that re-runs this query (the surah scope
+   *  rides along, so a scoped search restores scoped). */
+  const searchUrlFor = useCallback(
+    (query: string) => {
+      const scope = scopeSurah ? `&surah=${scopeSurah.id}` : '';
+      return `/hifz/search?q=${encodeURIComponent(query)}${scope}`;
+    },
+    [scopeSurah],
+  );
+
+  /** Hub only: put the submitted query in the URL (a real history
+   *  entry, via router.push — never replace, so Back walks one
+   *  search to the previous one). No-op when the URL already
+   *  carries this query (the ?q= deep link, or a Back/Forward
+   *  restore re-running it). Overlay never calls this. */
+  const syncSearchUrl = useCallback(
+    (query: string) => {
+      if (!isHub || typeof window === 'undefined') return;
+      const cur = new URLSearchParams(window.location.search).get('q') ?? '';
+      if (cur === query) return;
+      void router.push(searchUrlFor(query));
+    },
+    [isHub, router, searchUrlFor],
+  );
+
+  /** Hub only: leave the search URL in history before leaving the
+   *  search for `dest` (coach / surah / page / juz), so Back from
+   *  there restores this query's results. Covers taps that bypass
+   *  runSearch (suggestion jumps, word rows, quick links): a submit
+   *  already synced the URL, so this is a no-op then and the tap
+   *  goes straight to its destination. The search URL goes in as a
+   *  REAL router navigation — not history.pushState (verified
+   *  2026-11-30: pushState's restore is superseded by the
+   *  destination push before its payload is cached, and Back then
+   *  lands on a stale bare-search render with ?q= in the URL but
+   *  the empty state on screen) — and the destination push waits
+   *  until that navigation has committed (the live URL carries the
+   *  query, which means its payload is cached), so Back restores
+   *  from the cache. The 1.5s cap is a fallback only: the tap
+   *  still leaves for its destination rather than stranding the
+   *  user if the search navigation ever stalls. */
+  const leaveSearchFor = useCallback(
+    (query: string, dest: string) => {
+      if (!isHub) {
+        router.push(dest);
+        return;
+      }
+      if (typeof window !== 'undefined') {
+        const cur = new URLSearchParams(window.location.search).get('q') ?? '';
+        if (cur === query) {
+          router.push(dest);
+          return;
+        }
+        router.push(searchUrlFor(query));
+        const started = Date.now();
+        const goWhenLanded = () => {
+          const landed =
+            new URLSearchParams(window.location.search).get('q') === query;
+          if (landed || Date.now() - started > 1500) {
+            router.push(dest);
+            return;
+          }
+          window.setTimeout(goWhenLanded, 50);
+        };
+        window.setTimeout(goWhenLanded, 50);
+        return;
+      }
+      router.push(dest);
+    },
+    [isHub, router, searchUrlFor],
+  );
 
   // Edition: the overlay passes the reader's; the hub reads the
   // saved edition from settings (with the script-pref migration).
@@ -313,7 +405,7 @@ export default function UnifiedSearch({
             sub,
             go: go(() => {
               if (isHub) {
-                router.push(`/hifz/recite?surah=${s.slug}&ayah=${ayah}`);
+                leaveSearchFor(query, `/hifz/recite?surah=${s.slug}&ayah=${ayah}`);
               } else if (onSelectPage) {
                 return (async () => {
                   const page = await resolveAyahPage(s.id, ayah);
@@ -333,7 +425,7 @@ export default function UnifiedSearch({
           note: jump.fuzzy ? t('search.didYouMean').replace('{s}', `Surah ${s.name}`) : undefined,
           go: go(() => {
             if (isHub) {
-              router.push(`/hifz/${s.slug}`);
+              leaveSearchFor(query, `/hifz/${s.slug}`);
             } else if (onSelectPage) {
               onSelectPage(firstPage[s.id] ?? 1, s.id, `${s.id}:1`);
             }
@@ -353,7 +445,7 @@ export default function UnifiedSearch({
             sub: names || 'Mushaf page',
             go: go(() => {
               if (isHub) {
-                router.push(`/hifz/mushaf?page=${n}`);
+                leaveSearchFor(query, `/hifz/mushaf?page=${n}`);
               } else if (onSelectPage) {
                 onSelectPage(n);
               }
@@ -372,7 +464,7 @@ export default function UnifiedSearch({
           sub: juzInfo ? `${juzInfo.totalAyahs} ayahs · Starts on page ${firstPage}` : 'Open this Juz',
           go: go(() => {
             if (isHub) {
-              router.push(`/hifz/juz/${n}`);
+              leaveSearchFor(query, `/hifz/juz/${n}`);
             } else if (onSelectPage) {
               onSelectPage(firstPage, undefined, seg ? `${seg.surahId}:${seg.fromAyah}` : null);
             }
@@ -380,14 +472,17 @@ export default function UnifiedSearch({
         },
       ];
     },
-    [edition, isHub, onSelectPage, recordFound, resolveAyahPage, router, t],
+    [edition, isHub, leaveSearchFor, onSelectPage, recordFound, resolveAyahPage, t],
   );
 
   /** Word search through the one backend. Returns the rows, the
-   *  returned count and the upstream match total. The rows come back
-   *  in the user's translation (the coach's), via ?translation=. */
+   *  returned count and the upstream match total — plus `tooLong`
+   *  when the route refused an overlong query with an honest 200
+   *  (never a 400): the caller shows "too long", records nothing.
+   *  The rows come back in the user's translation (the coach's),
+   *  via ?translation=. */
   const fetchWords = useCallback(
-    async (query: string, limit: number): Promise<{ results: WordResult[]; totalMatches: number } | null> => {
+    async (query: string, limit: number): Promise<{ results: WordResult[]; totalMatches: number; tooLong: boolean } | null> => {
       const scope = scopeSurah ? `&surah=${scopeSurah.id}` : '';
       const translation = getTranslationId();
       const res = await fetch(
@@ -399,11 +494,13 @@ export default function UnifiedSearch({
         totalMatches?: number;
         results?: WordResult[];
         error?: string;
+        tooLong?: boolean;
       };
       if (typeof d.error === 'string') return null;
       return {
         results: Array.isArray(d.results) ? d.results : [],
         totalMatches: typeof d.totalMatches === 'number' ? d.totalMatches : 0,
+        tooLong: d.tooLong === true,
       };
     },
     [edition, scopeSurah, getTranslationId],
@@ -414,6 +511,9 @@ export default function UnifiedSearch({
     async (query: string) => {
       const queryTrim = query.trim();
       if (!queryTrim) return;
+      // Hub: the submitted query goes in the URL, so Back from the
+      // coach lands on a URL that re-runs it (see the header note).
+      syncSearchUrl(queryTrim);
       setLoading(true);
       setError(null);
       setSubmitted(true);
@@ -425,6 +525,7 @@ export default function UnifiedSearch({
       setResultsTotal(0);
       setResultsTotalMatches(0);
       setResultsDeadEnd(null);
+      setResultsTooLong(false);
       setAyahCardText(null);
       setVoiceAlternatives([]);
 
@@ -483,6 +584,7 @@ export default function UnifiedSearch({
               setResultsWords(words.results);
               setResultsTotal(words.results.length);
               setResultsTotalMatches(words.totalMatches);
+              setResultsTooLong(words.tooLong);
             }
           } catch {
             setError(t('search.error'));
@@ -509,6 +611,9 @@ export default function UnifiedSearch({
           setResultsWords(words.results);
           setResultsTotal(words.results.length);
           setResultsTotalMatches(words.totalMatches);
+          // Overlong query: honest "too long", never recorded, never
+          // a fake result — the route already refused cleanly.
+          setResultsTooLong(words.tooLong);
           // The one recents rule: record only when the search found
           // something — a 0-result query is never recorded.
           if (words.results.length > 0) recordFound(queryTrim);
@@ -520,7 +625,7 @@ export default function UnifiedSearch({
         setLoading(false);
       }
     },
-    [ctxSurahId, fetchWords, getTranslationId, jumpActions, recordFound, t],
+    [ctxSurahId, fetchWords, getTranslationId, jumpActions, recordFound, syncSearchUrl, t],
   );
 
   // Live suggestions as you type (debounced): jump cards, reference
@@ -575,6 +680,41 @@ export default function UnifiedSearch({
   }, [q, submitted, ctxSurahId, fetchWords, jumpActions]);
 
   // A ?q= deep link (mistake sheet, shared link) runs once on mount.
+  // The same effect also handles Back/Forward WITHIN the search:
+  // the URL is the source of truth, so when ?q= changes to a query
+  // that is not the one on screen, re-run it — and when it changes
+  // to empty (Back to the bare /hifz/search entry), clear back to
+  // the empty state. The guard against re-running the query already
+  // on screen is what stops the URL sync in runSearch from looping:
+  // syncing pushes ?q=<the query just run>, which arrives here with
+  // next === q and is skipped. The overlay never receives an
+  // initialQuery, so this is hub-only in practice.
+  const runSearchRef = useRef(runSearch);
+  runSearchRef.current = runSearch;
+  useEffect(() => {
+    const next = (initialQuery ?? '').trim();
+    if (next === lastInitialQueryRef.current) return;
+    lastInitialQueryRef.current = next;
+    if (!next) {
+      if (qRef.current.trim() === '') return;
+      setQ('');
+      setSubmitted(false);
+      setResultsJumps(null);
+      setResultsWords([]);
+      setResultsTotal(0);
+      setResultsTotalMatches(0);
+      setResultsDeadEnd(null);
+      setResultsTooLong(false);
+      setAyahCardText(null);
+      setError(null);
+      return;
+    }
+    if (next === qRef.current.trim()) return;
+    setQ(next);
+    void runSearchRef.current(next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialQuery]);
+
   useEffect(() => {
     if (initialRanRef.current) return;
     initialRanRef.current = true;
@@ -681,12 +821,12 @@ export default function UnifiedSearch({
       if (query) recordFound(query);
       if (isHub) {
         const surah = getSurahById(r.surah);
-        router.push(`/hifz/recite?surah=${surah?.slug ?? r.surah}&ayah=${r.ayah}`);
+        leaveSearchFor(query, `/hifz/recite?surah=${surah?.slug ?? r.surah}&ayah=${r.ayah}`);
       } else if (onSelectPage) {
         onSelectPage(r.page, r.surah, `${r.surah}:${r.ayah}`);
       }
     },
-    [isHub, onSelectPage, q, recordFound, router],
+    [isHub, leaveSearchFor, onSelectPage, q, recordFound],
   );
 
   const clearRecentSearches = useCallback(() => {
@@ -996,7 +1136,10 @@ export default function UnifiedSearch({
                 {renderWordRows(resultsWords)}
               </>
             )}
-            {resultsJumps === null && resultsWords.length === 0 && !loading && !resultsDeadEnd && !error && (
+            {resultsTooLong && (
+              <p className={`mt-3 text-sm ${muted}`}>{t('search.tooLong')}</p>
+            )}
+            {resultsJumps === null && resultsWords.length === 0 && !loading && !resultsDeadEnd && !resultsTooLong && !error && (
               <p className={`mt-3 text-sm ${muted}`}>{t('search.nothingFound')}</p>
             )}
             {loading && (
