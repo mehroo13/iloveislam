@@ -84,8 +84,10 @@ export async function fetchSurahVerses(
 
 /** Khattab text for one surah, keyed by verse number, from the open
  *  quran-api dataset (eng-mustafakhattaba) via jsDelivr. Null on any
- *  failure — callers fall back to the v4 translation already fetched. */
-async function fetchKhattabSurah(surahId: number): Promise<Record<number, string> | null> {
+ *  failure — callers fall back to the v4 translation already fetched.
+ *  Exported for the word-search route, which substitutes Khattab the
+ *  same way so search rows show the coach's translation. */
+export async function fetchKhattabSurah(surahId: number): Promise<Record<number, string> | null> {
   try {
     const res = await fetch(
       `https://cdn.jsdelivr.net/gh/fawazahmed0/quran-api@1/editions/eng-mustafakhattaba/${surahId}.json`,

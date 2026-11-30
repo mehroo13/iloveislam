@@ -2,17 +2,26 @@
 // search screen (hub + reader overlay + voice, 2026-11-30 rebuild).
 // Two modes, both edition-aware:
 //
-//   ?q=<word>&edition=<id>[&limit=N][&surah=N]
+//   ?q=<word>&edition=<id>[&limit=N][&surah=N][&translation=T]
 //     — ayahs containing the word, each with its mushaf page in the
 //       selected edition and its translation. Matching is Quran.com
 //       v4 search, which matches Arabic words diacritic-insensitively
-//       (a typed undiacritized word finds the Uthmani text), and the
-//       results are re-ranked exact-word-match first (a result whose
-//       matched word carries Quran.com's highlight flag sorts first).
+//       (a typed undiacritized word finds the Uthmani text) — but a
+//       DIACRITIZED query is a different search upstream (الله 2344
+//       vs اللَّهُ 1567 total matches, verified 2026-11-30), so the
+//       route strips diacritics from the query before sending it.
+//     The results are re-ranked exact-word-match first (a result
+//       whose matched word carries Quran.com's highlight flag sorts
+//       first).
 //     `limit` caps the returned rows (default 20, max 20 — the
 //       screen's cap). `surah=N` scopes the search to one surah:
 //       the whole surah is scanned locally (verses/by_chapter) so
 //       the count is complete, not an estimate.
+//     `translation=T` is the translation the rows show: the user's
+//       setting (Khattab 131 by default — the same default the coach
+//       shows). Khattab is not a v4 resource, so it is substituted
+//       from the open quran-api dataset, exactly like the coach does;
+//       any other id is fetched from v4 as-is.
 //   ?verse=S:A&edition=<id>  — the mushaf page one ayah starts on,
 //     so a "1:4" reference jumps to the ayah itself, not the surah's
 //     first page.
@@ -34,12 +43,15 @@
 // for "mercy" — so the route asks for 3× the rows wanted and slices
 // to the limit.)
 //
-// TRANSLATIONS (2026-11-30): the upstream search returns
-// translations ONLY when the query matched the translation text —
-// an Arabic query comes back with `translations: []`. So every
-// result that arrives without a translation gets one from a
-// by_key fetch (translations=20, cached). Nothing is ever faked:
-// a result whose translation fetch fails ships without one.
+// TRANSLATIONS (2026-11-30, fixed 2026-11-30): the upstream search
+// returns translations ONLY when the query matched the translation
+// text — an Arabic query comes back with `translations: []`. So
+// every result that arrives without a translation in the USER'S
+// translation gets one from a by_key fetch (cached). The upstream
+// search's embedded translation is Saheeh International (20): it is
+// only used when the user asked for 20. Khattab (131, the default)
+// is substituted from the open quran-api dataset, exactly like the
+// coach — a result whose translation fetch fails ships without one.
 // Translation text is stripped of footnote markers (<sup>…</sup>)
 // and all other markup, so "…Recompense.1" never reaches the UI.
 //
@@ -53,12 +65,28 @@ import { getSurahById } from '@/app/hifz/surahs';
 import { layoutForEdition } from '@/app/hifz/lib/mushaf-layouts';
 import { mushafEditionById, type MushafEditionId } from '@/app/hifz/lib/mushaf-edition';
 import { normalizeArabic } from '@/app/hifz/lib/search-jump';
+import { fetchKhattabSurah } from '@/app/hifz/lib/fetch';
+import { KHATTAB_TRANSLATION_ID } from '@/app/quran/lib';
 
 const UPSTREAM = 'https://api.quran.com/api/v4';
 const SEARCH_TIMEOUT_MS = 12000;
 const VERSE_TIMEOUT_MS = 8000;
 const MAX_RESULTS = 20;
-const TRANSLATION_ID = 20; // Saheeh International — the id the old hub used, so search results match what readers already saw
+/** The translation shown when the caller passes none: the user's
+ *  default (Khattab, The Clear Quran) — the same default the coach
+ *  shows, so search rows and the coach never disagree. */
+const DEFAULT_TRANSLATION_ID = KHATTAB_TRANSLATION_ID;
+/** Saheeh International — the translation the upstream /search
+ *  endpoint embeds when the query matched translation text. Only
+ *  trusted when the user asked for it. */
+const SAHEEH_TRANSLATION_ID = 20;
+
+/** The translation id the caller asked for (`?translation=T`), or
+ *  the default when it is missing / not a positive integer. */
+function parseTranslationId(raw: string | null): number {
+  const n = Number(raw ?? '');
+  return Number.isInteger(n) && n >= 1 ? n : DEFAULT_TRANSLATION_ID;
+}
 
 export interface WordSearchResult {
   verse_key: string;
@@ -130,17 +158,38 @@ function parseVerseKey(key: string): { surah: number; ayah: number } | null {
   return { surah: Number(m[1]), ayah: Number(m[2]) };
 }
 
-/** One verse's translation (Khattab id 20 — see note above), or ''
- *  when the fetch fails. Never throws. */
-async function translationForVerseKey(key: string): Promise<string> {
+/** One verse's translation in the requested translation, or ''
+ *  when the fetch fails. Khattab (131) is not a v4 resource: its
+ *  text is substituted from the open quran-api dataset, exactly
+ *  like the coach does — the v4 translation (Saheeh) stays as the
+ *  fallback when the Khattab fetch fails. Never throws. */
+async function translationForVerseKey(key: string, translationId: number): Promise<string> {
+  const parsed = parseVerseKey(key);
+  if (translationId === KHATTAB_TRANSLATION_ID && parsed) {
+    const khattab = await fetchKhattabSurah(parsed.surah);
+    const text = khattab?.[parsed.ayah];
+    if (typeof text === 'string' && text.length > 0) return cleanTranslation(text);
+    // Fall through to the v4 default below.
+  }
+  const v4Id = translationId === KHATTAB_TRANSLATION_ID ? SAHEEH_TRANSLATION_ID : translationId;
   const data = await fetchJson(
-    `${UPSTREAM}/verses/by_key/${encodeURIComponent(key)}?fields=text_uthmani&translations=${TRANSLATION_ID}&language=en`,
+    `${UPSTREAM}/verses/by_key/${encodeURIComponent(key)}?fields=text_uthmani&translations=${v4Id}&language=en`,
     VERSE_TIMEOUT_MS,
     86400,
   );
   const verse = (data as { verse?: { translations?: { text?: string }[] } } | null)?.verse;
   const raw = Array.isArray(verse?.translations) ? verse.translations[0]?.text : undefined;
   return typeof raw === 'string' ? cleanTranslation(raw) : '';
+}
+
+/** Strip Arabic diacritics (tashkeel) + tatweel — and nothing else —
+ *  so "اللَّهُ" and "الله" reach Quran.com as the same query.
+ *  Upstream treats them as different searches (2344 vs 1567 total
+ *  matches, verified 2026-11-30), so the route normalises before
+ *  sending. Letters (أإآٱ, ة, ى) are left alone: only the marks go.
+ *  Same mark class as normalizeArabic in search-jump.ts. */
+function stripArabicDiacritics(raw: string): string {
+  return raw.replace(/[ـً-ٰٓ]/g, '');
 }
 
 /** True when the query holds Arabic letters. */
@@ -164,6 +213,7 @@ export async function GET(req: Request) {
   const limit = Number.isFinite(limitRaw)
     ? Math.max(1, Math.min(MAX_RESULTS, Math.floor(limitRaw)))
     : MAX_RESULTS;
+  const translationId = parseTranslationId(params.get('translation'));
 
   // Mode 1: one ayah -> its page.
   const verseParam = params.get('verse')?.trim() ?? '';
@@ -200,8 +250,14 @@ export async function GET(req: Request) {
   // the count is complete. Quran.com search has no surah filter.
   const surahParam = Number(params.get('surah') ?? '');
   if (Number.isInteger(surahParam) && surahParam >= 1 && surahParam <= 114) {
-    return scopedSearch(q, surahParam, edition, limit);
+    return scopedSearch(q, surahParam, edition, limit, translationId);
   }
+
+  // Diacritics: a diacritized query is a different search upstream
+  // (الله 2344 vs اللَّهُ 1567), so strip the marks before sending —
+  // both spellings then return the same rows. The response still
+  // echoes the query as typed.
+  const upstreamQuery = HAS_ARABIC.test(q) ? stripArabicDiacritics(q) : q;
 
   // Upstream quirk (verified 2026-11-30): `size` is NOT the row
   // count returned — size=20 returns 7 rows for "mercy", size=50
@@ -211,7 +267,7 @@ export async function GET(req: Request) {
   // returns what upstream actually gave, never more.
   const upstreamSize = Math.min(100, limit * 3);
   const data = await fetchJson(
-    `${UPSTREAM}/search?q=${encodeURIComponent(q)}&size=${upstreamSize}&language=en`,
+    `${UPSTREAM}/search?q=${encodeURIComponent(upstreamQuery)}&size=${upstreamSize}&language=en`,
     SEARCH_TIMEOUT_MS,
     3600,
   );
@@ -255,13 +311,19 @@ export async function GET(req: Request) {
       if (page === null) return null;
       // Upstream search returns translations only when the query
       // matched the translation text — Arabic queries arrive with
-      // translations: []. Fill the gap per verse; a failed fetch
-      // leaves '' (honest, never invented).
+      // translations: []. Fill the gap per verse, in the USER'S
+      // translation (a failed fetch leaves '' — honest, never
+      // invented). The embedded upstream translation is Saheeh, so
+      // it is only trusted when the user asked for Saheeh.
       let translation = '';
-      if (Array.isArray(r.translations) && typeof r.translations[0]?.text === 'string') {
+      if (
+        translationId === SAHEEH_TRANSLATION_ID &&
+        Array.isArray(r.translations) &&
+        typeof r.translations[0]?.text === 'string'
+      ) {
         translation = cleanTranslation(r.translations[0].text as string);
       }
-      if (!translation) translation = await translationForVerseKey(key);
+      if (!translation) translation = await translationForVerseKey(key, translationId);
       return {
         verse_key: key,
         surah: parsed.surah,
@@ -291,18 +353,25 @@ export async function GET(req: Request) {
  *  (verses/by_chapter, 50 per page) and matched locally, so the
  *  result set and its count are complete. Arabic queries match the
  *  Uthmani text diacritic-insensitively; English queries match the
- *  translation. Exact-word matches first, then surah order. */
+ *  translation — the USER'S translation, so the match is in the text
+ *  the row shows. Exact-word matches first, then surah order. */
 async function scopedSearch(
   q: string,
   surahId: number,
   edition: MushafEditionId,
   limit: number,
+  translationId: number,
 ): Promise<NextResponse> {
   const surah = getSurahById(surahId);
   if (!surah) return NextResponse.json({ error: 'no such surah' }, { status: 400 });
   const arabic = HAS_ARABIC.test(q);
   const needle = arabic ? normalizeArabic(q) : normalizeEnglish(q);
   if (!needle) return NextResponse.json({ query: q, total: 0, totalMatches: 0, results: [] });
+  // Khattab (not a v4 resource): fetch the surah's Khattab text once
+  // — it is both the displayed translation and, for English queries,
+  // the text matched against. Null keeps the v4 translation instead.
+  const khattab =
+    translationId === KHATTAB_TRANSLATION_ID ? await fetchKhattabSurah(surahId) : null;
 
   type ChapterVerse = {
     verse_key?: string;
@@ -315,7 +384,7 @@ async function scopedSearch(
   let totalPages = 1;
   for (let page = 1; page <= totalPages; page++) {
     const data = await fetchJson(
-      `${UPSTREAM}/verses/by_chapter/${surahId}?words=true&translations=${TRANSLATION_ID}&per_page=50&page=${page}&fields=text_uthmani`,
+      `${UPSTREAM}/verses/by_chapter/${surahId}?words=true&translations=${translationId === KHATTAB_TRANSLATION_ID ? SAHEEH_TRANSLATION_ID : translationId}&per_page=50&page=${page}&fields=text_uthmani`,
       SEARCH_TIMEOUT_MS,
       86400,
     );
@@ -348,11 +417,17 @@ async function scopedSearch(
         hit = true;
       }
     } else {
-      const trans = normalizeEnglish(
-        Array.isArray(v.translations) && typeof v.translations[0]?.text === 'string'
-          ? cleanTranslation(v.translations[0].text as string)
-          : '',
-      );
+      // English queries match the translation the row will show:
+      // Khattab text when Khattab was fetched, else the v4 text.
+      const khattabText =
+        khattab && typeof v.verse_number === 'number' ? khattab[v.verse_number] : undefined;
+      const shown =
+        typeof khattabText === 'string' && khattabText.length > 0
+          ? khattabText
+          : Array.isArray(v.translations) && typeof v.translations[0]?.text === 'string'
+            ? cleanTranslation(v.translations[0].text as string)
+            : '';
+      const trans = normalizeEnglish(shown);
       const words = trans.split(/\s+/).filter(Boolean);
       if (words.includes(needle)) {
         exact = true;
@@ -372,10 +447,17 @@ async function scopedSearch(
       if (!parsed) return null;
       const page = await pageForVerseKey(key, edition, v.page_number);
       if (page === null) return null;
+      // Displayed translation: Khattab when asked for it (v4 text
+      // stays the fallback when the Khattab fetch failed), else the
+      // v4 translation already fetched above.
+      const khattabText =
+        khattab && typeof parsed.ayah === 'number' ? khattab[parsed.ayah] : undefined;
       const rawTrans =
-        Array.isArray(v.translations) && typeof v.translations[0]?.text === 'string'
-          ? cleanTranslation(v.translations[0].text as string)
-          : '';
+        typeof khattabText === 'string' && khattabText.length > 0
+          ? cleanTranslation(khattabText)
+          : Array.isArray(v.translations) && typeof v.translations[0]?.text === 'string'
+            ? cleanTranslation(v.translations[0].text as string)
+            : '';
       return {
         verse_key: key,
         surah: parsed.surah,

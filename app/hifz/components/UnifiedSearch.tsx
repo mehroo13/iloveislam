@@ -72,7 +72,8 @@ import {
   type MushafEditionId,
 } from '../lib/mushaf-edition';
 import { getScriptPref } from '../lib/script';
-import { loadSettings } from '../progress';
+import { loadSettings, DEFAULT_TRANSLATION_ID } from '../progress';
+import { KHATTAB_TRANSLATION_ID } from '../../quran/lib';
 import {
   RECENT_SEARCHES_EVENT,
   clearRecentSearches as clearRecentSearchesStore,
@@ -256,6 +257,19 @@ export default function UnifiedSearch({
     setRecentSearches(recordRecentSearch(query, true));
   }, []);
 
+  /** The user's translation (settings; Khattab by default) — the
+   *  search shows the same translation as the coach, never a
+   *  hardcoded one. Read fresh on every search, so a change in
+   *  Settings applies without a reload. */
+  const getTranslationId = useCallback((): number => {
+    try {
+      const id = loadSettings().translationId;
+      return Number.isInteger(id) && id >= 1 ? id : DEFAULT_TRANSLATION_ID;
+    } catch {
+      return DEFAULT_TRANSLATION_ID;
+    }
+  }, []);
+
   /** Resolve an ayah's own page in the current edition (for overlay
    *  jumps — the hub goes to the coach and needs no page). */
   const resolveAyahPage = useCallback(
@@ -370,12 +384,14 @@ export default function UnifiedSearch({
   );
 
   /** Word search through the one backend. Returns the rows, the
-   *  returned count and the upstream match total. */
+   *  returned count and the upstream match total. The rows come back
+   *  in the user's translation (the coach's), via ?translation=. */
   const fetchWords = useCallback(
     async (query: string, limit: number): Promise<{ results: WordResult[]; totalMatches: number } | null> => {
       const scope = scopeSurah ? `&surah=${scopeSurah.id}` : '';
+      const translation = getTranslationId();
       const res = await fetch(
-        `/api/quran/word-search?q=${encodeURIComponent(query)}&edition=${edition}&limit=${limit}${scope}`,
+        `/api/quran/word-search?q=${encodeURIComponent(query)}&edition=${edition}&limit=${limit}&translation=${translation}${scope}`,
       );
       if (!res.ok) return null;
       const d = (await res.json()) as {
@@ -390,7 +406,7 @@ export default function UnifiedSearch({
         totalMatches: typeof d.totalMatches === 'number' ? d.totalMatches : 0,
       };
     },
-    [edition, scopeSurah],
+    [edition, scopeSurah, getTranslationId],
   );
 
   /** Full search (submit): jump card first, then ayah rows. */
@@ -422,18 +438,36 @@ export default function UnifiedSearch({
           const s = jump.surah;
           const ayah = jump.kind === 'ayah' ? jump.ayah : jump.from;
           try {
+            // The card shows the USER'S translation (the coach's):
+            // Khattab is not a v4 resource, so fetch v4 with the
+            // Saheeh fallback and substitute Khattab from the same
+            // route the coach uses — exactly like ReciteClient.
+            const translationId = getTranslationId();
             const vres = await fetch(
-              `/api/quran/verses/by_key/${s.id}:${ayah}?fields=text_uthmani&translations=20&language=en`,
+              `/api/quran/verses/by_key/${s.id}:${ayah}?fields=text_uthmani&translations=${translationId === KHATTAB_TRANSLATION_ID ? 20 : translationId}&language=en`,
             );
             if (vres.ok) {
               const vdata = await vres.json();
               const verse = (vdata as { verse?: { text_uthmani?: string; translations?: { text?: string }[] } })?.verse;
+              let translation =
+                typeof verse?.translations?.[0]?.text === 'string'
+                  ? stripHtml(verse.translations[0].text)
+                  : '';
+              if (translationId === KHATTAB_TRANSLATION_ID) {
+                try {
+                  const kRes = await fetch(`/api/quran/khattab/${s.id}`);
+                  if (kRes.ok) {
+                    const kData = (await kRes.json()) as { translations?: Record<number, string> };
+                    const text = kData.translations?.[ayah];
+                    if (typeof text === 'string' && text.length > 0) translation = stripHtml(text);
+                  }
+                } catch {
+                  /* keep the v4 text as the fallback */
+                }
+              }
               setAyahCardText({
                 text: typeof verse?.text_uthmani === 'string' ? verse.text_uthmani : '',
-                translation:
-                  typeof verse?.translations?.[0]?.text === 'string'
-                    ? stripHtml(verse.translations[0].text)
-                    : '',
+                translation,
               });
             }
           } catch {
@@ -475,7 +509,9 @@ export default function UnifiedSearch({
           setResultsWords(words.results);
           setResultsTotal(words.results.length);
           setResultsTotalMatches(words.totalMatches);
-          recordFound(queryTrim);
+          // The one recents rule: record only when the search found
+          // something — a 0-result query is never recorded.
+          if (words.results.length > 0) recordFound(queryTrim);
         }
       } catch {
         setError(t('search.error'));
@@ -484,7 +520,7 @@ export default function UnifiedSearch({
         setLoading(false);
       }
     },
-    [ctxSurahId, fetchWords, jumpActions, recordFound, t],
+    [ctxSurahId, fetchWords, getTranslationId, jumpActions, recordFound, t],
   );
 
   // Live suggestions as you type (debounced): jump cards, reference
@@ -755,7 +791,13 @@ export default function UnifiedSearch({
                 >
                   {copied === r.verse_key ? t('search.copied') : t('search.copy')}
                 </button>
-                <span className={`ml-auto text-sm font-semibold text-[#1FA36B]`}>{t('search.openInCoach')} →</span>
+                <button
+                  type="button"
+                  onClick={() => goToAyah(r)}
+                  className={`ml-auto text-sm font-semibold text-[#1FA36B]`}
+                >
+                  {t('search.openInCoach')} →
+                </button>
               </span>
             )}
           </li>
