@@ -114,6 +114,9 @@ const nextConfig: NextConfig = {
           //   pagead2.googlesyndication.com + googleads/tpc hosts —
           //     AdSense loader (no ad units placed yet; allowed so ads
           //     keep working when the owner adds them)
+          //   ep1.adtrafficquality.google — Google Ads quality (sodar)
+          //     calls; connect-src only (2026-12-01: live verification
+          //     proved the CSP blocked these four hosts' fetches).
           //   formspree.io — contact form posts
           // NOT YET LIVE-VERIFIED: this policy has not been exercised
           // against a running app (mic recitation, audio playback,
@@ -128,7 +131,7 @@ const nextConfig: NextConfig = {
               "style-src 'self' 'unsafe-inline'",
               "img-src 'self' data: blob:",
               "font-src 'self' data:",
-              "connect-src 'self' https://api.quran.com https://cdn.jsdelivr.net https://tilawa.dev https://*.supabase.co https://www.googletagmanager.com https://www.google-analytics.com https://formspree.io",
+              "connect-src 'self' https://api.quran.com https://cdn.jsdelivr.net https://tilawa.dev https://*.supabase.co https://www.googletagmanager.com https://www.google-analytics.com https://formspree.io https://ep1.adtrafficquality.google https://pagead2.googlesyndication.com https://googleads.g.doubleclick.net https://tpc.googlesyndication.com",
               "media-src 'self' blob: https://*.quran.com https://cdn.jsdelivr.net",
               "worker-src 'self' blob:",
               "frame-src https://googleads.g.doubleclick.net https://tpc.googlesyndication.com",
