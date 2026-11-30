@@ -5,16 +5,21 @@ import { useEffect, useState } from 'react';
 const ADS_CLIENT = 'ca-pub-2264561932019289';
 const GA_MEASUREMENT_ID = 'G-4BDTXNC58M';
 
-// Cookie / ads consent (2026-11-21 SEO + AdSense fix).
+// Cookie / ads consent (2026-11-21 SEO + AdSense fix; flash fix 2026-11-30).
 //
-// The banner is rendered by default (showBanner starts true) so it is
-// present in the server-rendered HTML and visible on first paint, and it
-// is only hidden after hydration when a stored choice exists. Before,
-// it started hidden and only appeared after a client-side effect — so a
-// browser that never ran that effect (or already held a stored grant)
-// never saw it at all. Declining loads nothing; accepting loads the
-// AdSense and Analytics scripts. The choice is stored on the device
-// only, and the app works fully either way.
+// The banner starts HIDDEN (showBanner starts false) and is only shown
+// after hydration, when the client-side effect has read localStorage
+// and found no stored choice. It must NOT be rendered in the
+// server-rendered HTML: localStorage is invisible to SSR, so a banner
+// rendered on the server is visible on first paint and then unmounted
+// by hydration the moment a stored choice is found — that flip was the
+// millisecond flash returning users saw (banner gone ~500–600ms after
+// load, faster on a warm-cache phone). Starting hidden means a
+// returning user never sees the banner at all, and a fresh user sees
+// it a beat after hydration — and it then STAYS until they choose.
+// Declining loads nothing; accepting loads the AdSense and Analytics
+// scripts. The choice is stored on the device only, and the app works
+// fully either way.
 //
 // The storage key changed in 2026-11-21 because the version before the
 // banner silently wrote `ads_consent=granted` into localStorage on first
@@ -27,7 +32,7 @@ const CONSENT_KEY = 'ili_ads_consent';
 const LEGACY_CONSENT_KEY = 'ads_consent';
 
 export default function CMPConsent() {
-  const [showBanner, setShowBanner] = useState(true);
+  const [showBanner, setShowBanner] = useState(false);
 
   useEffect(() => {
     try {
@@ -37,13 +42,17 @@ export default function CMPConsent() {
       if (v === 'granted') {
         loadAds();
         loadAnalytics();
-        setShowBanner(false);
+        // Stay hidden: this visitor already chose.
       } else if (v === 'denied') {
-        setShowBanner(false);
+        // Stay hidden: this visitor already chose.
+      } else {
+        // No stored choice: show the banner (it stays until they choose).
+        setShowBanner(true);
       }
-      // No stored choice: keep the banner visible.
     } catch {
-      // Storage unavailable: keep the banner visible so the visitor can choose.
+      // Storage unavailable: fail OPEN to asking, so the visitor can
+      // still choose (ads/analytics stay unloaded until they accept).
+      setShowBanner(true);
     }
   }, []);
 
