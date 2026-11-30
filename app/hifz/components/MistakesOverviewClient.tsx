@@ -275,6 +275,19 @@ export default function MistakesOverviewClient() {
     [drillQueue],
   );
 
+  // The drill link must ALSO name item 0's surah/ayah: the coach
+  // seeds from ?surah=/ ?ayah=, so a bare ?drill= link lands on
+  // Al-Fatihah 1:1 and drill item 0 is never shown ("Next word"
+  // jumps straight to item 1). Item 0's word is the drill's target
+  // once the ayah on screen matches it.
+  const drillHref = useMemo(() => {
+    if (drillQueue.length === 0) return null;
+    const first = drillQueue[0];
+    const slug = getSurahById(first.surah)?.slug;
+    const landing = slug ? `surah=${slug}&ayah=${first.ayah}&` : '';
+    return `/hifz/recite?${landing}drill=${drillParam}&from=mistakes`;
+  }, [drillQueue, drillParam]);
+
   const persist = (next: MistakeEntry[]) => {
     saveMistakes(next);
     setMistakes(next);
@@ -392,7 +405,7 @@ export default function MistakesOverviewClient() {
             ))}
             {drillQueue.length > 0 ? (
               <Link
-                href={`/hifz/recite?drill=${drillParam}&from=mistakes`}
+                href={drillHref ?? `/hifz/recite?drill=${drillParam}&from=mistakes`}
                 className="inline-flex min-h-11 items-center justify-center rounded-full bg-[#1FA36B] px-4 py-1.5 text-sm font-semibold text-white hover:bg-[#102E26]"
               >
                 {t('mistakes.drillButton').replace('{n}', String(drillQueue.length))}
