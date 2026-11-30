@@ -1,6 +1,8 @@
 // app/hifz/components/AyahClient.tsx — the per-ayah study page island (spec §4.3).
 // Server page fetches the verse + word-by-word; this island owns translation
-// picking, audio, tafsir (only in Tafsir mode) and word display. The coach
+// picking, audio, tafsir (TafsirBlock only in Tafsir mode; the default
+// tafsir text is always in the DOM, hidden outside Tafsir mode) and word
+// display. The coach
 // lives on ONE screen (/hifz/recite) — every recite entry here navigates
 // there; no inline coach is mounted on this page (the old green inline
 // coach was deleted 2026-11-30).
@@ -20,7 +22,7 @@ import { attributionFor } from '../lib/fetch';
 import ToolIcon from '../../components/ToolIcon';
 import TafsirBlock from './TafsirBlock';
 import SearchablePicker from './SearchablePicker';
-import SimilarVerses from './SimilarVerses';
+import SimilarVerses, { type SimilarPartner } from './SimilarVerses';
 import { useT } from '../lib/i18n';
 import type { WordInfo } from '../lib/fetch';
 import { pairWords } from '../lib/fetch';
@@ -38,6 +40,7 @@ export default function AyahClient({
   initialVerse,
   initialWords,
   initialTafsir,
+  initialPartners,
   prevKey,
   nextKey,
 }: {
@@ -46,13 +49,16 @@ export default function AyahClient({
   initialVerse: Verse;
   initialWords: WordInfo[];
   initialTafsir: string;
+  /** Server-read similar-verse partners (SEO Finding 6). Optional:
+      callers without it (e.g. Ayat al-Kursi) keep the old client fetch. */
+  initialPartners?: SimilarPartner[] | null;
   prevKey: string | null;
   nextKey: string | null;
 }) {
   const t = useT();
   const router = useRouter();
   const [verse, setVerse] = useState<Verse>(initialVerse);
-  const [translationId, setTranslationId] = useState(20);
+  const [translationId, setTranslationId] = useState(KHATTAB_TRANSLATION_ID);
   const [reciterId, setReciterId] = useState(7);
   const [tafsirId, setTafsirId] = useState(TAFSIR_ID);
   const translationGroups = useMemo(() => groupByLanguage(TRANSLATIONS), []);
@@ -158,7 +164,7 @@ export default function AyahClient({
 
   const key = `${surah.id}:${ayah}`;
   const translation = cleanTranslationText(verse.translations?.[0]?.text ?? '');
-  const translationName = TRANSLATIONS.find((t) => t.id === translationId)?.name ?? 'Saheeh International';
+  const translationName = TRANSLATIONS.find((t) => t.id === translationId)?.name ?? 'Dr. Mustafa Khattab, The Clear Quran';
   const reciterName = RECITERS.find((r) => r.id === reciterId)?.name ?? 'Mishary Alafasy';
   const words = pairWords(verse.text_indopak, initialWords);
   /* Ref so the sequential-playback callbacks above always see the current
@@ -503,19 +509,23 @@ export default function AyahClient({
           {TRANSLATIONS.length} {t('ayah.translationsCount')} · {TAFSIRS.length} {t('ayah.tafsirsCount')} · {RECITERS.length} {t('ayah.recitationsCount')} — {t('ayah.allFree')}. {attributionFor(translationId, tafsirId)}
         </p>
 
-        {/* Tafsir renders ONLY in Tafsir mode (commit 12a3449 — do not regress). */}
-        {viewMode === 'tafsir' && (
-          <div className="mt-4">
-            {tafsirId === TAFSIR_ID && initialTafsir ? (
-              <div className="rounded-xl bg-[#FFFBF2] border border-[#E5E7EB] p-4">
-                <p className="text-xs font-bold uppercase tracking-wide text-[#1FA36B]">Tafsir Ibn Kathir (Abridged)</p>
-                <p className="mt-2 whitespace-pre-line text-sm leading-relaxed text-[#1C2420]/85">{initialTafsir}</p>
-              </div>
-            ) : (
-              <TafsirBlock key={`${key}:${tafsirId}`} verseKey={key} tafsirId={tafsirId} />
-            )}
-          </div>
-        )}
+        {/* Tafsir (SEO Finding 6): the server-fetched default-tafsir text
+            is ALWAYS in the DOM — hidden outside Tafsir mode — so it is
+            in the served HTML while only visible in Tafsir mode. The
+            TafsirBlock component (non-default tafsir id, client-fetched)
+            still mounts ONLY in Tafsir mode (commit 12a3449 — do not
+            regress); the always-rendered block below uses only the
+            already-fetched server text and performs no fetch. */}
+        <div className={viewMode === 'tafsir' ? 'mt-4' : 'mt-4 hidden'}>
+          {tafsirId === TAFSIR_ID && initialTafsir ? (
+            <div className="rounded-xl bg-[#FFFBF2] border border-[#E5E7EB] p-4">
+              <p className="text-xs font-bold uppercase tracking-wide text-[#1FA36B]">Tafsir Ibn Kathir (Abridged)</p>
+              <p className="mt-2 whitespace-pre-line text-sm leading-relaxed text-[#1C2420]/85">{initialTafsir}</p>
+            </div>
+          ) : viewMode === 'tafsir' ? (
+            <TafsirBlock key={`${key}:${tafsirId}`} verseKey={key} tafsirId={tafsirId} />
+          ) : null}
+        </div>
       </article>
 
       {/* Word-by-word */}
@@ -568,7 +578,7 @@ export default function AyahClient({
       </section>
 
       {/* Similar verses (mutashabihat) — derived from the Quran text itself. */}
-      <SimilarVerses surah={surah.id} ayah={ayah} ayahText={verse.text_indopak} />
+      <SimilarVerses surah={surah.id} ayah={ayah} ayahText={verse.text_indopak} initialPartners={initialPartners ?? null} />
 
       {/* Coach, on its own screen — this link is the only recite entry
           here (the old inline coach was deleted 2026-11-30). */}

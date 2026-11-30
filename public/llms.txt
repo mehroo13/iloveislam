@@ -1,26 +1,43 @@
 # I Love Islam — llms.txt
 
 > I Love Islam (iloveislam.life) helps visitors memorise the Quran by reciting
-> aloud and getting word-by-word feedback. Free, no sign-up, no account.
-> Quran text, translations and tafsir are sourced from Quran.com; audio is
-> from named reciters. This tool checks which words were recited — it does
-> not check tajweed, and a teacher is still needed for tajweed.
+> aloud and getting word-by-word feedback. Free. Everything works as a guest
+> with no sign-up; an optional account adds cloud backup and sync of your
+> progress across devices. Quran text, translations and tafsir are sourced
+> from Quran.com; audio is from named reciters. This tool checks which words
+> were recited — it does not check tajweed, and a teacher is still needed
+> for tajweed.
 > See llms-full.txt for the full index, including every ayah URL.
 
 ## Hifz hub
 
+- [I Love Islam](https://www.iloveislam.life/): The Mushaf reader — read the Quran page by page (604 pages), free, no sign-up.
 - [Hifz hub](https://www.iloveislam.life/hifz): Start memorising, continue where you left off, plans and streak.
 - [Memorisation plans](https://www.iloveislam.life/hifz/plans): 7-day and 30-day plans per surah, plus the Juz Amma 90-day plan.
-- [My progress](https://www.iloveislam.life/hifz/my-progress): Streak, daily goal, mistake log, export/import — stored on the user's device only.
+- [My progress](https://www.iloveislam.life/hifz/my-progress): Streak, daily goal, mistake log, export/import — stored on your device, or backed up to your optional account and synced across devices.
 - [Juz Amma](https://www.iloveislam.life/hifz/juz-amma): Juz Amma (Juz 30) — all 37 short surahs, shortest first, the beginner path.
 - [Juz 30](https://www.iloveislam.life/hifz/juz/30): Juz 30 overview — same content as Juz Amma.
 - [Ayat al-Kursi](https://www.iloveislam.life/hifz/ayat-al-kursi): Ayat al-Kursi (2:255) — single-ayah study page; Quran text via Quran.com.
 - [Test Mode](https://www.iloveislam.life/hifz/test): Exam-style recall test — random ayahs from your memorised text, Arabic hidden, no cue; a reveal counts as a miss.
 - [Search](https://www.iloveislam.life/hifz/search): Search the Quran by Arabic or English words, or by reciting a few words of any ayah; every match opens in the coach.
-- [Group Challenges](https://www.iloveislam.life/hifz/challenges): Memorise together — share a challenge code or link, track group progress. No accounts.
-- [Read the Mushaf](https://www.iloveislam.life/hifz/mushaf/1): The whole Quran page by page, like the printed Madani mushaf — 604 pages, ornamental surah headers, ayah markers, juz markers, Uthmani script.
+- [Group Challenges](https://www.iloveislam.life/hifz/challenges): Memorise together — share a challenge code or link, track group progress. Sign-in is optional; with an account your progress is backed up and synced.
+- [Read the Mushaf](https://www.iloveislam.life/hifz/mushaf): The whole Quran page by page, like the printed Madani mushaf — 604 pages, ornamental surah headers, ayah markers, juz markers, Uthmani script. Start at [page 1](https://www.iloveislam.life/hifz/mushaf/1).
 - [About](https://www.iloveislam.life/about): What the app is, who runs it, sources and privacy.
 - [Contact](https://www.iloveislam.life/contact): Report a bug, suggest a feature, or ask a question.
+- [Privacy Policy](https://www.iloveislam.life/privacy): How your data is handled — progress lives on your device by default; only an optional account stores anything online.
+- [Terms](https://www.iloveislam.life/terms): Terms of use for the site.
+
+## Guides
+
+- [Guides](https://www.iloveislam.life/guides): All guides — how to memorise, learn and revise the Quran, and how the recitation checker works.
+- [How to Memorize the Quran](https://www.iloveislam.life/guides/how-to-memorize-the-quran): A step-by-step method: start small, listen first, recite aloud to the coach, and revise every day.
+- [Memorize Quran Online Free](https://www.iloveislam.life/guides/memorize-quran-online-free): Memorise in your browser — nothing to install, no sign-up, no payment — with instant word-by-word feedback.
+- [Quran Recitation Checker](https://www.iloveislam.life/guides/quran-recitation-checker): How the AI coach checks your recitation word by word — what it checks, and what it does not do.
+- [Learn Quran Online](https://www.iloveislam.life/guides/learn-quran-online): Read the Mushaf, listen to recitation, understand with translation and tafsir, and practise aloud.
+- [Best Hifz App](https://www.iloveislam.life/guides/best-hifz-app): How to choose a Quran memorization app — what to compare, what is free, and what this site does differently.
+- [Tajweed](https://www.iloveislam.life/guides/tajweed): What tajweed is, the main rules in plain English, and how to start learning it — with a teacher.
+- [Quran for Kids](https://www.iloveislam.life/guides/quran-for-kids): How children can start learning and memorizing the Quran: short surahs, small daily steps, and a routine that sticks.
+- [Revision (Murajahah)](https://www.iloveislam.life/guides/revision-murajahah): How to keep what you memorized: the Sabaq, Sabqi and Manzil revision system, and a daily routine that stops forgetting.
 
 ## The whole Quran
 
@@ -40,5 +57,5 @@ The full list of all 114 surah pages and all 6,236 ayah URLs is in llms-full.txt
 
 ## Sources
 
-- Quran text, translations (Saheeh International default) and tafsir (Ibn Kathir Abridged) via Quran.com.
+- Quran text, translations (Dr. Mustafa Khattab, The Clear Quran, default) and tafsir (Ibn Kathir Abridged) via Quran.com.
 - No claims are made here about tajweed accuracy: this site checks which words were recited, not tajweed.

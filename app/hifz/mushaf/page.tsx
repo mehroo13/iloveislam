@@ -3,6 +3,7 @@
 import type { Metadata } from 'next';
 import { Suspense } from 'react';
 import MushafReader from '../components/MushafReader';
+import { MUSHAF_TOTAL_PAGES } from '../mushaf';
 
 export const metadata: Metadata = {
   title: 'Mushaf Reader — Read the Quran Continuously | I Love Islam',
@@ -21,8 +22,24 @@ export const metadata: Metadata = {
 
 export default function MushafReaderPage() {
   return (
-    <Suspense fallback={null}>
-      <MushafReader />
-    </Suspense>
+    <>
+      {/* SEO (2026-11-30, audit finding 5): the 604 mushaf pages formed
+          a next-only chain 603 hops deep. This server-rendered,
+          screen-reader-only index links every page from the landing —
+          no visible change. Plain <a> links on purpose: no client JS,
+          no prefetch storm. */}
+      <nav aria-label="All 604 mushaf pages" className="sr-only">
+        <ul>
+          {Array.from({ length: MUSHAF_TOTAL_PAGES }, (_, i) => (
+            <li key={i + 1}>
+              <a href={`/hifz/mushaf/${i + 1}`}>Mushaf page {i + 1}</a>
+            </li>
+          ))}
+        </ul>
+      </nav>
+      <Suspense fallback={null}>
+        <MushafReader />
+      </Suspense>
+    </>
   );
 }

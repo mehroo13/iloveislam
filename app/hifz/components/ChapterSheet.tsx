@@ -14,7 +14,8 @@
 
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import Link from 'next/link';
 import { ALL_SURAHS, getSurahById, type HifzSurah } from '../surahs';
 import {
   juzFirstPageForEdition,
@@ -124,6 +125,18 @@ export default function ChapterSheet({
   }, [open ]);
 
   const recentlyRead: HifzSurah = lastRead ?? getSurahById(currentSurahId) ?? getSurahById(1)!;
+  const recentlyReadPage = surahFirstPageForEdition(edition)[recentlyRead.id] ?? 1;
+
+  // SEO (2026-11-30, audit finding 2): sheet rows are real links now so
+  // crawlers can follow them. A plain click keeps the old behaviour
+  // exactly — jump in place inside the reader, no navigation. A modified
+  // click (cmd/ctrl/shift-click) is left alone so it opens the link's
+  // real destination in a new tab/window instead.
+  const keepInReader = (e: ReactMouseEvent, fn: () => void) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    e.preventDefault();
+    fn();
+  };
 
   const juzOrder = useMemo(
     () =>
@@ -162,9 +175,10 @@ export default function ChapterSheet({
           <p className="text-sm" style={{ color: MUTED }}>
             {t('rb.list.recentlyRead')}
           </p>
-          <button
-            type="button"
-            onClick={() => onSelectSurah(recentlyRead.id)}
+          <Link
+            prefetch={false}
+            href={`/hifz/mushaf/${recentlyReadPage}`}
+            onClick={(e) => keepInReader(e, () => onSelectSurah(recentlyRead.id))}
             className="mt-2 flex w-full items-stretch overflow-hidden rounded-xl border border-[#A7E8C8] bg-white text-left shadow-sm"
           >
             <span className="flex items-center gap-3 px-3 py-1.5">
@@ -179,14 +193,14 @@ export default function ChapterSheet({
                   {recentlyRead.name}
                 </span>
                 <span className="block text-[10px] leading-tight" style={{ color: MUTED }}>
-                  PG. {surahFirstPageForEdition(edition)[recentlyRead.id] ?? 1}
+                  PG. {recentlyReadPage}
                 </span>
               </span>
             </span>
             <span className="ml-auto flex w-12 items-center justify-center bg-[#D9F7E8]">
               <IconChevronRight />
             </span>
-          </button>
+          </Link>
         </div>
 
         {/* Title */}
@@ -269,9 +283,10 @@ export default function ChapterSheet({
                   const first = getSurahById(surahsOnMushafPageForEdition(page, edition)[0] ?? 1);
                   return (
                     <li key={j} style={{ backgroundColor: 'var(--reader-card)' }}>
-                      <button
-                        type="button"
-                        onClick={() => onSelectPage(page, j)}
+                      <Link
+                        prefetch={false}
+                        href={`/hifz/mushaf/${page}`}
+                        onClick={(e) => keepInReader(e, () => onSelectPage(page, j))}
                         className="flex w-full items-center gap-3 px-5 py-2 text-left"
                       >
                         <span className="w-8 shrink-0 self-start pt-[3px] text-center text-sm font-semibold" style={{ color: INK }}>
@@ -291,7 +306,7 @@ export default function ChapterSheet({
                             {first.arabic}
                           </span>
                         )}
-                      </button>
+                      </Link>
                     </li>
                   );
                 })}
@@ -318,9 +333,10 @@ export default function ChapterSheet({
                       : `Opens at the start of ${b.surahName ?? surah?.name ?? 'the surah'} · Page ${page}`;
                     return (
                       <li key={`${b.kind}-${i}`} style={{ backgroundColor: 'var(--reader-card)' }}>
-                        <button
-                          type="button"
-                          onClick={() => onSelectPage(page)}
+                        <Link
+                          prefetch={false}
+                          href={`/hifz/mushaf/${page}`}
+                          onClick={(e) => keepInReader(e, () => onSelectPage(page))}
                           className="flex w-full items-center gap-3 px-5 py-2 text-left"
                         >
                           <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[#E8EAED]" style={{ color: INK }}>
@@ -334,7 +350,7 @@ export default function ChapterSheet({
                               {sub}
                             </span>
                           </span>
-                        </button>
+                        </Link>
                       </li>
                     );
                   })}
@@ -349,9 +365,10 @@ export default function ChapterSheet({
                     key={s.id}
                     style={{ backgroundColor: s.id === currentSurahId ? 'var(--reader-chip)' : 'var(--reader-card)' }}
                   >
-                    <button
-                      type="button"
-                      onClick={() => onSelectSurah(s.id)}
+                    <Link
+                      prefetch={false}
+                      href={`/hifz/mushaf/${surahFirstPageForEdition(edition)[s.id] ?? 1}`}
+                      onClick={(e) => keepInReader(e, () => onSelectSurah(s.id))}
                       className="flex w-full items-center gap-3 px-5 py-[3px] text-left"
                     >
                       <span className="w-8 shrink-0 self-start pt-[3px] text-center text-sm font-semibold" style={{ color: INK }}>
@@ -369,7 +386,7 @@ export default function ChapterSheet({
                       <span dir="rtl" lang="ar" className="font-quran shrink-0 self-center text-[20px] leading-none" style={{ color: INK }}>
                         {s.arabic}
                       </span>
-                    </button>
+                    </Link>
                   </li>
                 ))}
               </ul>

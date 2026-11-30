@@ -817,6 +817,38 @@ export default function SurahClient({
   const safePage = Math.min(page, totalPages);
   const pageVerses = verses.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
+  /* ---------- pagination: crawlable ?page= links (SEO fix 2026-12-01,
+   * audit finding 1) ----------
+   * Prev / page numbers / Next are real <a href="?page=N"> links (same
+   * styling as the old buttons) so a crawler sees every page of ayahs;
+   * clicks are intercepted for instant in-place pagination (no full
+   * reload). ?page= is read client-side on mount — the server page stays
+   * fully static (no searchParams server-side, no useSearchParams) — and
+   * a popstate listener keeps the shown page in sync with browser
+   * Back/Forward across ?page= URLs. */
+  const goToPage = useCallback(
+    (n: number) => {
+      const target = Math.min(Math.max(1, n), totalPages);
+      setPage(target);
+      router.push(`?page=${target}`, { scroll: false });
+    },
+    [router, totalPages],
+  );
+  useEffect(() => {
+    const readPageFromUrl = () => {
+      try {
+        const p = Number(new URLSearchParams(window.location.search).get('page') ?? '');
+        setPage(p >= 1 ? Math.min(p, totalPages) : 1);
+      } catch {
+        /* ignore */
+      }
+    };
+    readPageFromUrl();
+    window.addEventListener('popstate', readPageFromUrl);
+    return () => window.removeEventListener('popstate', readPageFromUrl);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   /* ---------- follow-along auto-scroll (spec §22.5) ---------- */
   useEffect(() => {
     if (!listenPlaying || !playingKey) return;
@@ -1724,33 +1756,60 @@ export default function SurahClient({
 
         {totalPages > 1 && (
           <nav aria-label={t('surah.ayahPages')} className="mt-6 flex flex-wrap items-center justify-center gap-2">
-            <button
-              type="button"
-              disabled={safePage <= 1}
-              onClick={() => setPage(safePage - 1)}
-              className="rounded-full border border-[#E5E7EB] bg-white min-h-11 px-4 py-2 text-sm font-semibold disabled:opacity-40"
-            >
-              {t('surah.previous')}
-            </button>
-            {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => (
+            {safePage <= 1 ? (
               <button
-                key={p}
                 type="button"
+                disabled
+                className="rounded-full border border-[#E5E7EB] bg-white min-h-11 px-4 py-2 text-sm font-semibold disabled:opacity-40"
+              >
+                {t('surah.previous')}
+              </button>
+            ) : (
+              <a
+                href={`?page=${safePage - 1}`}
+                onClick={(e) => {
+                  e.preventDefault();
+                  goToPage(safePage - 1);
+                }}
+                className="inline-flex items-center justify-center rounded-full border border-[#E5E7EB] bg-white min-h-11 px-4 py-2 text-sm font-semibold disabled:opacity-40"
+              >
+                {t('surah.previous')}
+              </a>
+            )}
+            {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => (
+              <a
+                key={p}
+                href={`?page=${p}`}
                 aria-current={p === safePage ? 'page' : undefined}
-                onClick={() => setPage(p)}
-                className={`h-11 w-11 rounded-full text-sm font-bold ${p === safePage ? 'bg-[#102E26] text-white' : 'border border-[#E5E7EB] bg-white'}`}
+                onClick={(e) => {
+                  e.preventDefault();
+                  goToPage(p);
+                }}
+                className={`inline-flex h-11 w-11 items-center justify-center rounded-full text-sm font-bold ${p === safePage ? 'bg-[#102E26] text-white' : 'border border-[#E5E7EB] bg-white'}`}
               >
                 {p}
-              </button>
+              </a>
             ))}
-            <button
-              type="button"
-              disabled={safePage >= totalPages}
-              onClick={() => setPage(safePage + 1)}
-              className="rounded-full border border-[#E5E7EB] bg-white min-h-11 px-4 py-2 text-sm font-semibold disabled:opacity-40"
-            >
-              {t('common.next')}
-            </button>
+            {safePage >= totalPages ? (
+              <button
+                type="button"
+                disabled
+                className="rounded-full border border-[#E5E7EB] bg-white min-h-11 px-4 py-2 text-sm font-semibold disabled:opacity-40"
+              >
+                {t('common.next')}
+              </button>
+            ) : (
+              <a
+                href={`?page=${safePage + 1}`}
+                onClick={(e) => {
+                  e.preventDefault();
+                  goToPage(safePage + 1);
+                }}
+                className="inline-flex items-center justify-center rounded-full border border-[#E5E7EB] bg-white min-h-11 px-4 py-2 text-sm font-semibold disabled:opacity-40"
+              >
+                {t('common.next')}
+              </a>
+            )}
             <span className="w-full text-center text-xs text-[#5b6b62]">
               {t('surah.pageOf').replace('{p}', String(safePage)).replace('{t}', String(totalPages)).replace('{n}', String(verses.length))}
             </span>

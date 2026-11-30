@@ -38,6 +38,11 @@ export async function generateMetadata({
     title,
     description,
     alternates: { canonical: `${SITE_URL}/hifz/mushaf/${n}` },
+    // SEO (2026-11-30, audit finding 7): the 604 mushaf pages are thin,
+    // near-identical reader pages — keep them out of the index (and out
+    // of the sitemap) but follow their links so crawlers still discover
+    // the surah/ayah graph through them.
+    robots: { index: false, follow: true },
     openGraph: {
       title,
       description,
@@ -95,6 +100,28 @@ export default async function MushafPage({
         Mushaf — Page {n} of {MUSHAF_TOTAL_PAGES} —{' '}
         {surahs.map((s) => `Surah ${s.name}`).join(' and ')}
       </h1>
+
+      {/* SEO (2026-11-30, audit finding 5): crawlable prev/next links.
+          Screen-reader-only — the visible Prev/Next row lives in
+          MushafPageView and is untouched. Plain <a> links on purpose:
+          no client JS, no prefetch storm. */}
+      <nav aria-label="Mushaf page navigation" className="sr-only">
+        {n > 1 && <a href={`/hifz/mushaf/${n - 1}`}>Previous mushaf page — page {n - 1}</a>}
+        {n < MUSHAF_TOTAL_PAGES && <a href={`/hifz/mushaf/${n + 1}`}>Next mushaf page — page {n + 1}</a>}
+      </nav>
+
+      {/* SEO (2026-12-01, audit finding 5 remainder): links from this
+          mushaf page to the surah pages it contains, so a crawler can
+          travel mushaf page → surah page instead of only through the
+          604-deep prev/next chain. Screen-reader-only; the surahs are
+          the ones already computed for this page's heading. */}
+      <nav aria-label="Surahs on this mushaf page" className="sr-only">
+        {surahs.map((s) => (
+          <a key={s.id} href={`/hifz/${s.slug}`}>
+            Surah {s.name}
+          </a>
+        ))}
+      </nav>
 
       <MushafPageView page={n} verses={verses} />
     </main>

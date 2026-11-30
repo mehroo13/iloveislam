@@ -4,7 +4,6 @@ Allow: /
 
 # Disallow API and internal routes
 Disallow: /api/
-Disallow: /_next/
 Disallow: /admin/
 
 # Sitemap
@@ -15,3 +14,23 @@ Sitemap: https://www.iloveislam.life/sitemap.xml
 
 # Crawl-delay (optional, for polite crawling)
 Crawl-delay: 1
+
+# AI crawlers by purpose — added 2026-11-30. Owner has NOT decided the training policy; ai-train deliberately left unset. Do not add ai-train=yes/no without his decision.
+User-agent: GPTBot
+Content-Signal: search=yes, ai-input=yes
+Allow: /
+User-agent: OAI-SearchBot
+Content-Signal: search=yes, ai-input=yes
+Allow: /
+User-agent: ClaudeBot
+Content-Signal: search=yes, ai-input=yes
+Allow: /
+User-agent: Claude-SearchBot
+Content-Signal: search=yes, ai-input=yes
+Allow: /
+User-agent: PerplexityBot
+Content-Signal: search=yes, ai-input=yes
+Allow: /
+User-agent: Google-Extended
+Content-Signal: search=yes, ai-input=yes
+Allow: /

@@ -1,16 +1,20 @@
 // app/guides/quran-recitation-checker/page.tsx — SEO guide page
-// (2026-11-28). Original article, written from the app's real features.
-// No copied text, no invented hadith or benefits. The tajweed limit is
-// stated plainly, here and in the FAQ: the coach checks word accuracy
-// only — it does not judge tajweed.
+// (2026-11-28; deepened 2026-11-30). Original article, written from the
+// app's real features. No copied text, no invented hadith or benefits.
+// The tajweed limit is stated plainly, here and in the FAQ: the coach
+// checks word accuracy only — it does not judge tajweed.
 import type { Metadata } from 'next';
+import Link from 'next/link';
 import TrustShell from '../../components/TrustShell';
 import { SITE_URL } from '../../hifz/lib/fetch';
 import {
   GuideBreadcrumb,
+  GuideByline,
   GuideCta,
   GuideFaq,
+  GuideImage,
   GuideMore,
+  GuideTakeaways,
   guideJsonLd,
   jsonLdHtml,
   type Faq,
@@ -79,6 +83,11 @@ const h2 = 'text-lg font-bold';
 const p = 'mt-2 text-sm leading-relaxed text-[#6B7280]';
 const ol = 'mt-2 list-decimal space-y-1 pl-5 text-sm leading-relaxed text-[#6B7280]';
 const ul = 'mt-2 list-disc space-y-1 pl-5 text-sm leading-relaxed text-[#6B7280]';
+const tableWrap = 'mt-3 overflow-x-auto';
+const table = 'w-full border-collapse text-sm leading-relaxed';
+const th = 'border border-[#E5E7EB] bg-[#F8F8F8] px-3 py-2 text-left font-bold';
+const td = 'border border-[#E5E7EB] px-3 py-2 text-[#6B7280]';
+const link = 'font-bold text-[#111827] hover:underline';
 
 export default function QuranRecitationCheckerGuide() {
   return (
@@ -90,13 +99,17 @@ export default function QuranRecitationCheckerGuide() {
             guideJsonLd({
               slug: 'quran-recitation-checker',
               title: TITLE,
+              shortTitle: 'Quran Recitation Checker',
               description: DESCRIPTION,
               faqs: FAQS,
+              datePublished: '2026-11-28',
+              dateModified: '2026-11-30',
             }),
           ),
         }}
       />
       <GuideBreadcrumb current="Quran Recitation Checker" />
+      <GuideByline published="28 November 2026" updated="30 November 2026" />
       <div className="space-y-4">
         <div className={card}>
           <p className="text-sm leading-relaxed text-[#6B7280]">
@@ -108,8 +121,22 @@ export default function QuranRecitationCheckerGuide() {
           </p>
         </div>
 
+        <GuideImage
+          src="/optimized/og-image.webp"
+          alt="I Love Islam — the free Quran recitation checker with word-by-word feedback."
+        />
+
         <div className={card}>
-          <h2 className={h2}>How it works</h2>
+          <h2 className={h2}>What is a Quran recitation checker?</h2>
+          <p className={p}>
+            A recitation checker is a tool that listens to you reciting the Quran and compares
+            what you said with the text, word by word. Before such tools existed, the only way
+            to know whether you recited correctly was to recite to someone else — a teacher, a
+            family member, or a study partner. The checker gives you that feedback on your own,
+            any hour of the day: it marks each word as you say it, counts your mistakes, and
+            shows you exactly which words were skipped or wrong. This checker works in the
+            browser, on your device, and your voice is never uploaded.
+          </p>
           <ol className={ol}>
             <li>Open the coach and pick a passage — any surah or range of ayahs from the whole Quran.</li>
             <li>Allow microphone access when your browser asks.</li>
@@ -128,6 +155,59 @@ export default function QuranRecitationCheckerGuide() {
             exactly what a person memorizing the Quran needs to know most: a skipped word or a
             wrong word is a mistake that has to be fixed before the verse is memorized.
           </p>
+          <div className={tableWrap}>
+            <table className={table}>
+              <thead>
+                <tr>
+                  <th className={th}>Checked</th>
+                  <th className={th}>Not checked</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td className={td}>Did you say the right words?</td>
+                  <td className={td}>Tajweed — lengthening, stopping and pronunciation rules</td>
+                </tr>
+                <tr>
+                  <td className={td}>Did you say them in the right order?</td>
+                  <td className={td}>The beauty of your voice or recitation style</td>
+                </tr>
+                <tr>
+                  <td className={td}>Did you skip any words?</td>
+                  <td className={td}>Whether you understand the meaning</td>
+                </tr>
+                <tr>
+                  <td className={td}>Did you add any extra words?</td>
+                  <td className={td}>Whether your recitation sounds like a particular reciter</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p className={p}>
+            Other recitation apps do check tajweed — see the{' '}
+            <Link href="/guides/tajweed" className={link}>tajweed guide</Link> for what those
+            rules are, and the{' '}
+            <Link href="/guides/best-hifz-app" className={link}>best hifz app guide</Link> for
+            how the checkers compare. This checker is deliberately narrow: it does one thing —
+            word accuracy — and it says so plainly.
+          </p>
+        </div>
+
+        <div className={card}>
+          <h2 className={h2}>A worked example: checking Al-Fatihah</h2>
+          <p className={p}>
+            Take{' '}
+            <Link href="/hifz/al-fatihah" className={link}>Al-Fatihah</Link> — seven short ayahs,
+            the passage most people learn first. Open the coach, pick Al-Fatihah, and recite it
+            aloud. Suppose you skip a word in the middle of an ayah: the checker marks the words
+            around it, flags the skipped word, and adds one to your mistake count. You look at
+            the flagged word, recite the ayah again slowly, and this time the checker shows no
+            mistakes. That is the whole loop: recite, see the mistake, fix it, recite again.
+            Try the same loop on a short surah from{' '}
+            <Link href="/hifz/juz-amma" className={link}>Juz Amma</Link>, then on a longer passage
+            such as <Link href="/hifz/al-baqarah/2-255" className={link}>Ayat al-Kursi (2:255)</Link> —
+            the loop is the same, only the passage is longer.
+          </p>
         </div>
 
         <div className={card}>
@@ -145,13 +225,17 @@ export default function QuranRecitationCheckerGuide() {
         </div>
 
         <div className={card}>
-          <h2 className={h2}>Using your mistakes</h2>
+          <h2 className={h2}>What should you do with the mistakes it finds?</h2>
           <p className={p}>
             A mistake the checker finds is useful only if you act on it. The app keeps a
             mistake log, so you can see which words you keep getting wrong and go back to
             them. The best way to use it is simple: recite the passage, look at the words you
             missed, recite it again, and repeat until it comes out clean. Then test yourself in
-            Test Mode, which hides the verses and quizzes you from memory.
+            Test Mode, which hides the verses and quizzes you from memory. If the same word
+            keeps being flagged across several days, slow down on that ayah: listen to it
+            recited, repeat it three times while looking, then three times from memory — the
+            3-3-3 method from the{' '}
+            <Link href="/guides/how-to-memorize-the-quran" className={link}>step-by-step memorization guide</Link>.
           </p>
         </div>
 
@@ -164,6 +248,16 @@ export default function QuranRecitationCheckerGuide() {
             <li>If the checker flags a word you are sure you said correctly, recite it again slowly. If it keeps happening, report it through the Contact page.</li>
           </ul>
         </div>
+
+        <GuideTakeaways
+          items={[
+            'The checker listens while you recite and marks every word right, skipped, or wrong.',
+            'It checks word accuracy only — not tajweed, not your voice, not your understanding.',
+            'Use the loop: recite, look at the flagged words, recite again until it comes out clean.',
+            'Check the mistake log to find the words you keep getting wrong, and practise those ayahs slowly.',
+            'For tajweed and for a real listener, a qualified teacher is still needed.',
+          ]}
+        />
 
         <GuideCta />
         <GuideFaq faqs={FAQS} />

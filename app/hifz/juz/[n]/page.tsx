@@ -4,7 +4,7 @@
 // to /hifz/juz-amma (the same content, the beginner path).
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { notFound, redirect } from 'next/navigation';
+import { notFound, permanentRedirect } from 'next/navigation';
 import { getJuz, JUZ_PAGES } from '../../juz';
 import { JUZ_FIRST_PAGE } from '../../mushaf';
 import { getSurahById } from '../../surahs';
@@ -52,7 +52,7 @@ export async function generateMetadata({
 
 export default async function JuzPage({ params }: { params: Promise<{ n: string }> }) {
   const { n } = await params;
-  if (n === '30') redirect('/hifz/juz-amma');
+  if (n === '30') permanentRedirect('/hifz/juz-amma');
   const juz = getJuz(Number(n));
   if (!juz) notFound();
 

@@ -39,8 +39,14 @@ export const metadata: Metadata = {
   robots: { index: true, follow: true },
   alternates: {
     canonical: 'https://www.iloveislam.life',
+    // Hreflang (SEO audit 2026-11-30, finding T10): the 8 UI locales
+    // (en, ar, ur, fr, id, ms, ru, hi — see SUPPORTED_LOCALES in
+    // app/hifz/lib/i18n.ts) are client-side only: one URL per page, no
+    // locale-specific URLs exist, so inventing per-locale hreflang
+    // URLs would be false. The only honest alternates are the page
+    // itself (en, the content language) and x-default.
     languages: {
-      'en-US': 'https://www.iloveislam.life',
+      en: 'https://www.iloveislam.life',
       'x-default': 'https://www.iloveislam.life',
     },
   },
@@ -101,8 +107,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             from localStorage so a returning user never flashes the light LTR
             default. Same script as app/hifz/layout.tsx (the hifz layout
             keeps its own copy for /hifz/*); this one covers the homepage and
-            every other route. No CSP header blocks inline scripts on this
-            site (next.config.ts sets no Content-Security-Policy). */}
+            every other route. The CSP in next.config.ts allows
+            'unsafe-inline' scripts, so this inline script is not
+            blocked by it. */}
         <script
           dangerouslySetInnerHTML={{
             __html: `(function(){try{var s=JSON.parse(localStorage.getItem('ili_hifz_settings_v1')||'null');if(!s)return;var th=s.theme;if(th==='auto'){try{th=window.matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'}catch(e){th='light'}}if(th==='dark'||th==='sepia'){document.documentElement.setAttribute('data-theme',th)}var lang=s.language;if(lang){document.documentElement.lang=lang;document.documentElement.dir=(lang==='ar'||lang==='ur')?'rtl':'ltr'}}catch(e){}})();`,
@@ -115,9 +122,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <meta name="apple-mobile-web-app-title" content="I Love Islam" />
         <meta name="mobile-web-app-capable" content="yes" />
 
-        {/* Hreflang alternates */}
-        <link rel="alternate" hrefLang="en" href="https://www.iloveislam.life/" />
-        <link rel="alternate" hrefLang="x-default" href="https://www.iloveislam.life/" />
+        {/* Hreflang alternates are emitted by metadata.alternates.languages
+            above (en + x-default only — see the comment there). No
+            hardcoded duplicates here. */}
 
         {/* Google Analytics is loaded only after user consent via CMPConsent (client-side). */}
 

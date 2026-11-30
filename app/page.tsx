@@ -43,5 +43,47 @@ export const revalidate = 3600;
 
 export default async function HomePage() {
   const initial = await fetchReaderPage(1);
-  return <ReaderScreen initial={initial} />;
+  // SEO (2026-11-30, audit finding 2): the home route is the reader app
+  // shell, so crawlers saw zero links and no H1. This block is
+  // screen-reader-only — no visible change. Plain <a> links on purpose:
+  // no client JS, no prefetch storm, and crawlers follow them exactly
+  // like any link. It reconnects the home page to the site graph
+  // (Hifz hub, Mushaf reader, guides).
+  const jsonLd = {
+    '@context': 'https://schema.org',
+    '@type': 'WebPage',
+    '@id': 'https://www.iloveislam.life/',
+    name: 'Read the Quran — Mushaf Reader',
+    url: 'https://www.iloveislam.life/',
+    inLanguage: 'en',
+    description:
+      'Read the whole Quran in the Madani Mushaf — all 114 surahs, all 30 juz, all 604 pages — with an AI recitation coach that checks your recitation word by word. Free, no sign-up.',
+  };
+  return (
+    <>
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+      />
+      <div className="sr-only">
+        <h1>Read the Quran — Mushaf Reader</h1>
+        <p>
+          Read the whole Quran in the Madani Mushaf — all 114 surahs, all 30
+          juz, all 604 pages from Al-Fatihah to An-Nas — and memorise it with
+          an AI recitation coach that listens and gives instant word-by-word
+          feedback. Free forever, no sign-up.
+        </p>
+        <nav aria-label="Site">
+          <a href="/hifz">Memorise the Quran — Hifz Hub</a>
+          <a href="/hifz/mushaf">Mushaf Reader — all 604 pages</a>
+          <a href="/guides">Quran memorisation guides</a>
+          <a href="/guides/how-to-memorize-the-quran">How to Memorize the Quran</a>
+          <a href="/guides/memorize-quran-online-free">Memorize Quran Online Free</a>
+          <a href="/guides/quran-recitation-checker">Quran Recitation Checker</a>
+          <a href="/guides/learn-quran-online">Learn Quran Online</a>
+        </nav>
+      </div>
+      <ReaderScreen initial={initial} />
+    </>
+  );
 }

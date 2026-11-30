@@ -10,6 +10,7 @@ import SurahList from './components/SurahList';
 import HubClient, { HubMoreLinks } from './components/HubClient';
 import { Breadcrumb, Attribution} from './components/HifzShared';
 import { SITE_URL } from './lib/fetch';
+import { ALL_SURAHS } from './surahs';
 
 export const metadata: Metadata = {
   title: 'Memorise the Quran — Hifz Hub | I Love Islam',
@@ -30,8 +31,10 @@ export default function HifzHubPage() {
   const jsonLd = {
     '@context': 'https://schema.org',
     '@type': 'WebPage',
+    '@id': `${SITE_URL}/hifz`,
     name: 'Memorise the Quran — Hifz Hub',
     url: `${SITE_URL}/hifz`,
+    inLanguage: 'en',
     description:
       'Recite Quran aloud and get instant word-by-word feedback. Memorise the whole Quran — all 114 surahs and all 30 juz — with 7-day and 30-day hifz plans.',
   };
@@ -54,6 +57,31 @@ export default function HifzHubPage() {
 
       {/* Everything else — one row of links, not sections */}
       <HubMoreLinks />
+
+      {/* SEO (2026-11-30, audit findings 3 + 5): the 114 surah links live
+          behind the Surah tab, which crawlers never click, and no page
+          outside /guides linked to the guides. This server-rendered,
+          screen-reader-only nav puts every surah one click from the hub
+          and links the guides — no visible change, tabs untouched.
+          Plain <a> links on purpose: no client JS, no prefetch storm. */}
+      <nav aria-label="All 114 surahs" className="sr-only">
+        <ul>
+          {ALL_SURAHS.map((s) => (
+            <li key={s.id}>
+              <a href={`/hifz/${s.slug}`}>
+                Surah {s.id}: {s.name}
+              </a>
+            </li>
+          ))}
+        </ul>
+      </nav>
+      <nav aria-label="Quran memorisation guides" className="sr-only">
+        <a href="/guides">Quran memorisation guides</a>
+        <a href="/guides/how-to-memorize-the-quran">How to Memorize the Quran</a>
+        <a href="/guides/memorize-quran-online-free">Memorize Quran Online Free</a>
+        <a href="/guides/quran-recitation-checker">Quran Recitation Checker</a>
+        <a href="/guides/learn-quran-online">Learn Quran Online</a>
+      </nav>
 
       <Attribution reciterName="Mishary Alafasy" />
     </main>

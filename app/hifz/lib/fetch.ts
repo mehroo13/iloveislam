@@ -344,6 +344,18 @@ export function breadcrumbJsonLd(items: { name: string; url: string }[]) {
   };
 }
 
+/** Shared Article fields (SEO audit 2026-11-30, findings S3/S4):
+ *  datePublished = the 2026-11-21 refocus, when these pages first went
+ *  live as the single-purpose Hifz app; dateModified = the last build
+ *  that changed the template (this round, 2026-11-30). image = the
+ *  site's OG image. author/publisher reference the root layout's
+ *  Organization via {"@id": "#organization"} instead of re-declaring
+ *  a second, anonymous Organization node. */
+export const JSON_LD_DATE_PUBLISHED = '2026-11-21';
+export const JSON_LD_DATE_MODIFIED = '2026-11-30';
+export const JSON_LD_IMAGE = `${SITE_URL}/optimized/og-image.webp`;
+const ORG_REF = { '@id': '#organization' };
+
 export function surahJsonLd(surah: HifzSurah, description: string) {
   const pageUrl = `${SITE_URL}/hifz/${surah.slug}`;
   const revelation = surah.revelation === 'Makki' ? 'Meccan' : 'Medinan';
@@ -354,9 +366,12 @@ export function surahJsonLd(surah: HifzSurah, description: string) {
       headline: `Surah ${surah.name} (${surah.meaning}) — Read, Listen & Memorise`,
       description,
       inLanguage: ['ar', 'en'],
-      author: { '@type': 'Organization', name: 'I Love Islam', url: SITE_URL },
-      publisher: { '@type': 'Organization', name: 'I Love Islam', url: SITE_URL },
-      mainEntityOfPage: pageUrl,
+      author: ORG_REF,
+      publisher: ORG_REF,
+      datePublished: JSON_LD_DATE_PUBLISHED,
+      dateModified: JSON_LD_DATE_MODIFIED,
+      image: JSON_LD_IMAGE,
+      mainEntityOfPage: { '@type': 'WebPage', '@id': pageUrl },
     },
     // WebPage for the page itself. The root layout @graph already carries
     // WebSite + Organization + WebApplication — those are NOT repeated here.
@@ -404,6 +419,7 @@ export function ayahJsonLd(opts: {
   arabicText: string;
 }) {
   const { surah, ayah, key, description, arabicText } = opts;
+  const pageUrl = `${SITE_URL}/hifz/${surah.slug}/${surah.id}-${ayah}`;
   return [
     {
       '@context': 'https://schema.org',
@@ -411,15 +427,33 @@ export function ayahJsonLd(opts: {
       headline: `Surah ${surah.name} Ayah ${ayah} (${key})`,
       description,
       inLanguage: ['ar', 'en'],
-      author: { '@type': 'Organization', name: 'I Love Islam', url: SITE_URL },
-      publisher: { '@type': 'Organization', name: 'I Love Islam', url: SITE_URL },
-      mainEntityOfPage: `${SITE_URL}/hifz/${surah.slug}/${surah.id}-${ayah}`,
+      author: ORG_REF,
+      publisher: ORG_REF,
+      datePublished: JSON_LD_DATE_PUBLISHED,
+      dateModified: JSON_LD_DATE_MODIFIED,
+      image: JSON_LD_IMAGE,
+      mainEntityOfPage: { '@type': 'WebPage', '@id': pageUrl },
+    },
+    // WebPage for the page itself (audit S5: ayah pages were the only
+    // page type without one; the 6,236 ayah pages are the bulk of the
+    // sitemap, so this was the most-repeated gap by count).
+    {
+      '@context': 'https://schema.org',
+      '@type': 'WebPage',
+      '@id': pageUrl,
+      url: pageUrl,
+      name: `Surah ${surah.name} Ayah ${ayah} (${key}) | I Love Islam`,
+      description,
+      inLanguage: ['ar', 'en'],
     },
     {
       '@context': 'https://schema.org',
       '@type': 'Quotation',
       text: arabicText,
-      isBasedOn: { '@type': 'CreativeWork', name: 'The Holy Quran', url: 'https://quran.com' },
+      // Audit S9: the quotation is the Quran text as served on this
+      // site, so isBasedOn points at this site's own ayah page (the
+      // Quran as a Book), not off-site to quran.com.
+      isBasedOn: { '@type': 'Book', name: 'The Holy Quran', url: pageUrl },
       inLanguage: 'ar',
     },
     breadcrumbJsonLd([

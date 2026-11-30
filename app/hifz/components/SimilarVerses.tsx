@@ -7,7 +7,9 @@
 // weighted by phrase rarity. No hand-written pairs; meaning-similarity
 // is NOT claimed, and the empty state says so plainly.
 //
-// The JSON is 1.3 MB and is fetched ONLY when the user opens the section
+// The JSON is 1.3 MB. When the server page passes initialPartners it is
+// read server-side instead (SEO Finding 6) and no client fetch happens
+// at all; otherwise it is fetched ONLY when the user opens the section
 // (never on page load). Partner ayah texts are fetched on demand from the
 // same /api/quran proxy the reader uses, so the Arabic shown is the
 // site's own verified text, never text copied from the dataset.
@@ -20,14 +22,14 @@ import { normalizeArabic } from '../lib/alignment';
 import { getSurahById } from '../surahs';
 import { useT } from '../lib/i18n';
 
-interface Partner {
+export interface SimilarPartner {
   key: string;
   score: number;
   phrases: string[][];
 }
 
 interface MutashabihatData {
-  byAyah: Record<string, Partner[]>;
+  byAyah: Record<string, SimilarPartner[]>;
 }
 
 let dataPromise: Promise<MutashabihatData | null> | null = null;
@@ -64,18 +66,23 @@ export default function SimilarVerses({
   surah,
   ayah,
   ayahText,
+  initialPartners,
 }: {
   surah: number;
   ayah: number;
   /** Display text of this ayah (Indo-Pak or Uthmani — both normalise the same). */
   ayahText: string;
+  /** Server-read partners for this ayah (SEO Finding 6). When non-null
+      the /mutashabihat.json fetch is skipped and the list is in the
+      served HTML. Null/omitted keeps the old client fetch on open. */
+  initialPartners?: SimilarPartner[] | null;
 }) {
   const t = useT();
   const key = `${surah}:${ayah}`;
   const [open, setOpen] = useState(false);
-  const [partners, setPartners] = useState<Partner[] | null>(null);
+  const [partners, setPartners] = useState<SimilarPartner[] | null>(initialPartners ?? null);
   const [loadError, setLoadError] = useState(false);
-  const [selected, setSelected] = useState<Partner | null>(null);
+  const [selected, setSelected] = useState<SimilarPartner | null>(null);
   const [partnerVerse, setPartnerVerse] = useState<Verse | null>(null);
   const [partnerLoading, setPartnerLoading] = useState(false);
   const [partnerError, setPartnerError] = useState(false);
@@ -94,9 +101,10 @@ export default function SimilarVerses({
   useEffect(() => {
     if (open && !openedRef.current) {
       openedRef.current = true;
-      void load();
+      // Server-provided partners (non-null) need no fetch.
+      if (initialPartners == null) void load();
     }
-  }, [open, load]);
+  }, [open, load, initialPartners]);
 
   // Deep link: #similar-verses opens the section (coach links here).
   useEffect(() => {
@@ -110,7 +118,7 @@ export default function SimilarVerses({
     }
   }, []);
 
-  const selectPartner = useCallback(async (p: Partner) => {
+  const selectPartner = useCallback(async (p: SimilarPartner) => {
     setSelected(p);
     setQuizHidden(false);
     setPartnerVerse(null);
@@ -160,8 +168,12 @@ export default function SimilarVerses({
         {t('sim.intro')}
       </p>
 
-      {open && (
-        <div className="mt-4">
+      {/* SEO Finding 6: the partner list is ALWAYS in the DOM — hidden
+          when the section is closed — so partner names/keys/phrase
+          counts are in the served HTML. Closed looks exactly as today
+          (display:none). The selected-partner comparison panel stays
+          client-side: it renders only after a click, while open. */}
+      <div className={open ? 'mt-4' : 'mt-4 hidden'}>
           {loadError && (
             <p role="alert" className="rounded-xl border border-red-200 bg-white px-4 py-3 text-sm text-red-700">
               {t('sim.loadError')}
@@ -213,7 +225,7 @@ export default function SimilarVerses({
             </>
           )}
 
-          {selected && (
+          {open && selected && (
             <div className="mt-4 rounded-xl border border-[#FFB800]/60 bg-[#FFFBF2] p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <p className="text-sm font-bold text-[#102E26]">
@@ -278,8 +290,7 @@ export default function SimilarVerses({
               )}
             </div>
           )}
-        </div>
-      )}
+      </div>
     </section>
   );
 }

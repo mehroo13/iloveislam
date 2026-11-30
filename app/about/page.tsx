@@ -8,7 +8,11 @@
 // "Support this app" section — the Donate button in Settings lands
 // here (#support). There is no donation payment channel in the app:
 // the section says so plainly by naming sharing as the support.
+// (2026-11-30) Maintainer note: the project is maintained by the
+// I Love Islam project team — named as the project, never a personal
+// name — with a "How we check our content" note and dates.
 import TrustShell from '../components/TrustShell';
+import { jsonLdHtml } from '../guides/guide-shared';
 
 const SECTIONS: { title: string; body: string }[] = [
   {
@@ -32,8 +36,12 @@ const SECTIONS: { title: string; body: string }[] = [
     body: 'We collect no personal data. There is no need for an account — everything works without one. An optional account only backs up your progress to your other devices. Your recitation audio is processed on your device and never uploaded. Your progress — streaks, memorised ayahs, mistakes — is stored only in your own browser, and you can export or delete it at any time. No ads are shown right now — our Google AdSense application is still outstanding. If ads are ever shown, they will run only if you accept cookies; the app works fully whether you accept or decline.',
   },
   {
+    title: 'How we check our content',
+    body: 'Quran text, translations and tafsir come from Quran.com, and audio from named reciters. The virtues and plan content on each surah page cites its collection and grading, and weak reports are labelled weak rather than presented as established. Guide articles are written from the app’s real features and checked against them — the coach’s limits, for example, are stated the same way everywhere: it checks word accuracy only, not tajweed. If you spot an error in any verse, translation, reference or guide, please report it through the Contact page with the correct source, and it will be fixed.',
+  },
+  {
     title: 'Who runs it',
-    body: 'I Love Islam is an independent project, run as an ongoing charity (sadaqah jariyah) for the Ummah. It is maintained with the hope that every ayah memorised through it becomes a source of reward. If the app helps you, the best support you can give is to share it with family and friends.',
+    body: 'I Love Islam is an independent project, run as an ongoing charity (sadaqah jariyah) for the Ummah. It is maintained by the I Love Islam project — a small team building and looking after this app as an ongoing charity, not a company: there is no paid tier, no paywall, and no advertising of the app itself. The project’s aim is simple: keep the whole Quran free and available to everyone, with a coach that helps you memorise it, and keep improving it from the feedback people send in. It is maintained with the hope that every ayah memorised through it becomes a source of reward. If the app helps you, the best support you can give is to share it with family and friends.',
   },
   {
     title: 'Community & feedback',
@@ -42,14 +50,35 @@ const SECTIONS: { title: string; body: string }[] = [
 ];
 
 export default function About() {
+  const aboutJsonLd = {
+    '@context': 'https://schema.org',
+    '@type': 'AboutPage',
+    '@id': 'https://www.iloveislam.life/about',
+    url: 'https://www.iloveislam.life/about',
+    name: 'About Us — I Love Islam',
+    description:
+      'I Love Islam is an independent project, run as an ongoing charity (sadaqah jariyah) for the Ummah: a free AI recitation coach to help you memorise the Quran.',
+    inLanguage: 'en',
+    author: { '@id': '#organization' },
+    publisher: { '@id': '#organization' },
+    datePublished: '2026-11-25',
+    dateModified: '2026-11-30',
+  };
   return (
     <TrustShell title="About Us">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: jsonLdHtml(aboutJsonLd) }}
+      />
       <div className="space-y-4">
         {/* Hero */}
         <div className="rounded-[12px] border border-[#E5E7EB] bg-white p-6 text-center shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
           <h2 className="text-2xl font-bold">I Love Islam</h2>
           <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-[#6B7280]">
             Memorise the Quran with an AI recitation coach — free forever, no sign-up needed.
+          </p>
+          <p className="mt-3 text-xs text-[#6B7280]">
+            First published November 2026 · Last updated 30 November 2026
           </p>
         </div>
 

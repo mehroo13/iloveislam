@@ -85,6 +85,60 @@ const nextConfig: NextConfig = {
           { key: 'X-XSS-Protection', value: '1; mode=block' },
           { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
           { key: 'Permissions-Policy', value: 'camera=(self), microphone=(self), geolocation=(self)' },
+          // Content-Signal (SEO audit 2026-11-30, finding A4): states
+          // the AI-use policy for crawlers. search=yes and ai-input=yes
+          // match the current robots posture (everything allowed).
+          // ai-train is DELIBERATELY omitted — the owner has not decided
+          // the training policy, and no value may be assumed. Do not add
+          // ai-train=yes/no here without his decision.
+          { key: 'Content-Signal', value: 'search=yes, ai-input=yes' },
+          // Content-Security-Policy (SEO audit 2026-11-30, finding T9).
+          // CONSERVATIVE on purpose — it must not break the mic, audio
+          // or fonts, so it permits every host the app is known to load
+          // and keeps 'unsafe-inline' (the root layout's pre-paint theme/
+          // language script, the JSON-LD blocks and Next's own inline
+          // scripts all need it). Host inventory, verified 2026-11-30
+          // from the repo (grep over app/ + node_modules/@tilawa/core):
+          //   self — app, fonts (/fonts), OG image, service worker
+          //   api.quran.com — Quran text/translation/tafsir (server-side
+          //     via the /api/quran proxy; listed so a direct call works)
+          //   cdn.jsdelivr.net — Khattab translation text (open dataset)
+          //   verses.quran.com (+ *.quran.com) — reciter + word audio
+          //   tilawa.dev — Tilawa on-device model + WASM runtime
+          //     (assetBase https://tilawa.dev/v1/; 'wasm-unsafe-eval'
+          //     lets the WASM compile)
+          //   *.supabase.co — optional account auth + cloud backup
+          //     (project host comes from NEXT_PUBLIC_SUPABASE_URL)
+          //   googletagmanager.com / google-analytics.com — GA, only
+          //     after cookie consent (CMPConsent)
+          //   pagead2.googlesyndication.com + googleads/tpc hosts —
+          //     AdSense loader (no ad units placed yet; allowed so ads
+          //     keep working when the owner adds them)
+          //   formspree.io — contact form posts
+          // NOT YET LIVE-VERIFIED: this policy has not been exercised
+          // against a running app (mic recitation, audio playback,
+          // fonts, consent flows). Verify live after deploy; if
+          // anything is blocked, add the missing host here — do not
+          // widen to a wildcard.
+          {
+            key: 'Content-Security-Policy',
+            value: [
+              "default-src 'self'",
+              "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://tilawa.dev https://www.googletagmanager.com https://pagead2.googlesyndication.com",
+              "style-src 'self' 'unsafe-inline'",
+              "img-src 'self' data: blob:",
+              "font-src 'self' data:",
+              "connect-src 'self' https://api.quran.com https://cdn.jsdelivr.net https://tilawa.dev https://*.supabase.co https://www.googletagmanager.com https://www.google-analytics.com https://formspree.io",
+              "media-src 'self' blob: https://*.quran.com https://cdn.jsdelivr.net",
+              "worker-src 'self' blob:",
+              "frame-src https://googleads.g.doubleclick.net https://tpc.googlesyndication.com",
+              "object-src 'none'",
+              "base-uri 'self'",
+              "form-action 'self' https://formspree.io",
+              "frame-ancestors 'self'",
+              'upgrade-insecure-requests',
+            ].join('; '),
+          },
         ],
       },
     ];

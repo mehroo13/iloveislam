@@ -1,8 +1,9 @@
 // app/guides/guide-shared.tsx — shared bits for the SEO guide pages
-// (2026-11-28). These are plain informational pages, not app screens:
-// they reuse the trust-page look (TrustShell + white cards) and carry
-// their own visible breadcrumb + FAQPage / BreadcrumbList JSON-LD.
-// Nothing here touches the app UI, reader, coach or test.
+// (2026-11-28; deepened 2026-11-30). These are plain informational
+// pages, not app screens: they reuse the trust-page look (TrustShell +
+// white cards) and carry their own visible breadcrumb + FAQPage /
+// BreadcrumbList / Article / WebPage JSON-LD. Nothing here touches
+// the app UI, reader, coach or test.
 import Link from 'next/link';
 import { SITE_URL } from '../hifz/lib/fetch';
 
@@ -33,6 +34,30 @@ export const GUIDES: { slug: string; title: string; blurb: string }[] = [
     blurb:
       'Read the Mushaf, listen to recitation, understand with translation and tafsir, and practise aloud.',
   },
+  {
+    slug: 'best-hifz-app',
+    title: 'Best Hifz App',
+    blurb:
+      'How to choose a Quran memorization app — what to compare, what is free, and what this site does differently.',
+  },
+  {
+    slug: 'tajweed',
+    title: 'Tajweed',
+    blurb:
+      'What tajweed is, the main rules in plain English, and how to start learning it — with a teacher.',
+  },
+  {
+    slug: 'quran-for-kids',
+    title: 'Quran for Kids',
+    blurb:
+      'How children can start learning and memorizing the Quran: short surahs, small daily steps, and a routine that sticks.',
+  },
+  {
+    slug: 'revision-murajahah',
+    title: 'Revision (Murajahah)',
+    blurb:
+      'How to keep what you memorized: the Sabaq, Sabqi and Manzil revision system, and a daily routine that stops forgetting.',
+  },
 ];
 
 /** Visible breadcrumb: Home → Guides → this page. (The app's own
@@ -59,6 +84,50 @@ export function GuideBreadcrumb({ current }: { current: string }) {
         </li>
       </ol>
     </nav>
+  );
+}
+
+/** Visible byline: the author is the I Love Islam project (no personal
+ *  name appears in shipped copy), with published and updated dates. */
+export function GuideByline({
+  published,
+  updated,
+}: {
+  published: string;
+  updated: string;
+}) {
+  return (
+    <p className="mb-4 text-xs text-[#6B7280]">
+      By <Link href="/about" className="font-bold text-[#111827] hover:underline">I Love Islam</Link>
+      {' · '}Published {published}
+      {' · '}Updated {updated}
+    </p>
+  );
+}
+
+/** Key-takeaways box, in the same white-card style as the other sections. */
+export function GuideTakeaways({ items }: { items: string[] }) {
+  return (
+    <div className="rounded-[12px] border border-[#E5E7EB] bg-white p-6 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
+      <h2 className="text-lg font-bold">Key takeaways</h2>
+      <ul className="mt-2 list-disc space-y-1 pl-5 text-sm leading-relaxed text-[#6B7280]">
+        {items.map((item) => (
+          <li key={item}>{item}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** Article image. The source must be an existing public asset — the
+ *  site banner or one of the retired-blog illustrations in /blog. */
+export function GuideImage({ src, alt }: { src: string; alt: string }) {
+  return (
+    <div className="rounded-[12px] border border-[#E5E7EB] bg-white p-6 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={src} alt={alt} className="w-full rounded-[8px]" loading="lazy" />
+      <p className="mt-2 text-xs leading-relaxed text-[#6B7280]">{alt}</p>
+    </div>
   );
 }
 
@@ -134,16 +203,24 @@ export function GuideMore({ except }: { except: string }) {
   );
 }
 
-/** FAQPage + BreadcrumbList JSON-LD for a guide page. Rendered with
- *  the docs' `<`-sanitised JSON.stringify (see
+/** FAQPage + BreadcrumbList + Article + WebPage JSON-LD for a guide
+ *  page. The BreadcrumbList uses the visible short title (the title
+ *  shown in the page header and breadcrumb), not the full SEO title.
+ *  Author and publisher reference the Organization defined in the root
+ *  layout — the I Love Islam project, never a personal name. Rendered
+ *  with the docs' `<`-sanitised JSON.stringify (see
  *  node_modules/next/dist/docs/01-app/02-guides/json-ld.md). */
 export function guideJsonLd(opts: {
   slug: string;
   title: string;
+  shortTitle: string;
   description: string;
   faqs: Faq[];
+  datePublished: string;
+  dateModified: string;
 }) {
   const url = `${SITE_URL}/guides/${opts.slug}`;
+  const org = { '@id': '#organization' };
   return [
     {
       '@context': 'https://schema.org',
@@ -160,8 +237,32 @@ export function guideJsonLd(opts: {
       itemListElement: [
         { '@type': 'ListItem', position: 1, name: 'Home', item: SITE_URL },
         { '@type': 'ListItem', position: 2, name: 'Guides', item: `${SITE_URL}/guides` },
-        { '@type': 'ListItem', position: 3, name: opts.title, item: url },
+        { '@type': 'ListItem', position: 3, name: opts.shortTitle, item: url },
       ],
+    },
+    {
+      '@context': 'https://schema.org',
+      '@type': 'Article',
+      headline: opts.title,
+      description: opts.description,
+      image: `${SITE_URL}/optimized/og-image.webp`,
+      inLanguage: 'en',
+      author: org,
+      publisher: org,
+      datePublished: opts.datePublished,
+      dateModified: opts.dateModified,
+      mainEntityOfPage: url,
+    },
+    {
+      '@context': 'https://schema.org',
+      '@type': 'WebPage',
+      '@id': url,
+      url,
+      name: `${opts.title} | I Love Islam`,
+      description: opts.description,
+      inLanguage: 'en',
+      datePublished: opts.datePublished,
+      dateModified: opts.dateModified,
     },
   ];
 }
