@@ -60,6 +60,8 @@ import { ReaderTranslationMode, ReaderContinuousText, TEXT_SIZE_MIN, TEXT_SIZE_M
 import { loadBookmarks, saveBookmarks } from '../lib/bookmarks';
 import { migrateToIdb } from '../lib/store';
 import { audioDisplayKeys, readerWordKey } from '../lib/reader-words';
+import { splitWords, type RefWord } from '../lib/alignment';
+import { tokenIndexOfSpoken } from '../lib/word-numbering';
 import { MIN_READER_SESSION_MS, saveReaderSession, surahName } from '../lib/reader-sessions';
 import { useSyncUiPrefs, useT } from '../lib/i18n';
 import { MODE_EVENT, lastReadSlug, requestMode, saveMode, type HifzMode } from '../lib/mode';
@@ -2009,6 +2011,32 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
    * tracker re-emits a word on every locked position event, so the
    * transcript must dedupe by key. */
   const micWordsRef = useRef(new Map<string, string>());
+  /**
+   * This take's expected ayahs as TOKEN lists, keyed "surah:ayah"
+   * (word-numbering fix, 2026-11-30). The engine speaks REF
+   * (Uthmani spoken); the rendered spans are TOKEN-numbered
+   * (lib/reader-words.ts), so live highlights and mistake keys must
+   * be translated REF -> TOKEN at this boundary — see
+   * displayKeyForRef below. Populated in startSession; stopMic
+   * reads the same map for the final mistake list.
+   */
+  const sessionExpectedTokensRef = useRef(new Map<string, RefWord[]>());
+  /**
+   * Display key for an engine (REF) word: the TOKEN key of the span
+   * that renders it. A pause mark after the word shifts the token
+   * index by one (two after a second mark); without the translation
+   * every word after a pause mark would light its predecessor's
+   * span. Falls back to the REF number when the take's token map
+   * has no such ayah (old behaviour, never a crash).
+   */
+  const displayKeyForRef = useCallback((surah: number, ayah: number, refWord: number): string => {
+    const tokens = sessionExpectedTokensRef.current.get(`${surah}:${ayah}`);
+    if (tokens) {
+      const tokenIdx = tokenIndexOfSpoken(tokens, refWord - 1);
+      if (tokenIdx !== null) return readerWordKey(surah, ayah, tokenIdx + 1);
+    }
+    return readerWordKey(surah, ayah, refWord);
+  }, []);
   /** The take's passage (first surah on the page + ayah range), for
    *  the Phase 4 session record saved when the take ends. */
   const micSessionMetaRef = useRef<{ surah: number; fromAyah: number; toAyah: number } | null>(null);
@@ -2163,7 +2191,9 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         // are not recorded (same gate as the live branch above).
         for (const w of result.words) {
           if ((w.status === 'wrong' || w.status === 'missed') && detectMistakesRef.current) {
-            const k = readerWordKey(w.surah, w.ayah, w.word);
+            // Display key (TOKEN) for the span; `word` stays the REF
+            // number, so `m.word - 1` below is the spoken rank.
+            const k = displayKeyForRef(w.surah, w.ayah, w.word);
             finalMistakes.set(k, {
               key: k,
               surah: w.surah,
@@ -2187,6 +2217,9 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
           let changed = false;
           for (const m of finalMistakes.values()) {
             if (m.word <= 0) continue;
+            // `m.word` is the REF number (Uthmani spoken), so `- 1`
+            // is the canonical 0-based spoken rank — no conversion
+            // (word-numbering fix, 2026-11-30).
             log = addMistake(log, {
               surah: m.surah,
               ayah: m.ayah,
@@ -2315,7 +2348,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         setMicToast(null);
       }, showUnclear ? 4000 : 1200);
     },
-    [setMic],
+    [setMic, displayKeyForRef],
   );
 
   const startMic = useCallback(async () => {
@@ -2425,6 +2458,11 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       return;
     }
     micWordsRef.current = new Map();
+    // TOKEN lists for this take's ayahs (see sessionExpectedTokensRef):
+    // the engine speaks REF, the spans are TOKEN-numbered.
+    sessionExpectedTokensRef.current = new Map(
+      expected.ayahs.map((a) => [`${a.surah}:${a.ayah}`, splitWords(a.text)]),
+    );
     micLevelRef.current = 0;
     micSessionMetaRef.current = {
       surah: expected.surah,
@@ -2463,7 +2501,10 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         return { surah: expected.surah, ayah: expected.fromAyah };
       })(),
       onWord: (e: WordEvent) => {
-        const key = readerWordKey(e.surah, e.ayah, e.word);
+        // Display key (TOKEN) for the span; `e.word` stays the REF
+        // number everywhere else in this handler (word-numbering
+        // fix, 2026-11-30).
+        const key = displayKeyForRef(e.surah, e.ayah, e.word);
         if (e.status === 'correct') {
           // Light the word up green (Phase 3). The tracker re-emits a
           // word on every locked position event, so dedupe by key.
@@ -2576,7 +2617,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       }
     }, 4000);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ensureEngine, setMic, stopMic, activeExpected]);
+  }, [ensureEngine, setMic, stopMic, activeExpected, displayKeyForRef]);
 
   const toggleMic = useCallback(() => {
     if (micStateRef.current === 'recording') {

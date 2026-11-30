@@ -87,7 +87,8 @@ import type {
   WordRef,
 } from '@tilawa/core';
 import type { Microphone, PreparedMicrophone } from '@tilawa/core/web';
-import { splitWords } from './alignment';
+import { splitSpokenWords } from './alignment';
+import { alignWordLists, type WordAlignment } from './word-numbering';
 import { AnchorTracker, ANCHOR_MIN_CONFIDENCE } from './recitation-anchor';
 
 export type EngineTier = 'auto' | 'full' | 'lite';
@@ -118,12 +119,26 @@ export interface ExpectedAyah {
   ayah: number;
   /** Display text (Uthmani or Indo-Pak — both normalise the same way). */
   text: string;
+  /**
+   * Uthmani ayah text — the REF side. The adapter's word list is
+   * built from this (splitSpokenWords), never from the display text:
+   * the engine's numbering is Uthmani spoken, and the display
+   * (Indo-Pak) list can differ in word breaks. Both callers already
+   * fetch it (ReciteClient fetches text_uthmani; the reader's
+   * pageExpected is built from Uthmani words). When absent, falls
+   * back to `text` (word-numbering fix, 2026-11-30).
+   */
+  uthmaniText?: string;
 }
 
 export type CoachWordStatus = 'correct' | 'missed' | 'wrong' | 'not-reached';
 
 export interface WordEvent {
-  /** 0-based index inside its ayah. */
+  /**
+   * 0-based REF rank inside its ayah (engine word number - 1).
+   * Uthmani SPOKEN numbering — pause marks excluded (word-numbering
+   * fix, 2026-11-30). Never a whitespace-token index.
+   */
   wordIndex: number;
   surah: number;
   ayah: number;
@@ -132,8 +147,16 @@ export interface WordEvent {
   status: CoachWordStatus;
   /** Tracker/checker confidence 0..1, when the engine reported one. */
   confidence?: number;
-  /** Display form of the expected word. */
+  /** Display form of the expected word (Uthmani). */
   display: string;
+  /**
+   * 0-based rank in the DISPLAY (caller) text's spoken list, or null
+   * when the REF word has no 1:1 display partner (a split/merge —
+   * highlight the whole partner set, see lib/word-numbering.ts).
+   * The display list is the caller's `text`; the REF list is
+   * `uthmaniText`. Identical when both are Uthmani.
+   */
+  displayIndex?: number | null;
 }
 
 export interface SessionWordResult extends WordEvent {
@@ -806,12 +829,34 @@ function createSession(tilawa: Tilawa, opts: StartSessionOptions): RecitationSes
   console.log('[tilawa] session-ready:', JSON.stringify({ wallMs: Math.round(performance.now()) }));
 
   // Expected words, indexed by "surah:ayah:word" (word 1-based in ayah).
-  const expectedByKey = new Map<string, { ayah: ExpectedAyah; refWord: ReturnType<typeof splitWords>[number] }>();
+  // WORD NUMBERING (2026-11-30 fix): keys are REF numbers — Uthmani
+  // SPOKEN words, pause marks excluded. The list is built from
+  // splitSpokenWords(uthmaniText), never from splitWords(display
+  // text): the old raw split counted pause-mark tokens, so every
+  // result word after a pause mark was numbered one (or two) too
+  // high and the stored wordIndex named a neighbour. Non-spoken
+  // tokens are excluded here, so buildResult never emits a
+  // "mistake" for a pause mark itself.
+  const expectedByKey = new Map<string, { ayah: ExpectedAyah; refWord: ReturnType<typeof splitSpokenWords>[number] }>();
+  // REF -> display alignment, per ayah: the display list is the
+  // caller's text (Indo-Pak in the coach), the REF list is Uthmani.
+  // WordEvents carry displayIndex from this map.
+  const refToDisplayByAyah = new Map<string, WordAlignment>();
   for (const ayah of opts.expected) {
-    for (const w of splitWords(ayah.text)) {
+    const uthmaniText = ayah.uthmaniText ?? ayah.text;
+    const refWords = splitSpokenWords(uthmaniText);
+    const displayWords = splitSpokenWords(ayah.text);
+    refToDisplayByAyah.set(`${ayah.surah}:${ayah.ayah}`, alignWordLists(refWords, displayWords));
+    for (const w of refWords) {
       expectedByKey.set(`${ayah.surah}:${ayah.ayah}:${w.index + 1}`, { ayah, refWord: w });
     }
   }
+  /** Display (caller-text) rank for a REF word, or null on a split/merge with no 1:1 partner. */
+  const displayIndexFor = (surah: number, ayah: number, refWordNum: number): number | null => {
+    const alignment = refToDisplayByAyah.get(`${surah}:${ayah}`);
+    if (!alignment) return null;
+    return alignment.refToSpoken.get(refWordNum - 1) ?? null;
+  };
   // Passage order: ayahs in range order, words in index order.
   const orderedKeys = [...expectedByKey.keys()].sort((a, b) => {
     const [sa, aa, wa] = a.split(':').map(Number);
@@ -1051,8 +1096,21 @@ function createSession(tilawa: Tilawa, opts: StartSessionOptions): RecitationSes
 
   const emitWord = (ref: WordRef, status: CoachWordStatus, confidence?: number) => {
     const entry = expectedByKey.get(wordKey(ref));
-    if (!entry || !opts.onWord) return;
+    if (!entry) {
+      // A missed lookup for a word INSIDE the declared passage is a
+      // genuine anomaly now (numbering mismatch used to make it
+      // routine); a word outside the passage is the tracker's
+      // off-passage following and stays silent.
+      if (ayahFirstWord.has(`${ref.surah}:${ref.ayah}`)) {
+        console.log('[tilawa] emitWord: no expected word for', wordKey(ref));
+      }
+      return;
+    }
+    if (!opts.onWord) return;
     opts.onWord({
+      // REF 0-based rank (refWord.index is the spoken rank now that
+      // expectedByKey is built from splitSpokenWords), Uthmani
+      // display, plus the aligned display rank for the caller's text.
       wordIndex: entry.refWord.index,
       surah: ref.surah,
       ayah: ref.ayah,
@@ -1060,6 +1118,7 @@ function createSession(tilawa: Tilawa, opts: StartSessionOptions): RecitationSes
       status,
       confidence,
       display: entry.refWord.display,
+      displayIndex: displayIndexFor(ref.surah, ref.ayah, ref.word),
     });
   };
 
@@ -1091,6 +1150,7 @@ function createSession(tilawa: Tilawa, opts: StartSessionOptions): RecitationSes
             status: 'correct',
             confidence,
             display: entry.refWord.display,
+            displayIndex: displayIndexFor(s, a, w),
           });
         }
       }
@@ -1631,6 +1691,7 @@ function createSession(tilawa: Tilawa, opts: StartSessionOptions): RecitationSes
         status,
         confidence: observed.get(key)?.confidence ?? flag?.confidence,
         display: entry.refWord.display,
+        displayIndex: displayIndexFor(surah, ayah, word),
         // No `heard` word: Tilawa tracks positions, it does not transcribe
         // words — the checker reports phonemes, not a heard word. Never
         // invent one for the mistake log (spec §8.2).

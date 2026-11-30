@@ -4,10 +4,13 @@
 // One mistake = one expected word the Tilawa checker confirmed as
 // wrong (`wrong_word`) or missed (`omitted_word` / `skipped_passage`),
 // or a word the final result marks 'wrong' / 'missed' because the
-// reciter demonstrably went past it. The key is the engine word key
-// `surah:ayah:word` (1-based), the same scheme as Phase 3
-// highlighting — so a mistake paints exactly the word it is about,
-// never a neighbour.
+// reciter demonstrably went past it. The key is the DISPLAY key
+// `surah:ayah:word` (1-based TOKEN index — the rendered spans are
+// token-numbered), the same scheme as Phase 3 highlighting — so a
+// mistake paints exactly the word it is about, never a neighbour.
+// `word` itself is the engine's REF number (Uthmani spoken). The
+// two numberings are translated at the session boundary
+// (ReaderScreen displayKeyForRef, word-numbering fix 2026-11-30).
 //
 // Phase 6 (Testing Mode): a peek — tapping a blurred line/verse to
 // reveal it during a test take — is also a mistake, kind `peek`.
@@ -32,13 +35,19 @@
 export type ReaderMistakeType = 'wrong' | 'missed' | 'peek';
 
 export interface ReaderMistake {
-  /** Engine word key `surah:ayah:word` (1-based word in the ayah),
-   *  or a peek key `peek:L{page}:{line}` / `peek:V{surah}:{ayah}`. */
+  /**
+   * Display key `surah:ayah:word` (1-based TOKEN index in the ayah)
+   * — the key of the span that renders the word, so the mistake
+   * paints exactly the word it is about, never a neighbour — or a
+   * peek key `peek:L{page}:{line}` / `peek:V{surah}:{ayah}`.
+   * (Word-numbering fix, 2026-11-30: the key is TOKEN-numbered
+   * because the rendered spans are; `word` below is the REF number.)
+   */
   key: string;
   surah: number;
   ayah: number;
-  /** 1-based word index inside the ayah; 0 for a peek (whole
-   *  verse/line, not a single word). */
+  /** 1-based REF word number inside the ayah (Uthmani spoken);
+   *  0 for a peek (whole verse/line, not a single word). */
   word: number;
   /** Display form of the EXPECTED word (Uthmani, as rendered) — or,
    *  for a peek, the first few words of the peeked text. */

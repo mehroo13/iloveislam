@@ -54,6 +54,13 @@ import {
 } from '../progress';
 import { readListenSpeed } from '../lib/listen-speed';
 import { isNonSpokenToken, normalizeArabic, splitWords } from '../lib/alignment';
+import {
+  alignWordLists,
+  isExactSegment,
+  refAndDisplayLists,
+  segmentForSpokenRank,
+  type WordAlignment,
+} from '../lib/word-numbering';
 import { useT } from '../lib/i18n';
 import { AdaptiveVad } from '../lib/vad';
 import { saveSessionAudio } from '../lib/store';
@@ -84,6 +91,12 @@ export interface CoachAyah {
   ayah: number;
   /** Display text (Indo-Pak — the coach's word alignment is built on it). */
   text: string;
+  /**
+   * Uthmani text of the same ayah — the REF side for the engine
+   * (word-numbering fix, 2026-11-30). The adapter builds its word
+   * list from this; when absent it falls back to `text`.
+   */
+  uthmaniText?: string;
   /** English translation shown under the Arabic. */
   translation?: string;
   /** Relative audio path from the Quran.com API, e.g. "Alafasy/mp3/001001.mp3". */
@@ -158,6 +171,10 @@ interface FeedbackWord {
   status: 'correct' | 'missed' | 'wrong' | 'not-reached';
   /** True when the checker CONFIRMED this word (reliable); false when the tracker simply never observed it. */
   confirmed: boolean;
+  /** REF (Uthmani spoken) 0-based ranks this display word realises — usually one; two on a merge, and the same rank as a sibling display word on a split. Persist the REF word, never the display word. */
+  refRanks: number[];
+  /** First REF rank (the chip-playback rank). */
+  refRank: number;
 }
 
 function wordKey(surah: number, ayah: number, word: number): string {
@@ -205,17 +222,20 @@ function micErrorFor(err: unknown): { state: 'denied' | 'unavailable'; message: 
   };
 }
 
-/** One word the coach shows, scores and plays — in the ENGINE's
- *  numbering. `engineIndex` is the 0-based spoken rank; +1 is
- *  Tilawa's 1-based word number (its ref-v2 list), which is what
- *  live WordEvents, SessionResult.words (`word`) and confirmed
- *  mistakes (`location.word`) all carry. A standalone pause mark
- *  (e.g. U+06D9 "ۙ" in 1:7) is NOT a word: the engine never observes
- *  it, so keeping it in the list shifted every later word by one —
- *  1:7 scored out of 10 with a phantom "not heard" word, and the
- *  chip for a missed الْمَغْضُوبِ named غَيْرِ. The mark's display
- *  rides on the previous spoken word instead (the reader's merge
- *  discipline), so it stays visible without ever being counted. */
+/** One word the coach shows, scores and plays — in the DISPLAY
+ *  (Indo-Pak) spoken numbering. `engineIndex` is the 0-based display
+ *  spoken rank; it is NOT Tilawa's word number where Uthmani and
+ *  Indo-Pak word breaks differ (2:255, 2:282, 18:110) — the REF
+ *  (Uthmani spoken) rank for a display word comes from the
+ *  `alignment` memo below (lib/word-numbering.ts), and the engine's
+ *  result is mapped through it, never by raw equality. A standalone
+ *  pause mark (e.g. U+06D9 "ۙ" in 1:7) is NOT a word: the engine
+ *  never observes it, so keeping it in the list shifted every later
+ *  word by one — 1:7 scored out of 10 with a phantom "not heard"
+ *  word, and the chip for a missed الْمَغْضُوبِ named غَيْرِ. The
+ *  mark's display rides on the previous spoken word instead (the
+ *  reader's merge discipline), so it stays visible without ever
+ *  being counted. */
 interface CoachWord {
   engineIndex: number;
   display: string;
@@ -255,6 +275,34 @@ export default function RecitationCoach({
     return out;
   }, [current]);
 
+  // REF (Uthmani spoken) <-> display (Indo-Pak spoken) alignment for
+  // this ayah — the ONE conversion point on the coach side
+  // (word-numbering fix, 2026-11-30). The engine speaks REF; the
+  // screen speaks display; every mapping between them goes through
+  // here. Identity when uthmaniText is absent (or the scripts agree).
+  const alignment = useMemo((): WordAlignment | null => {
+    if (!current) return null;
+    const { ref, display } = refAndDisplayLists(current.text, current.uthmaniText);
+    return alignWordLists(ref, display);
+  }, [current]);
+
+  /** REF 0-based ranks a display spoken rank realises (partner set). */
+  const refRanksForDisplay = useCallback(
+    (displayRank: number): number[] => {
+      const partners = alignment?.refPartners.get(displayRank);
+      return partners && partners.length > 0 ? partners : [displayRank];
+    },
+    [alignment],
+  );
+  /** Display spoken ranks realising a REF 0-based rank (partner set). */
+  const displayRanksForRef = useCallback(
+    (refRank: number): number[] => {
+      const partners = alignment?.displayPartners.get(refRank);
+      return partners && partners.length > 0 ? partners : [refRank];
+    },
+    [alignment],
+  );
+
   // Phase: ready (show the ayah, Listen / Hide / mic) or feedback
   // (the small result card). Recording is micState === 'recording'.
   const [phase, setPhase] = useState<'ready' | 'feedback'>('ready');
@@ -284,6 +332,24 @@ export default function RecitationCoach({
     const idx = words.findIndex((w) => normalizeArabic(w.display) === norm);
     return idx >= 0 ? idx : null;
   }, [activeTarget, words]);
+
+  /** REF rank of the Practise target (its display rank, mapped back through the alignment) — the rank playWord needs. */
+  const targetRefRank = useMemo((): number | null => {
+    if (targetEngineIndex === null) return null;
+    return refRanksForDisplay(targetEngineIndex)[0] ?? null;
+  }, [targetEngineIndex, refRanksForDisplay]);
+
+  // Practise landing: scroll the highlighted word into view — on a
+  // long ayah (2:282) it can sit far below the fold (word-numbering
+  // fix 2c, 2026-11-30).
+  const ayahTextRef = useRef<HTMLParagraphElement | null>(null);
+  useEffect(() => {
+    if (targetEngineIndex === null) return;
+    const timer = window.setTimeout(() => {
+      ayahTextRef.current?.querySelector('.target-word')?.scrollIntoView({ block: 'center' });
+    }, 50);
+    return () => window.clearTimeout(timer);
+  }, [targetEngineIndex, current]);
 
   // Arabic visibility + peek tracking. A peek counts as a mistake in
   // scoring (persistAttempt marks 'peek') — that rule is unchanged.
@@ -370,6 +436,7 @@ export default function RecitationCoach({
     segKeys?: string[];
     surah: number;
     ayah: number;
+    alignment?: WordAlignment | null;
   }>({ surah, ayah: 0 });
   useEffect(() => {
     audioMetaRef.current = {
@@ -377,8 +444,9 @@ export default function RecitationCoach({
       segKeys: current?.segKeys,
       surah: current?.surah ?? surah,
       ayah: current?.ayah ?? 0,
+      alignment,
     };
-  }, [current, surah]);
+  }, [current, surah, alignment]);
 
   const stopAudio = useCallback(() => {
     const audio = audioRef.current;
@@ -427,16 +495,27 @@ export default function RecitationCoach({
       // Listen follow-along: light the word sounding now. Whole-ayah
       // playback only — a single-word chip sets wordStopRef and lights
       // through playingWordKey instead. The key comes from segKeys
-      // (spoken numbering), so it lands on the same corrected word
-      // list the mic colours — a pause-mark token never lights, and
-      // the word after it is the word actually sounding.
+      // (Uthmani SPOKEN numbering), translated to the display list
+      // through the alignment — a pause-mark token never lights, and
+      // the word after it is the word actually sounding, even where
+      // the scripts' word breaks differ (2:255, 2:282, 18:110).
       if (!wordStopRef.current && !audio.paused) {
         const meta = audioMetaRef.current;
         const tMs = audio.currentTime * 1000;
         let key: string | null = null;
         if (meta.segments && meta.segKeys) {
           const seg = meta.segments.find((s) => tMs >= s[2] && tMs < s[3]);
-          if (seg) key = meta.segKeys[seg[1] - 1] ?? null;
+          const segKey = seg ? meta.segKeys[seg[1] - 1] : undefined;
+          if (segKey) {
+            const refRank = Number(segKey.split(':')[2]) - 1;
+            const displayRank =
+              meta.alignment?.refToSpoken.get(refRank) ??
+              meta.alignment?.displayPartners.get(refRank)?.[0] ??
+              refRank;
+            if (Number.isFinite(displayRank)) {
+              key = wordKey(meta.surah, meta.ayah, displayRank + 1);
+            }
+          }
         }
         if (listenWordKeyRef.current !== key) {
           listenWordKeyRef.current = key;
@@ -660,7 +739,9 @@ export default function RecitationCoach({
     // here is safe.
     await abortLiveSession();
     sessionIdRef.current = newSessionId();
-    const expected = [{ surah: current.surah, ayah: current.ayah, text: current.text }];
+    const expected = [
+      { surah: current.surah, ayah: current.ayah, text: current.text, uthmaniText: current.uthmaniText },
+    ];
     const session = engine.startSession({
       surah,
       fromAyah: current.ayah,
@@ -680,11 +761,24 @@ export default function RecitationCoach({
         }
         const liveStatus: 'correct' | 'wrong' | 'missed' =
           e.status === 'correct' ? 'correct' : e.status === 'wrong' ? 'wrong' : 'missed';
-        setLiveWords((prev) => ({ ...prev, [wordKey(e.surah, e.ayah, e.word)]: liveStatus }));
+        // Live keys are DISPLAY ranks: the engine speaks REF, so
+        // translate through the adapter's displayIndex (or, on a
+        // split/merge with no 1:1 partner, the whole partner set) —
+        // never by raw REF equality, which names a neighbour wherever
+        // the scripts' word breaks differ (word-numbering fix 2a).
+        const displayRanks =
+          e.displayIndex !== null && e.displayIndex !== undefined
+            ? [e.displayIndex]
+            : displayRanksForRef(e.word - 1);
+        setLiveWords((prev) => {
+          const next = { ...prev };
+          for (const d of displayRanks) next[wordKey(e.surah, e.ayah, d + 1)] = liveStatus;
+          return next;
+        });
         // Mistake Feedback (Settings → Mistake Feedback): one sound +
         // vibration per newly flagged word, not per re-emitted event.
         if (e.status !== 'correct') {
-          const k = wordKey(e.surah, e.ayah, e.word);
+          const k = wordKey(e.surah, e.ayah, displayRanks[0] + 1);
           if (!mistakeSoundKeysRef.current.has(k)) {
             mistakeSoundKeysRef.current.add(k);
             playMistakeFeedback();
@@ -768,7 +862,7 @@ export default function RecitationCoach({
         setSilentInput(true);
       }
     }, 2500);
-  }, [current, surah, settings, stopAudio, abortLiveSession]);
+  }, [current, surah, settings, stopAudio, abortLiveSession, displayRanksForRef]);
 
   const stopRecording = useCallback(async () => {
     const session = sessionRef.current;
@@ -827,26 +921,41 @@ export default function RecitationCoach({
     levelCountRef.current = 0;
     setResult(res);
 
-    const confirmedKeys = new Set(
-      res.mistakes.map((m) => wordKey(m.location.surah, m.location.ayah, m.location.word)),
-    );
-    // Map the result onto the SPOKEN words by the engine's word number
-    // (`rw.word`, 1-based) — never by `rw.wordIndex`, the adapter's
-    // whitespace-token index, which counts the pause-mark token and
-    // would mislabel every word after it. A result entry past the
-    // last spoken word (the adapter's phantom token, never observed)
-    // has no spoken word and is dropped.
+    const resWordsByRef = new Map(res.words.map((rw) => [rw.word, rw]));
+    // Confirmed mistakes, mapped to DISPLAY keys through the
+    // alignment — a checker location is a REF number, never a display
+    // rank (word-numbering fix 2a).
+    const confirmedKeys = new Set<string>();
+    for (const m of res.mistakes) {
+      for (const d of displayRanksForRef(m.location.word - 1)) {
+        confirmedKeys.add(wordKey(m.location.surah, m.location.ayah, d + 1));
+      }
+    }
+    // Map the result onto the DISPLAY spoken words through the REF
+    // alignment: a display word takes the worst status among its REF
+    // partners (a split shares one REF word; a merge's display word
+    // is missed when any of its REF words was missed). Never match
+    // by `rw.word === engineIndex + 1` — that raw equality names a
+    // neighbour wherever Uthmani and Indo-Pak word breaks differ
+    // (2:255, 2:282, 18:110). A result entry past the last spoken
+    // word has no display word and is dropped.
+    const statusRank = (s: FeedbackWord['status']): number =>
+      s === 'wrong' ? 3 : s === 'missed' ? 2 : s === 'correct' ? 1 : 0;
     const feedback: FeedbackWord[] = [];
     for (const w of words) {
-      const found = res.words.find(
-        (rw) => rw.surah === current.surah && rw.ayah === current.ayah && rw.word === w.engineIndex + 1,
-      );
-      const status: FeedbackWord['status'] = found ? found.status : 'not-reached';
+      const refRanks = refRanksForDisplay(w.engineIndex);
+      let status: FeedbackWord['status'] = 'not-reached';
+      for (const r of refRanks) {
+        const found = resWordsByRef.get(r + 1);
+        if (found && statusRank(found.status) > statusRank(status)) status = found.status;
+      }
       feedback.push({
         key: wordKey(current.surah, current.ayah, w.engineIndex + 1),
         display: w.display,
         status,
         confirmed: confirmedKeys.has(wordKey(current.surah, current.ayah, w.engineIndex + 1)),
+        refRanks,
+        refRank: refRanks[0] ?? w.engineIndex,
       });
     }
     setFeedbackWords(feedback);
@@ -886,37 +995,58 @@ export default function RecitationCoach({
       // Stage 5 (§10/§11): each mistake carries its word position and
       // the checker's own class. Recognition uncertainty is never logged
       // as a mistake: only confirmed events and observed misses reach here.
-      mistakes: missedWords.map((w) => {
-        const [s, ay, wd] = w.key.split(':').map(Number);
-        // `wd` is the engine's 1-based word number; `wordIndex` is the
-        // 0-based SPOKEN rank — the same numbering the feedback list
-        // above uses, not the whitespace-token index.
-        const display = w.display;
-        const heard = res.words.find(
-          (rw) => rw.surah === s && rw.ayah === ay && rw.word === wd,
-        )?.heard;
-        const eventClass = res.mistakes.find(
-          (m) => m.location.surah === s && m.location.ayah === ay && m.location.word === wd,
-        )?.errorClass;
-        const type: MistakeType =
-          eventClass === 'wrong_word'
-            ? 'incorrect'
-            : eventClass === 'added_word'
-              ? 'extra'
-              : eventClass === 'skipped_passage'
-                ? 'skipped'
-                : 'missed';
-        return {
-          surah: s,
-          ayah: ay,
-          word: display,
-          expected: display,
-          ...(heard ? { heard } : {}),
-          wordIndex: wd - 1,
-          type,
-          source: 'engine' as const,
-        };
-      }),
+      // Stored word = the REF (Uthmani) word and wordIndex = REF - 1
+      // (word-numbering fix 2a) — the documented "word as stored
+      // (Uthmani)" contract. A split's two display words share one REF
+      // word (deduped here, so one mistake is not logged twice); a
+      // merge's one display word is two REF words, both logged.
+      mistakes: (() => {
+        const byRef = new Map<
+          number,
+          {
+            surah: number;
+            ayah: number;
+            word: string;
+            expected: string;
+            heard?: string;
+            wordIndex: number;
+            type: MistakeType;
+            source: 'engine';
+          }
+        >();
+        for (const w of missedWords) {
+          for (const refRank of w.refRanks) {
+            if (byRef.has(refRank)) continue;
+            const rw = resWordsByRef.get(refRank + 1);
+            // REF (Uthmani) word from the result; fall back to the
+            // display word only when the result has no such entry.
+            const display = rw?.display ?? w.display;
+            const heard = rw?.heard;
+            const eventClass = res.mistakes.find(
+              (m) => m.location.surah === current.surah && m.location.ayah === current.ayah && m.location.word === refRank + 1,
+            )?.errorClass;
+            const type: MistakeType =
+              eventClass === 'wrong_word'
+                ? 'incorrect'
+                : eventClass === 'added_word'
+                  ? 'extra'
+                  : eventClass === 'skipped_passage'
+                    ? 'skipped'
+                    : 'missed';
+            byRef.set(refRank, {
+              surah: current.surah,
+              ayah: current.ayah,
+              word: display,
+              expected: display,
+              ...(heard ? { heard } : {}),
+              wordIndex: refRank,
+              type,
+              source: 'engine' as const,
+            });
+          }
+        }
+        return [...byRef.values()];
+      })(),
     });
 
     // Session record + persisted audio. Accuracy is the REAL measured
@@ -945,7 +1075,7 @@ export default function RecitationCoach({
       mistakes: missedWords.length,
       ...(audioId ? { audioId } : {}),
     });
-  }, [current, words, surah, surahName, rangeLabel, peeked, persistAttempt, settings]);
+  }, [current, words, surah, surahName, rangeLabel, peeked, persistAttempt, settings, refRanksForDisplay, displayRanksForRef]);
 
   /** The big round mic button: tap to recite, tap again to stop. */
   const onMicTap = useCallback(() => {
@@ -1017,30 +1147,38 @@ export default function RecitationCoach({
    * "sounding now", red means "mistake".
    */
   const playWord = useCallback(
-    (wordIndex0: number) => {
+    (refRank: number) => {
       if (micState !== 'idle') return;
       const audio = audioRef.current;
       if (!current?.audioUrl || !audio) return;
-      const key = wordKey(current.surah, current.ayah, wordIndex0 + 1);
-      // First segment sounding this word's key (segKeys maps a segment
-      // onto its spoken word's engine key). Fall back to the positional
-      // segment when the scripts' word breaks differ.
+      // `refRank` is the Uthmani SPOKEN rank (REF - 1): segments and
+      // segKeys are Uthmani-spoken, so the lookup key is the REF key.
+      // The blind positional fallback is gone (word-numbering fix
+      // 1b): segmentForSpokenRank plays the containing segment when
+      // the word has none of its own, and never a later word.
+      const key = wordKey(current.surah, current.ayah, refRank + 1);
       let seg: AudioSegment | undefined;
       if (current.segments && current.segKeys) {
-        const idx = current.segments.findIndex((s) => current.segKeys?.[s[1] - 1] === key);
-        if (idx >= 0) seg = current.segments[idx];
+        seg = segmentForSpokenRank(current.segments, current.segKeys, key);
       }
-      if (!seg && current.segments?.[wordIndex0]) seg = current.segments[wordIndex0];
       if (!seg) {
-        setWordNote('No audio for that word yet.');
+        setWordNote(t('mistakes.noWordAudio'));
         return;
       }
       const startMs = seg[2];
       const endMs = Math.max(seg[3], startMs + 200);
-      setWordNote(null);
+      // A containing segment plays the passage around the word, not
+      // just the word — say so honestly.
+      setWordNote(
+        current.segments && current.segKeys && !isExactSegment(current.segments, current.segKeys, key, seg)
+          ? t('mistakes.wordAudioPassage')
+          : null,
+      );
       stopAudio();
       wordStopRef.current = { endMs };
-      setPlayingWordKey(key);
+      // Light the display word(s) sounding: the first display partner
+      // of the REF word.
+      setPlayingWordKey(wordKey(current.surah, current.ayah, displayRanksForRef(refRank)[0] + 1));
       audio.src = `${AUDIO_BASE}${current.audioUrl}`;
       try {
         audio.playbackRate = readListenSpeed();
@@ -1109,7 +1247,7 @@ export default function RecitationCoach({
         audio.addEventListener('loadedmetadata', onMeta, { once: true });
       }
     },
-    [current, micState, stopAudio],
+    [current, micState, stopAudio, t, displayRanksForRef],
   );
 
   /* ---------------- navigation ---------------- */
@@ -1310,14 +1448,19 @@ export default function RecitationCoach({
               );
             })()}
           </p>
-          {targetEngineIndex !== null && (
+          {targetEngineIndex !== null && targetRefRank !== null && (
             <button
               type="button"
-              onClick={() => playWord(targetEngineIndex)}
+              onClick={() => playWord(targetRefRank)}
               className="mt-2 min-h-11 rounded-full border border-[#E5E7EB] bg-white px-4 py-2 text-sm font-semibold text-[#1C2420] hover:border-[#1C2420] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
             >
               {t('mistakes.hearCorrectWord')}
             </button>
+          )}
+          {targetEngineIndex === null && (
+            <p role="status" className="mt-2 text-sm text-[#5b6b62]">
+              {t('coach.wordNotFound')}
+            </p>
           )}
           {wordNote && (
             <p role="status" className="mt-2 text-sm text-[#5b6b62]">
@@ -1329,7 +1472,7 @@ export default function RecitationCoach({
 
       {/* The ayah — big Arabic, translation small underneath in grey. */}
       <div className="rounded-xl border border-[#E5E7EB] px-4 py-5">
-        <p dir="rtl" lang="ar" translate="no" className="font-quran text-right text-3xl leading-loose text-[#1C2420]">
+        <p ref={ayahTextRef} dir="rtl" lang="ar" translate="no" className="font-quran text-right text-3xl leading-loose text-[#1C2420]">
           {words.map((w) => {
             const key = wordKey(current?.surah ?? surah, current?.ayah ?? 0, w.engineIndex + 1);
             const live = liveWords[key];
@@ -1547,13 +1690,12 @@ export default function RecitationCoach({
                   <p className="mt-3 text-sm font-semibold text-[#1C2420]">Words to check — tap one to hear it:</p>
                   <div className="mt-2 flex flex-wrap gap-2">
                     {missedWords.map((w) => {
-                      const idx = Number(w.key.split(':')[2]) - 1;
                       const sounding = playingWordKey === w.key;
                       return (
                         <button
                           key={w.key}
                           type="button"
-                          onClick={() => playWord(idx)}
+                          onClick={() => playWord(w.refRank)}
                           aria-label={`Hear the word ${w.display}`}
                           className={`min-h-11 rounded-full border px-3 py-2 font-quran text-xl leading-none focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420] ${
                             sounding ? 'live-word-correct border-[#E5E7EB] bg-white' : 'live-word-wrong border-[#E5E7EB] bg-white'

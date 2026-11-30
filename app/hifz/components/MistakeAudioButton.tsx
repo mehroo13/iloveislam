@@ -14,7 +14,12 @@ import Link from 'next/link';
 import { AUDIO_BASE } from '../../quran/lib';
 import { DEFAULT_RECITER_ID, loadSettings, type MistakeEntry, type MistakeType } from '../progress';
 import { audioSpokenKeys } from '../lib/reader-words';
-import { normalizeArabic } from '../lib/alignment';
+import { normalizeArabic, splitSpokenWords, splitWords } from '../lib/alignment';
+import {
+  segmentForSpokenRank,
+  spokenRankOfToken,
+  spokenWordMatches,
+} from '../lib/word-numbering';
 import { loadSessionAudio } from '../lib/store';
 import type { CoachSessionRecord } from '../lib/session-records';
 import { useT } from '../lib/i18n';
@@ -247,9 +252,12 @@ export function MistakeAudioButton({
 /*  MP3 seeked to the word's Quran.com segment (startMs → endMs), the  */
 /*  same mechanism as the coach's playWord. The segment is found via   */
 /*  segKeys (spoken numbering) — a raw segments[wordIndex] lookup is   */
-/*  WRONG after pause-mark words. One by_chapter request per surah,    */
-/*  cached for the session. Offline / no segment = an honest "no       */
-/*  audio" state, never a fake player.                                 */
+/*  WRONG after pause-mark words — then the containing/preceding       */
+/*  segment (lib/word-numbering.ts segmentForSpokenRank). A word with  */
+/*  no segment of its own at source plays the passage around it, and   */
+/*  the UI says so; offline / no segment = an honest "no audio"       */
+/*  state, never a fake player. One by_chapter request per surah,      */
+/*  cached for the session.                                            */
 /* ------------------------------------------------------------------ */
 
 export interface SurahVerseAudio {
@@ -307,10 +315,27 @@ export function getSurahVerseAudio(surah: number, reciterId?: number): Promise<M
   return p;
 }
 
-/** The segment sounding this word: segKeys lookup first, then the
- *  coach's positional fallback. wordIndex is the 0-based SPOKEN rank;
- *  when it is unknown, the word text is matched (normalised) against
- *  the verse's raw words. */
+/**
+ * The segment sounding this word: segKeys lookup first, then the
+ * containing/preceding segment (see lib/word-numbering.ts).
+ *
+ * `wordIndex` is the 0-based Uthmani SPOKEN rank (REF - 1) — the
+ * canonical stored numbering. Legacy entries may carry a TOKEN
+ * number instead (reader mistakes stored before the 2026-11-30
+ * fix, TestClient entries): the healing path below detects that —
+ * the stored word does not normalise-match the Uthmani spoken word
+ * at the stored rank — and retries the value as a TOKEN index.
+ * The retry is deterministic and logged, so a wrong heal is
+ * visible; stored history is never rewritten. When `wordIndex` is
+ * unknown, the word text is matched against the Uthmani SPOKEN
+ * list (not the raw `verse.words` — the `end` ornament entry would
+ * shift indices by ordering accident).
+ *
+ * The containing fallback means the 8 genuinely-unsegmented words
+ * (11:21 idx 2-7, 50:34 idx 3-4, merged at source) play the
+ * passage around the word — callers must say so honestly (see
+ * `mistakes.wordAudioPassage`), never present it as just the word.
+ */
 export function segmentForWord(
   verse: SurahVerseAudio,
   surah: number,
@@ -318,19 +343,42 @@ export function segmentForWord(
   wordIndex: number | null,
   word: string,
 ): AudioSegment | undefined {
-  let key: string | undefined;
+  const spoken = splitSpokenWords(verse.text);
   if (wordIndex !== null && wordIndex >= 0) {
-    key = `${surah}:${ayah}:${wordIndex + 1}`;
-  } else if (word) {
+    const key = `${surah}:${ayah}:${wordIndex + 1}`;
+    // Trust-as-spoken first — but only when the stored word agrees
+    // with the Uthmani spoken word at that rank (or there is no
+    // stored word to check against).
+    if (!word || spokenWordMatches(spoken, wordIndex, word)) {
+      const seg = segmentForSpokenRank(verse.segments, verse.segKeys, key);
+      if (seg) return seg;
+    } else {
+      // Mismatch: the stored value is likely a TOKEN number. Heal it.
+      const healed = spokenRankOfToken(splitWords(verse.text), wordIndex);
+      if (healed !== null && healed !== wordIndex) {
+        console.debug('[mistakes] wordIndex healed token->spoken:', {
+          surah,
+          ayah,
+          stored: wordIndex,
+          healed,
+          word,
+        });
+        const seg = segmentForSpokenRank(verse.segments, verse.segKeys, `${surah}:${ayah}:${healed + 1}`);
+        if (seg) return seg;
+      }
+    }
+  }
+  if (word) {
+    // Text fallback, against the Uthmani SPOKEN list: first
+    // normalised match (a repeated word resolves to its first
+    // occurrence, as before — the rank path above is authoritative
+    // whenever a wordIndex is stored).
     const norm = normalizeArabic(word);
-    const idx = verse.words.findIndex((w) => w.text_uthmani && normalizeArabic(w.text_uthmani) === norm);
-    if (idx >= 0) key = verse.segKeys[idx];
+    const idx = spoken.findIndex((w) => normalizeArabic(w.display) === norm);
+    if (idx >= 0) {
+      return segmentForSpokenRank(verse.segments, verse.segKeys, `${surah}:${ayah}:${idx + 1}`);
+    }
   }
-  if (key) {
-    const seg = verse.segments.find((s) => verse.segKeys[s[1] - 1] === key);
-    if (seg) return seg;
-  }
-  if (wordIndex !== null && verse.segments[wordIndex]) return verse.segments[wordIndex];
   return undefined;
 }
 
@@ -350,6 +398,10 @@ export function ReciterWordButton({
 }) {
   const t = useT();
   const [state, setState] = useState<'idle' | 'loading' | 'playing' | 'none' | 'error'>('idle');
+  /** True when the last play was a CONTAINING segment (the word has
+   *  no segment of its own at source — the audio is the passage
+   *  around the word, not just the word; say so honestly). */
+  const [playedPassage, setPlayedPassage] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const stopAtRef = useRef<number | null>(null);
   useEffect(
@@ -388,6 +440,19 @@ export function ReciterWordButton({
         setState('none');
         return;
       }
+      // Honest playback: when the segment is a containing one (the
+      // word shares its segment with neighbours at source), the
+      // audio is the passage around the word — the segment's own
+      // word does not match the stored word.
+      const segKey = verse.segKeys[seg[1] - 1];
+      let passage = false;
+      if (segKey && word) {
+        const rank = Number(segKey.split(':')[2]) - 1;
+        if (!spokenWordMatches(splitSpokenWords(verse.text), rank, word)) passage = true;
+      } else if (segKey && typeof wordIndex === 'number') {
+        passage = segKey !== `${surah}:${ayah}:${wordIndex + 1}`;
+      }
+      setPlayedPassage(passage);
       let audio = audioRef.current;
       if (!audio) {
         audio = new Audio();
@@ -434,20 +499,25 @@ export function ReciterWordButton({
     }
   };
   return (
-    <button
-      type="button"
-      onClick={play}
-      disabled={state === 'loading'}
-      className="font-semibold text-[#1FA36B] underline disabled:opacity-50"
-    >
-      {state === 'loading'
-        ? t('common.loading')
-        : state === 'playing'
-          ? t('rb.dash.audioPauseRecitation')
-          : state === 'error'
-            ? t('rb.dash.audioCouldntPlay')
-            : t('mistakes.hearCorrectWord')}
-    </button>
+    <>
+      <button
+        type="button"
+        onClick={play}
+        disabled={state === 'loading'}
+        className="font-semibold text-[#1FA36B] underline disabled:opacity-50"
+      >
+        {state === 'loading'
+          ? t('common.loading')
+          : state === 'playing'
+            ? t('rb.dash.audioPauseRecitation')
+            : state === 'error'
+              ? t('rb.dash.audioCouldntPlay')
+              : t('mistakes.hearCorrectWord')}
+      </button>
+      {playedPassage && (
+        <span className="text-xs text-[#6B7280]">{t('mistakes.wordAudioPassage')}</span>
+      )}
+    </>
   );
 }
 

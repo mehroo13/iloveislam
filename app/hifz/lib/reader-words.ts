@@ -1,13 +1,14 @@
 // app/hifz/lib/reader-words.ts — word identity for Phase 3 highlighting.
 //
 // The reader's mic runs the Tilawa engine, whose WordRef is
-// `surah:ayah:word` (1-based word index inside the ayah). The adapter
-// (lib/tilawa) maps that ref to the caller's expected words via
-// splitWords() on the joined non-end text_uthmani — so the engine's
-// word list is the whitespace-split of that joined text, pause-mark
-// tokens included (validated 2026-11-24 on real Alafasy audio for 2:2:
-// the tracker locked onto the pause-mark tokens 'ۛ' at exactly the
-// splitWords positions, so Tilawa counts them as words too).
+// `surah:ayah:word` (1-based word index inside the ayah). The
+// engine's numbering is REF: Uthmani SPOKEN words, pause-mark tokens
+// EXCLUDED (proven 2026-11-30 by re-running tools/wordmap-probe.mjs
+// with the display taken from the REF list: on real Alafasy audio
+// for 2:2 the tracker locks onto 2:2:5 = فِيهِ, never onto the pause
+// mark 'ۛ' — the old probe's TOKEN display made the same observation
+// read as "the engine locked onto the pause mark", which was a
+// display artefact, not what the engine counts).
 //
 // The page RENDERS words differently: cleanMushafUthmani() cleans each
 // raw word, and pause-mark-only words merge into the previous display
@@ -18,8 +19,12 @@
 // BOTH pipelines exactly — so a highlight lands on the word that was
 // actually spoken, never a neighbour.
 //
-// Key scheme matches the coach's liveWords (`surah:ayah:word`,
-// 1-based) so the two surfaces agree.
+// KEY NUMBERING: display entries are TOKEN-numbered (whitespace
+// tokens of the joined Uthmani text, pause marks included), while
+// the engine speaks REF (spoken). The reader translates REF -> TOKEN
+// at the session boundary (ReaderScreen displayKeyForRef, via
+// lib/word-numbering.ts tokenIndexOfSpoken) — the keys in this file
+// are display keys, not engine keys.
 
 import { splitSpokenWords, splitWords } from './alignment';
 import {
@@ -33,7 +38,11 @@ import type { QuranScript } from '../../quran/lib';
 
 /** Key for one engine word: `surah:ayah:word`, word 1-based inside the
  *  ayah — the same scheme as the coach's liveWords and the adapter's
- *  WordEvent.word. */
+ *  WordEvent.word. NOTE (word-numbering fix, 2026-11-30): display
+ *  keys built by this file are TOKEN-numbered; the engine speaks REF
+ *  (spoken). Callers translating an engine word to a display key must
+ *  go through ReaderScreen's displayKeyForRef, never this function
+ *  with a REF number directly. */
 export function readerWordKey(surah: number, ayah: number, word: number): string {
   return `${surah}:${ayah}:${word}`;
 }
@@ -58,8 +67,9 @@ export function readerWordKey(surah: number, ayah: number, word: number): string
  *  with the SAME cursor displayEntriesForLine uses (tokenCount per
  *  raw word) and returns each raw word's FIRST engine index — the key
  *  of the span that displays that word — so the segment and the span
- *  agree. The mic is untouched: it drives highlights from engine
- *  indices, which already match these keys by construction. */
+ *  agree. The mic is untouched: its REF indices are translated to
+ *  these TOKEN keys at the session boundary (ReaderScreen
+ *  displayKeyForRef), never used as keys directly. */
 export function audioDisplayKeys(verse: {
   verse_key: string;
   words?: { text_uthmani?: string; text?: string; char_type_name?: string }[];

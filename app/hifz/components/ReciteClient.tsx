@@ -9,7 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import dynamic from 'next/dynamic';
-import { API, KHATTAB_TRANSLATION_ID, cleanIndopak } from '../../quran/lib';
+import { API, KHATTAB_TRANSLATION_ID, cleanIndopak, cleanUthmani } from '../../quran/lib';
 import { ALL_SURAHS, getSurahById, type HifzSurah } from '../surahs';
 import {
   loadMistakes,
@@ -21,6 +21,7 @@ import {
 import { lastReadSlug } from '../lib/mode';
 import { audioSpokenKeys } from '../lib/reader-words';
 import { isNonSpokenToken, splitWords } from '../lib/alignment';
+import { alignWordLists, refAndDisplayLists } from '../lib/word-numbering';
 import { useT } from '../lib/i18n';
 import { ATTRIBUTION } from '../lib/fetch';
 import type { AudioSegment, CoachAyah } from './RecitationCoach';
@@ -101,6 +102,36 @@ function spokenWords(text: string): { engineIndex: number; display: string }[] {
     out.push({ engineIndex: out.length, display: w.display });
   }
   return out;
+}
+
+/**
+ * Translate a canonical Uthmani SPOKEN rank (MistakeEntry.wordIndex)
+ * to the display (Indo-Pak) spoken rank for this ayah, through the
+ * REF->display alignment (word-numbering fix 2a/2d, 2026-11-30).
+ * Returns the first display partner, or null when the REF word has
+ * no display partner at all (then the caller falls back to text
+ * match). Identity when the scripts agree or uthmaniText is absent.
+ */
+function displayRankForRef(coachAyah: CoachAyah | null, refRank: number): number | null {
+  if (!coachAyah || refRank < 0) return null;
+  const { ref, display } = refAndDisplayLists(coachAyah.text, coachAyah.uthmaniText);
+  if (refRank >= ref.length) return null;
+  const alignment = alignWordLists(ref, display);
+  const direct = alignment.refToSpoken.get(refRank);
+  if (direct !== null && direct !== undefined) return direct;
+  return alignment.displayPartners.get(refRank)?.[0] ?? null;
+}
+
+/** Display word for a canonical Uthmani SPOKEN rank on this ayah. */
+function displayWordForRef(
+  coachAyah: CoachAyah | null,
+  refRank: number,
+): { display: string; wordIndex0: number } | undefined {
+  if (!coachAyah) return undefined;
+  const displayRank = displayRankForRef(coachAyah, refRank);
+  if (displayRank === null) return undefined;
+  const display = spokenWords(coachAyah.text)[displayRank]?.display;
+  return display ? { display, wordIndex0: displayRank } : undefined;
 }
 
 /** Drill-end panel (below the coach — ReciteClient owns the queue):
@@ -392,6 +423,10 @@ export default function ReciteClient({
         surah: s.id,
         ayah: a,
         text: cleanIndopak(verse.text_indopak ?? verse.text_uthmani ?? ''),
+        // Uthmani side for the engine + the REF->display alignment
+        // (word-numbering fix 2a): the coach's display text is
+        // Indo-Pak, the engine's numbering is Uthmani spoken.
+        uthmaniText: verse.text_uthmani ? cleanUthmani(verse.text_uthmani) : undefined,
         translation: translation.replace(/<[^>]*>/g, '').trim() || undefined,
         audioUrl: verse.audio?.url,
         segments: verse.audio?.segments,
@@ -484,7 +519,7 @@ export default function ReciteClient({
     if (item.wordIndex === null) return;
     const key = `${item.surah}:${item.ayah}:${item.wordIndex}`;
     if (drillWords[key]) return;
-    const display = spokenWords(coachAyah.text)[item.wordIndex]?.display;
+    const display = displayWordForRef(coachAyah, item.wordIndex)?.display;
     if (display) setDrillWords((prev) => ({ ...prev, [key]: display }));
   }, [drilling, drillDone, drillQueue, drillPos, surah, ayah, coachAyah, drillWords]);
 
@@ -493,19 +528,42 @@ export default function ReciteClient({
   // ?wordText=). The display is resolved from the fetched ayah text.
   const drillItem = drilling && !drillDone ? drillQueue[drillPos] ?? null : null;
   const targetWord = useMemo((): { display: string; wordIndex0: number | null } | undefined => {
+    // A canonical REF rank resolves to a display word + display rank.
+    // When it does not (out of range for this ayah, or a split/merge
+    // with no display partner), fall back to the stored word TEXT from
+    // the mistake log: the coach then text-matches it — and shows the
+    // honest "couldn't find that word" note when even that fails
+    // (word-numbering fix 2c). A silent plain ayah is never the
+    // answer when the log knows which word was missed.
+    const targetForRefRank = (refRank: number): { display: string; wordIndex0: number | null } | undefined => {
+      const resolved = displayWordForRef(coachAyah, refRank);
+      if (resolved) return resolved;
+      try {
+        const entry = loadMistakes().find(
+          (m) => m.surah === surah.id && m.ayah === ayah && m.wordIndex === refRank,
+        );
+        if (entry?.word) return { display: entry.word, wordIndex0: null };
+      } catch {
+        /* log unreadable — no target */
+      }
+      return undefined;
+    };
     if (drillItem && drillItem.surah === surah.id && drillItem.ayah === ayah) {
       if (drillItem.wordIndex !== null) {
+        // Stored wordIndex is the canonical Uthmani SPOKEN rank —
+        // translate it to the display rank for the coach to highlight
+        // (word-numbering fix 2a). The cached drill display is a
+        // fallback when the ayah text is not loaded yet.
+        const resolved = displayWordForRef(coachAyah, drillItem.wordIndex);
+        if (resolved) return resolved;
         const key = `${drillItem.surah}:${drillItem.ayah}:${drillItem.wordIndex}`;
-        const display =
-          drillWords[key] ?? (coachAyah ? spokenWords(coachAyah.text)[drillItem.wordIndex]?.display : undefined);
-        if (display) return { display, wordIndex0: drillItem.wordIndex };
+        const display = drillWords[key];
+        if (display) return { display, wordIndex0: null };
+        return targetForRefRank(drillItem.wordIndex);
       }
       return undefined;
     }
-    if (wordIndex !== null) {
-      const display = coachAyah ? spokenWords(coachAyah.text)[wordIndex]?.display : undefined;
-      return display ? { display, wordIndex0: wordIndex } : undefined;
-    }
+    if (wordIndex !== null) return targetForRefRank(wordIndex);
     if (wordText) return { display: wordText, wordIndex0: null };
     return undefined;
   }, [drillItem, drillWords, coachAyah, surah, ayah, wordIndex, wordText]);

@@ -356,6 +356,9 @@ export default function AyahClient({
       surah: surah.id,
       ayah,
       text: cleanIndopak(verse.text_indopak),
+      // Uthmani side for the engine + the REF->display alignment
+      // (word-numbering fix 2a).
+      uthmaniText: verse.text_uthmani,
       translation,
       audioUrl: verse.audio?.url,
     },

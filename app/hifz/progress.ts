@@ -149,6 +149,13 @@ export interface MistakeEntry {
    * Stage 5 (§11): 0-based word position inside the ayah, when known.
    * Lets the review screen say "word 3 of this ayah" instead of only the
    * word itself. Older entries lack it.
+   *
+   * CANONICAL NUMBERING (2026-11-30 word-numbering fix): the 0-based
+   * Uthmani SPOKEN rank (REF - 1, pause marks excluded), and `word`
+   * is the Uthmani word. Legacy entries may carry a TOKEN number
+   * (reader, pre-fix) or an Indo-Pak spoken rank (coach, pre-fix);
+   * readers heal those at use time (see lib/word-numbering.ts) and
+   * never rewrite stored history.
    */
   wordIndex?: number;
   /** Stage 5 (§11): what kind of issue this was (checker class, or 'missed'
@@ -848,9 +855,22 @@ export function addMistake(
   );
   let next: MistakeEntry[];
   if (idx >= 0) {
+    // Repeat of the same word in the same ayah on the same day: bump
+    // attempts — and carry the new entry's word position forward when
+    // it carries one. The old branch never updated wordIndex, so a
+    // stale (token-numbered) value survived every later correct
+    // (spoken) log for the same word (word-numbering fix, 2026-11-30).
     next = mistakes.map((m, i) =>
       i === idx
-        ? { ...m, attempts: m.attempts + 1, date: entry.date, ...(entry.heard ? { heard: entry.heard } : {}) }
+        ? {
+            ...m,
+            attempts: m.attempts + 1,
+            date: entry.date,
+            ...(entry.heard ? { heard: entry.heard } : {}),
+            ...(typeof entry.wordIndex === 'number' ? { wordIndex: entry.wordIndex } : {}),
+            ...(entry.type ? { type: entry.type } : {}),
+            ...(entry.source ? { source: entry.source } : {}),
+          }
         : m,
     );
   } else {

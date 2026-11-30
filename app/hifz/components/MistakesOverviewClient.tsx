@@ -129,6 +129,17 @@ function WordDetailPanel({
                   {locSurah ? locSurah.name : `Surah ${loc.surah}`} {loc.surah}:{loc.ayah} —{' '}
                   {t('mistakes.count').replace('{n}', String(loc.attempts))}
                   {loc.heard ? ` · ${t('rb.dash.heardAs').replace('{heard}', loc.heard)}` : ''}
+                  {locSurah && (
+                    <>
+                      {' · '}
+                      <Link
+                        href={practiseHref(locSurah.slug, loc.ayah, loc.wordIndex ?? null, word)}
+                        className="font-semibold text-[#1FA36B] underline"
+                      >
+                        {t('prog.practiseWord')}
+                      </Link>
+                    </>
+                  )}
                 </li>
               );
             })}

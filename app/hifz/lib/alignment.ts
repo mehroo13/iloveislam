@@ -61,6 +61,11 @@ const PUNCT_RE =
 export function normalizeArabic(input: string): string {
   let s = input.normalize('NFC').replace(/^\uFEFF/, '');
   s = s.replace(DIACRITIC_RE, '');
+  // Invisible format controls ride on Quran.com word text (a trailing
+  // U+200F on a pause mark, U+200B at a word end — e.g. 2:282's final
+  // عَلِيۡمٌ‏). They carry no identity; leaving them made two forms of
+  // the same word compare unequal (word-numbering fix, 2026-11-30).
+  s = s.replace(/[\u200B-\u200F\uFEFF]/g, '');
   s = s
     .replace(/[أإآٱ]/g, 'ا')
     .replace(/ى/g, 'ي')

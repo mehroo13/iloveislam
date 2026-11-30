@@ -391,6 +391,9 @@ export default function SurahClient({
         surah: surah.id,
         ayah: v.verse_number,
         text: cleanIndopak(v.text_indopak),
+        // Uthmani side for the engine + the REF->display alignment
+        // (word-numbering fix 2a).
+        uthmaniText: v.text_uthmani,
         translation: cleanTranslationText(v.translations?.[0]?.text ?? ''),
         audioUrl: v.audio?.url,
       })),
