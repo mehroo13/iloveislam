@@ -5,7 +5,8 @@
 // back button + "Settings" title, a horizontally scrollable banner
 // (pink Testing Mode card), then grouped white cards — Experiences,
 // Quran Appearance, Appearance, Notifications, Sounds & Haptics,
-// Downloads, Privacy — each row with a small black icon, a label, and
+// Downloads, Privacy, App (Install app, hidden once installed) —
+// each row with a small black icon, a label, and
 // a light grey chevron. The page scrolls vertically; the header stays
 // fixed. No "Tarteel" / "Premium" wording anywhere.
 //
@@ -48,6 +49,7 @@ import {
   DeleteAudioScreen,
   DroppedConnectionScreen,
   HiddenVersesScreen,
+  InstallAppScreen,
   LanguageScreen,
   ListeningScreen,
   MarkingScreen,
@@ -63,6 +65,7 @@ import {
   TranslationsScreen,
 } from './SettingsScreens';
 import MushafTypeScreen from './MushafTypeScreen';
+import { usePWA } from '../../components/PWAProvider';
 
 const INK = 'var(--reader-ink)';
 const MUTED = 'var(--reader-muted)';
@@ -223,6 +226,14 @@ function IconTrophy() {
   );
 }
 
+// The brand mark as a row icon (public/logo.svg — the logo worker
+// owns the file; this only references it).
+function IconInstallApp() {
+  return (
+    <img src="/logo.svg" alt="" width={20} height={20} className="h-5 w-5" aria-hidden="true" />
+  );
+}
+
 // Gold 4-point sparkle, as in the pink banner's decoration.
 function IconSparkle({ className }: { className?: string }) {
   return (
@@ -255,7 +266,8 @@ export type SettingsScreenId =
   | 'mushafLayout'
   | 'mushafType'
   | 'dataUsage'
-  | 'deleteAudio';
+  | 'deleteAudio'
+  | 'installApp';
 
 /* (Screen titles live in each SubScreen / MushafTypeScreen — the
    shell header only ever says "Settings" now.) */
@@ -318,6 +330,16 @@ const SECTIONS: SectionDef[] = [
     ],
   },
 ];
+
+/** Install-app section — appended to the main screen only when the
+ *  app is NOT already installed (the provider's `isInstalled`,
+ *  settled long before Settings opens, so the row never flashes in
+ *  the installed app). The row opens the quiet InstallAppScreen;
+ *  nothing here auto-pops or overlays anything. */
+const APP_SECTION: SectionDef = {
+  title: 'App',
+  rows: [{ icon: IconInstallApp, label: 'Install app', action: { kind: 'screen', screen: 'installApp' } }],
+};
 
 /* ---------------------------------------------------------------- */
 /*  Banner decoration — our own drawing: three tilted gradient       */
@@ -446,6 +468,11 @@ export default function ReaderSettings({
 }) {
   const [rendered, setRendered] = useState(open);
   const [shown, setShown] = useState(false);
+  /** Install-app row: hidden entirely when the app is already
+   *  installed (PWAProvider's `isInstalled`). The provider mounted
+   *  at app start, so this is settled before Settings ever opens. */
+  const { isInstalled } = usePWA();
+  const visibleSections = isInstalled ? SECTIONS : [...SECTIONS, APP_SECTION];
   /** Navigation stack: [] is the Settings main screen; each push
    *  adds a sub-screen; back pops one. Reset on every open so a
    *  reopened Settings always starts at the main screen — unless
@@ -696,6 +723,8 @@ export default function ReaderSettings({
         />
       ) : current === 'deleteAudio' ? (
         <DeleteAudioScreen onBack={backFromCurrent} />
+      ) : current === 'installApp' ? (
+        <InstallAppScreen onBack={backFromCurrent} />
       ) : (
         /* Scrollable main screen: banner + grouped sections. */
         <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-8">
@@ -729,7 +758,7 @@ export default function ReaderSettings({
           </div>
 
           {/* Grouped sections. */}
-          {SECTIONS.map((section, si) => (
+          {visibleSections.map((section, si) => (
             <section key={section.title} className={si === 0 ? 'mt-3' : 'mt-5'}>
               <h2 className="mb-1.5 px-1.5 text-[16px] font-bold" style={{ color: INK }}>
                 {section.title}

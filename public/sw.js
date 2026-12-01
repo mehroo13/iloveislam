@@ -1,4 +1,4 @@
-// I Love Islam — Advanced Service Worker v3.0.6
+// I Love Islam — Advanced Service Worker v3.0.7
 // Offline-first PWA for the single-purpose Hifz app (rebrand 2026-11-21).
 //
 // Offline coach (§15.10): the coach model (Tilawa, hosted on tilawa.dev,
@@ -22,12 +22,19 @@
 // v3.0.6 (2026-11-29): cache names bumped v7 → v8, same reason — the
 // sheet-jump fix (tapping a Surah/Juz in the home reader sheet landed
 // on the previous row's tail) must reach resumed PWA sessions too.
-const CACHE_VERSION = 'hifz-v3.0.6';
-const STATIC_CACHE = 'hifz-static-v8';
-const DYNAMIC_CACHE = 'hifz-dynamic-v8';
-const API_CACHE = 'hifz-api-v8';
-const IMAGE_CACHE = 'hifz-images-v8';
-const MODEL_CACHE = 'hifz-model-v8';
+//
+// v3.0.7 (2026-12-01): cache names bumped v8 → v9, same reason — the
+// new brand logo (gradient heart with الله + heartbeat pulse, replacing
+// the dark-green star/book mark) must reach resumed PWA sessions too:
+// /logo.svg, /logo.png, /logo2.png, /favicon.png, /icon-*.png and
+// /apple-touch-icon.png are all precached, so without this bump an
+// installed session would keep showing the old logo indefinitely.
+const CACHE_VERSION = 'hifz-v3.0.7';
+const STATIC_CACHE = 'hifz-static-v9';
+const DYNAMIC_CACHE = 'hifz-dynamic-v9';
+const API_CACHE = 'hifz-api-v9';
+const IMAGE_CACHE = 'hifz-images-v9';
+const MODEL_CACHE = 'hifz-model-v9';
 const OFFLINE_URL = '/offline.html';
 
 // ==================== CACHE STRATEGIES FOR THE HIFZ APP ====================
@@ -54,7 +61,10 @@ const PRECACHE_ASSETS = [
   '/favicon.png',
   '/icon-192.png',
   '/icon-512.png',
+  '/icon-192-maskable.png',
+  '/icon-512-maskable.png',
   '/apple-touch-icon.png',
+  '/logo.svg',
   '/logo.png',
   '/logo2.png',
 ];

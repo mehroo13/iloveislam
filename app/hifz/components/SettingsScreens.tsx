@@ -15,7 +15,7 @@
 // Haptics screens (Mistake Feedback, Session Start & Stop, Dropped
 // Connection, Testing Mode). Downloads (Translations, Tafsir) live
 // here too, as do the Mushaf Layout screen, Data Usage and Delete
-// All Audio Data (commit E, 2026-11-25).
+// All Audio Data (commit E, 2026-11-25), and Install app.
 
 'use client';
 
@@ -28,6 +28,7 @@ import {
 } from '../lib/i18n';
 import { applyReaderTheme, READER_THEME_EVENT, getReaderTheme, type StoredTheme } from '../lib/reader-theme';
 import { loadSettings, saveSettings } from '../progress';
+import { usePWA } from '../../components/PWAProvider';
 import { RECITERS, TAFSIRS, TRANSLATIONS, groupByLanguage, reciterName, tafsirName, translationName } from '../../quran/lib';
 import { SOUND_EFFECTS, playSoundEffect, type SoundEffectId } from '../lib/sounds';
 import {
@@ -1835,6 +1836,155 @@ export function DeleteAudioScreen({ onBack }: { onBack: () => void }) {
       >
         Not Now
       </button>
+    </SubScreen>
+  );
+}
+
+/* ---------------------------------------------------------------- */
+/*  Install app                                                      */
+/* ---------------------------------------------------------------- */
+
+/** Manual install steps, by platform — shown when the browser has
+ *  no install prompt to offer (iOS Safari never offers one; desktop
+ *  and Android Chrome sometimes don't either). Honest instructions
+ *  in place, never a dead button. */
+function InstallSteps({ platform }: { platform: 'ios' | 'android' | 'desktop' }) {
+  const steps =
+    platform === 'ios'
+      ? [
+          'Open this site in Safari.',
+          'Tap the Share button — the square with an arrow pointing up.',
+          'Tap “Add to Home Screen”, then Add.',
+        ]
+      : platform === 'android'
+        ? [
+            'Open this site in Chrome.',
+            'Tap the menu (the three dots) at the top right.',
+            'Tap “Install app” (or “Add to Home Screen”).',
+          ]
+        : [
+            'Open this site in Chrome or Edge.',
+            'Click the install icon in the address bar — or open the browser menu and choose “Install”.',
+            'The app then opens on its own, with the heart icon.',
+          ];
+  return (
+    <Card>
+      <div className="px-4 py-[14px]">
+        <p className="text-[15px] font-bold" style={{ color: INK }}>
+          How to install
+        </p>
+        <ol className="mt-2 list-decimal space-y-1.5 pl-5 text-[14px] leading-snug" style={{ color: INK }}>
+          {steps.map((s) => (
+            <li key={s}>{s}</li>
+          ))}
+        </ol>
+      </div>
+    </Card>
+  );
+}
+
+/** Install the app on this device. A quiet screen reached from the
+ *  Settings row — it never pops up on its own. When the browser
+ *  offers an install prompt (PWAProvider's `canInstall` /
+ *  `installApp`, which wrap the deferred beforeinstallprompt event)
+ *  the button fires it; otherwise the screen shows the manual steps
+ *  for this device. The row itself is hidden when the app is already
+ *  installed (see ReaderSettings); the installed state here is only
+ *  a guard for a stale navigation. */
+export function InstallAppScreen({ onBack }: { onBack: () => void }) {
+  const { isInstalled, canInstall, installApp } = usePWA();
+  const [busy, setBusy] = useState(false);
+  // Set once the browser prompt has been shown and answered: a
+  // dismiss leaves the provider's canInstall stale-true while the
+  // deferred prompt is gone, so a second tap would be a dead button
+  // — after one answer, show the manual steps instead.
+  const [prompted, setPrompted] = useState(false);
+  // Platform for the manual steps, read at render time — no effect
+  // and no state, so there is no extra render pass. (This screen
+  // only ever mounts client-side, inside the opened Settings
+  // overlay, so `navigator` is available here.)
+  const platform: 'ios' | 'android' | 'desktop' =
+    typeof navigator === 'undefined'
+      ? 'desktop'
+      : /iphone|ipad|ipod/i.test(navigator.userAgent)
+        ? 'ios'
+        : /android/i.test(navigator.userAgent)
+          ? 'android'
+          : 'desktop';
+
+  const handleInstall = async () => {
+    if (busy || !canInstall) return;
+    setBusy(true);
+    try {
+      await installApp();
+    } finally {
+      setBusy(false);
+      setPrompted(true);
+    }
+  };
+
+  return (
+    <SubScreen title="Install app" onBack={onBack}>
+      <div className="mt-2 flex items-center gap-3 rounded-[12px] border border-[#E5E7EB] bg-white px-4 py-3 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
+        {/* The brand mark (public/logo.svg) — the logo worker owns the
+            file; this only references it. */}
+        <img src="/logo.svg" alt="I Love Islam" width={48} height={48} className="h-12 w-12 shrink-0" />
+        <span className="min-w-0">
+          <span className="block text-[15px] font-bold" style={{ color: INK }}>
+            Install the app
+          </span>
+          <span className="mt-0.5 block text-[13px] leading-snug" style={{ color: MUTED }}>
+            Open I Love Islam straight from your home screen, like an app — free, no sign-up.
+          </span>
+        </span>
+      </div>
+
+      {isInstalled ? (
+        <div className="mt-4">
+          <Card>
+            <div className="px-4 py-[14px]">
+              <p className="text-[15px] font-bold" style={{ color: INK }}>
+                Already installed
+              </p>
+              <p className="mt-1 text-[13px] leading-snug" style={{ color: MUTED }}>
+                You are using the installed app right now — open it from your home screen any time.
+              </p>
+            </div>
+          </Card>
+        </div>
+      ) : canInstall && !prompted ? (
+        <div className="mt-4">
+          <button
+            type="button"
+            onClick={() => void handleInstall()}
+            disabled={busy}
+            data-testid="settings-install-app"
+            className="h-12 w-full rounded-full text-[15px] font-bold text-white disabled:opacity-60"
+            style={{ backgroundColor: '#16A34A' }}
+          >
+            {busy ? 'Installing…' : 'Install app'}
+          </button>
+          <Note>
+            Installs in a moment — nothing to download from a store, and the app keeps working
+            offline once it is on your device.
+          </Note>
+        </div>
+      ) : (
+        <div className="mt-4">
+          {prompted && (
+            <p className="mb-3 px-1.5 text-[13px] leading-snug" style={{ color: MUTED }}>
+              The install prompt was dismissed — you can still install it from your browser:
+            </p>
+          )}
+          {!prompted && (
+            <p className="mb-3 px-1.5 text-[13px] leading-snug" style={{ color: MUTED }}>
+              Your browser doesn&apos;t offer a one-tap install here — install it from the browser
+              menu instead:
+            </p>
+          )}
+          <InstallSteps platform={platform} />
+        </div>
+      )}
     </SubScreen>
   );
 }

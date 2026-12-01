@@ -1958,8 +1958,8 @@ export default function ReaderDashboard({
         >
           <IconChevronLeft />
         </button>
-        {/* Our own mark (public/logo.svg — dark green rounded square,
-            gold starburst, white open book). Never the reference's
+        {/* Our own mark (public/logo.svg — gradient heart with الله
+            and a heartbeat pulse line). Never the reference's
             two-diamond mark. */}
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src="/logo.svg" alt="I Love Islam" width={24} height={24} className="h-6 w-6" />

@@ -24,7 +24,8 @@ import { loadChallenges } from '../lib/challenges';
 import { getSupabase } from '../lib/supabase';
 import { applyReaderTheme, type StoredTheme } from '../lib/reader-theme';
 import { writeListenSpeed, LISTEN_KEY, LISTEN_SPEEDS } from '../lib/listen-speed';
-import { SoundEffectPicker } from './SettingsScreens';
+import { InstallAppScreen, SoundEffectPicker } from './SettingsScreens';
+import { usePWA } from '../../components/PWAProvider';
 import SearchablePicker from './SearchablePicker';
 import { setPageBackHandler } from './HifzShared';
 import {
@@ -308,6 +309,8 @@ export default function SettingsClient() {
   const [settings, setSettings] = useState<HifzSettings | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
+  // Install-app row (hidden once installed, like the reader Settings).
+  const { isInstalled } = usePWA();
   // Back unwinds one level (2026-11-30): the page-level back button
   // is SettingsHeader in settings/page.tsx, above this component, so
   // the unwind is registered with BackToReader (see HifzShared).
@@ -1535,7 +1538,27 @@ export default function SettingsClient() {
         </div>
       </Group>
 
-      {/* Footer link only — the page's sections end at Privacy. */}
+      {/* App — install the webtool as an app. Hidden once installed,
+          like the reader Settings row (same InstallAppScreen). */}
+      {!isInstalled && (
+        <Group title="App">
+          <div>
+            <Row
+              icon="download"
+              label="Install app"
+              expanded={open === 'install'}
+              onClick={() => toggleOpen('install')}
+            />
+            {open === 'install' && (
+              <Panel>
+                <InstallAppScreen onBack={() => toggleOpen('install')} />
+              </Panel>
+            )}
+          </div>
+        </Group>
+      )}
+
+      {/* Footer link only — the page's sections end at App. */}
       <div className="pt-1 text-center">
         <Link
           href="/hifz/settings/support"
