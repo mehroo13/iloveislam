@@ -175,6 +175,12 @@ const { micProblemForError, probeMicSupport, probeReplayFormats } = require(join
     [{ reason: 'insecure-context' }, 'insecure-context'],
     [{ name: 'SecurityError' }, 'insecure-context'],
     [{ name: 'TypeError' }, 'unsupported'],
+    // Phase 5: Tilawa collapses a missing device to reason
+    // 'unavailable' but keeps the DOMException as `cause` — the mapper
+    // must unwrap it so a device with no mic says so precisely.
+    [{ reason: 'unavailable', name: 'MicrophoneError', cause: { name: 'NotFoundError' } }, 'not-found'],
+    [{ reason: 'unavailable', name: 'MicrophoneError', cause: { name: 'OverconstrainedError' } }, 'not-found'],
+    [{ reason: 'unavailable', name: 'MicrophoneError', cause: { name: 'AbortError' } }, 'unknown'],
     [new Error('boom'), 'unknown'],
     [null, 'unknown'],
   ];

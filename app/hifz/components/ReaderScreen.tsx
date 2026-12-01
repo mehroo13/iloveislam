@@ -2540,7 +2540,12 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
           peekLabels,
           // The mushaf page the take was on — the Activity tab's
           // Pages chart counts distinct pages per day from this.
-          page,
+          // Phase 5 (2026-12-01, live verification): use pageRef,
+          // not the `page` state — stopMic's dep array does not
+          // include `page`, so the state here is the stale closure
+          // from before the jump (a 2:255 take on page 42 saved
+          // page=1). pageRef is re-synced on every render.
+          page: pageRef.current,
           // Phase 2: the persisted take audio, when one was saved.
           ...(takeAudioId ? { audioId: takeAudioId } : {}),
         });

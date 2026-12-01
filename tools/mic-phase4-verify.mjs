@@ -31,6 +31,7 @@ const coach = read('app/hifz/components/RecitationCoach.tsx');
 const reader = read('app/hifz/components/ReaderScreen.tsx');
 const diag = read('app/hifz/diagnostics/DiagnosticsClient.tsx');
 const i18n = read('app/hifz/lib/i18n.ts');
+const sessions = read('app/hifz/lib/reader-sessions.ts');
 
 /* ---- 1. One wording per shared mic failure ---- */
 check('shared: MIC_LOAD_ERROR defined once in mic-permission.ts',
@@ -111,7 +112,19 @@ check('diagnostics: live warnings reuse LevelWarnings (same thresholds as coach/
 check('coach: silence line uses SILENT_DBFS, not a -110 literal',
   coach.includes('SILENT_DBFS') && !coach.includes('> -110'));
 
-/* ---- 5. Untouched surfaces ---- */
+/* ---- 5. Phase 5 (live verification, 2026-12-01): saved session must
+ * agree with the live feedback. A 2:255 reader take saved mistakes=1
+ * with mistakeWords=[2 words] and the button showing "2 Mistakes"
+ * (missedCount counts 'missed' only; the UI counts wrong+missed),
+ * and saved page=1 for a take on page 42 (stopMic closes over the
+ * stale `page` state — its dep array has no `page`). ---- */
+check('phase5: saved mistakes counts wrong+missed (mistakeWords.length), not missed-only',
+  sessions.includes('mistakes: input.mistakeWords.length + (input.peeks ?? 0)') &&
+  !sessions.includes('mistakes: input.missed + (input.peeks ?? 0)'));
+check('phase5: saved session page uses pageRef (no stale closure)',
+  reader.includes('page: pageRef.current,'));
+
+/* ---- 6. Untouched surfaces ---- */
 check('untouched: Voice Search (UnifiedSearch.tsx) not in this phase diff',
   !changedFiles.includes('app/hifz/components/UnifiedSearch.tsx'), changedFiles.join(', '));
 check('untouched: Test Mode (TestClient.tsx) not in this phase diff',

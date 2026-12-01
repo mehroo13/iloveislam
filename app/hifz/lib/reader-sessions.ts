@@ -110,8 +110,16 @@ export function saveReaderSession(input: ReaderSessionInput): CoachSessionRecord
       // chart counts distinct pages per day from this).
       ...(typeof input.page === 'number' ? { page: input.page } : {}),
       // Peeks count as mistakes (Phase 6 decision), so they join the
-      // count and the word list.
-      mistakes: input.missed + (input.peeks ?? 0),
+      // count and the word list. Phase 5 (2026-12-01, live
+      // verification): the count MUST be the wrong+missed words —
+      // `mistakeWords` lists both, the reader paints both red, and
+      // the Mistakes button counts both — so `input.missed` (the
+      // adapter's missed-only count) undercounts whenever a take
+      // has a 'wrong' word: a 2:255 take saved mistakes=1 with
+      // mistakeWords=[2 words] and the button showing "2 Mistakes".
+      // Derive the count from the word list so the saved record,
+      // the button, and the mistake log can never disagree again.
+      mistakes: input.mistakeWords.length + (input.peeks ?? 0),
       mistakeWords: [...input.mistakeWords, ...(input.peekLabels ?? [])],
       ...(input.audioId ? { audioId: input.audioId } : {}),
     };

@@ -126,7 +126,23 @@ export function micProblemForError(err: unknown): MicProblemInfo {
   } else if (key === 'unsupported' || key === 'TypeError') {
     problem = 'unsupported';
   } else {
-    problem = 'unknown';
+    // Tilawa collapses every non-denied getUserMedia failure to reason
+    // 'unavailable' — but it keeps the original DOMException as `cause`
+    // (MicrophoneError constructor, @tilawa/core errors.js). A missing
+    // device must still say so precisely: unwrap the cause before
+    // falling back to the generic copy. (Phase 5, 2026-12-01: a device
+    // with no mic showed "Microphone isn't available on this device."
+    // instead of the precise "No microphone was found on this device.")
+    const causeName = (err as { cause?: { name?: unknown } })?.cause?.name;
+    if (
+      causeName === 'NotFoundError' ||
+      causeName === 'DevicesNotFoundError' ||
+      causeName === 'OverconstrainedError'
+    ) {
+      problem = 'not-found';
+    } else {
+      problem = 'unknown';
+    }
   }
   return { problem, nextStep: nextStepFor(problem) };
 }

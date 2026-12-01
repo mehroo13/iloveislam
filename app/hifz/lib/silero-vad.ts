@@ -39,8 +39,15 @@
  * sha256 2623a2953f6ff3d2c1e61740c6cdb7168133479b267dfef114a4a3cc5bdd788f.
  * Self-hosted, same-origin: the fetch needs no CDN and no CSP change
  * (connect-src already allows 'self'). The ONNX runtime's wasm files
- * come from the pinned jsDelivr copy of the repo's own
- * `onnxruntime-web@1.30.0` — that host is already in connect-src.
+ * come from the same tilawa.dev runtime host Tilawa itself loads its
+ * ORT wasm from — that host is already in script-src AND connect-src,
+ * so no policy change. (The previous jsDelivr URL was blocked live:
+ * the `.mjs` is fetched as a module script, governed by script-src,
+ * where jsDelivr is NOT listed — it is only in connect-src. Phase 5
+ * live verification, 2026-12-01: "[SileroVad] load failed — no
+ * available backend found", and the indicator never appeared, even
+ * though the Node harness passed. Do not move this back to a CDN
+ * host that is not in script-src.)
  * Licences re-verified at install time (2026-12-01): wrapper ISC
  * (`package.json` "license", upstream repo LICENSE on master);
  * v5 model weights MIT (Silero Team, in the wrapper repo's LICENSE
@@ -70,8 +77,19 @@ export const SILERO_VAD_POSITIVE_THRESHOLD = 0.3;
 export const SILERO_VAD_NEGATIVE_THRESHOLD = 0.25;
 /** A segment shorter than this is a misfire, not speech (vad-web default). */
 export const SILERO_VAD_MIN_SPEECH_MS = 400;
-/** Pinned onnxruntime-web wasm files (repo pins 1.30.0); host already in CSP connect-src. */
-export const SILERO_VAD_WASM_BASE_URL = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.30.0/dist/';
+/**
+ * Where the ONNX runtime's wasm files are fetched from. This MUST be a
+ * host in CSP script-src: the runtime loads its `*.jsep.mjs` as a module
+ * script, so connect-src alone does NOT cover it. This is the SAME
+ * location Tilawa loads its own ORT wasm from (`@tilawa/core` web
+ * adapter: `${assetBase}runtime/ort/${ortVersion}/`), so both features
+ * share one host and one `ort.env.wasm.wasmPaths` value — no fight over
+ * the shared runtime. The version is derived from the bundled runtime
+ * at load time (see load()); this constant is only the fallback when
+ * the version string is unavailable, and MUST match the pinned
+ * `onnxruntime-web` in package.json (1.30.0).
+ */
+export const SILERO_VAD_WASM_BASE_URL = 'https://tilawa.dev/v1/runtime/ort/1.30.0/';
 
 /** UI state of the silence hint. 'paused' only after real silence (see redemption above). */
 export type SileroVadUiState = 'loading' | 'listening' | 'speaking' | 'paused' | 'unavailable';
@@ -180,13 +198,17 @@ export class SileroVad {
           import('onnxruntime-web'),
         ]);
         if (this.destroyed) return;
-        // The runtime's wasm files come from the pinned jsDelivr copy
-        // (same version the repo pins); the host is already in CSP
-        // connect-src, so no policy change. Set once per page load —
-        // Tilawa sets its own path on its own ort import, and both
-        // URLs serve the identical 1.30.0 wasm.
+        // The runtime's wasm files come from the same place Tilawa loads
+        // its own ORT wasm from (see SILERO_VAD_WASM_BASE_URL) — never
+        // jsDelivr: the .mjs is a module script, governed by script-src,
+        // where jsDelivr is not listed. Derive the version from the
+        // bundled runtime so an onnxruntime-web upgrade stays in step.
+        const ortVersion = (ort.env as { versions?: { web?: string } }).versions?.web;
+        const wasmBase = ortVersion
+          ? `https://tilawa.dev/v1/runtime/ort/${ortVersion}/`
+          : SILERO_VAD_WASM_BASE_URL;
         try {
-          ort.env.wasm.wasmPaths = SILERO_VAD_WASM_BASE_URL;
+          ort.env.wasm.wasmPaths = wasmBase;
         } catch {
           /* keep the runtime default */
         }
