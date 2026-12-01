@@ -63,9 +63,14 @@ import {
 } from '../lib/word-numbering';
 import { useT } from '../lib/i18n';
 import { AdaptiveVad } from '../lib/vad';
+import { MicMonitor } from '../lib/mic-monitor';
+import { encodeWavPcm16 } from '../lib/pcm-wav';
+import { micProblemForError } from '../lib/mic-permission';
 import { saveSessionAudio } from '../lib/store';
 import { recordCoachSession } from '../lib/session-records';
-import { audioExtension, recordingFileName, type SharedRecording } from './ShareAudio';
+import { recordingFileName, type SharedRecording } from './ShareAudio';
+import MicLiveFeedback from './MicLiveFeedback';
+import TakeReplay, { regionsForWords } from './TakeReplay';
 import {
   engineSupport,
   loadEngine,
@@ -200,24 +205,44 @@ function newSessionId(): string {
 /**
  * Map a Tilawa MicrophoneError (or a prepareMicrophone() failure, same
  * `.reason` shape) to the coach's mic state + user-facing message.
+ * The state machine lives in lib/mic-permission.ts (Phase 2) so the
+ * reader names the same failure the same way; the copy here is the
+ * coach's own. `nextStep` is shown under the error.
  */
-function micErrorFor(err: unknown): { state: 'denied' | 'unavailable'; message: string } {
-  const reason = (err as { reason?: string })?.reason;
-  if (reason === 'denied') {
+function micErrorFor(err: unknown): { state: 'denied' | 'unavailable'; message: string; nextStep: string } {
+  const { problem, nextStep } = micProblemForError(err);
+  if (problem === 'denied') {
     return {
       state: 'denied',
       message: 'Microphone access is blocked. Allow the microphone in your browser settings and try again.',
+      nextStep,
     };
   }
-  if (reason === 'insecure-context') {
+  if (problem === 'insecure-context') {
     return {
       state: 'unavailable',
       message: 'The microphone needs a secure (https) connection.',
+      nextStep,
+    };
+  }
+  if (problem === 'not-found') {
+    return {
+      state: 'unavailable',
+      message: 'No microphone was found on this device.',
+      nextStep,
+    };
+  }
+  if (problem === 'in-use') {
+    return {
+      state: 'unavailable',
+      message: 'The microphone is already in use by another app or tab.',
+      nextStep,
     };
   }
   return {
     state: 'unavailable',
     message: 'No microphone was found on this device.',
+    nextStep,
   };
 }
 
@@ -367,6 +392,18 @@ export default function RecitationCoach({
   const [loadErrorDetail, setLoadErrorDetail] = useState<string | null>(null);
   const [micState, setMicState] = useState<MicState>('idle');
   const [micError, setMicError] = useState<string | null>(null);
+  /** What to do next about the mic error (Phase 2 state machine). */
+  const [micErrorNext, setMicErrorNext] = useState<string | null>(null);
+  /** True while the take is paused (adapter context suspended). */
+  const [takePaused, setTakePaused] = useState(false);
+  /** Live monitor for this take (null when no take is live). */
+  const [monitor, setMonitor] = useState<MicMonitor | null>(null);
+  /** This take's recording as a replayable WAV blob (Phase 2), or
+   * null when there is none — see takeAudioNote for why. */
+  const [takeAudio, setTakeAudio] = useState<SharedRecording | null>(null);
+  /** Honest reason when a finished take has no replay (recording off
+   * in Settings, or the tap captured nothing). */
+  const [takeAudioNote, setTakeAudioNote] = useState<string | null>(null);
   const [voiceDetected, setVoiceDetected] = useState(false);
   const [vadSpeaking, setVadSpeaking] = useState(false);
   const [framesSeen, setFramesSeen] = useState(0);
@@ -430,9 +467,19 @@ export default function RecitationCoach({
   const vadRef = useRef<AdaptiveVad | null>(null);
   const levelCountRef = useRef(0);
   const abortRef = useRef<Promise<void> | null>(null);
-  const recorderRef = useRef<MediaRecorder | null>(null);
-  const recordChunksRef = useRef<Blob[]>([]);
-  const recordStreamRef = useRef<MediaStream | null>(null);
+  /**
+   * Live level + waveform monitor (Phase 2): an AnalyserNode on a
+   * COPY of the take's mic stream (lib/mic-monitor.ts). The state
+   * copy renders the panel; the ref owns the destroy-on-abort path.
+   */
+  const monitorRef = useRef<MicMonitor | null>(null);
+  /** Wall ms the current pause started at (0 when not paused) — the
+   * timer subtracts it live and folds it into recordingStartRef on
+   * resume, so paused time never counts. */
+  const pauseStartRef = useRef<number>(0);
+  /** AdaptiveVad noise floor, updated in onLevel for the meter's
+   * "noisy background" warning (MicLiveFeedback reads it). */
+  const floorDbRef = useRef<number>(-60);
   /** While set, the sounding clip is a single word — `endMs` is the
    *  word's segment end inside its ayah MP3; the timeupdate listener
    *  stops playback there instead of letting the clip run on into the
@@ -764,19 +811,23 @@ export default function RecitationCoach({
    * mid-take or a new take is about to start. Safe to call when
    * nothing is live. Does NOT touch micState: callers set it.
    */
+  const clearLiveMonitor = useCallback(() => {
+    try {
+      monitorRef.current?.destroy();
+    } catch {
+      /* already destroyed */
+    }
+    monitorRef.current = null;
+    setMonitor(null);
+  }, []);
+
   const abortLiveSession = useCallback(async () => {
     if (abortRef.current) return abortRef.current;
     const session = sessionRef.current;
     sessionRef.current = null;
-    try {
-      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
-        recorderRef.current.stop();
-      }
-    } catch {
-      /* already stopped */
-    }
-    recorderRef.current = null;
-    recordStreamRef.current = null;
+    clearLiveMonitor();
+    setTakePaused(false);
+    pauseStartRef.current = 0;
     if (timerRef.current) {
       clearInterval(timerRef.current);
       timerRef.current = null;
@@ -802,7 +853,7 @@ export default function RecitationCoach({
     } finally {
       if (abortRef.current === p) abortRef.current = null;
     }
-  }, []);
+  }, [clearLiveMonitor]);
 
   const startRecording = useCallback(async (incoming?: PreparedMicCapture | null) => {
     const engine = engineRef.current;
@@ -822,6 +873,7 @@ export default function RecitationCoach({
     // speaker — the reciter audio feeds straight back into the mic.
     stopAudio();
     setMicError(null);
+    setMicErrorNext(null);
     setAudioStalled(false);
     setSilentInput(false);
     setVoiceDetected(false);
@@ -831,6 +883,10 @@ export default function RecitationCoach({
     setFramesSeen(0);
     levelCountRef.current = 0;
     vadRef.current = new AdaptiveVad();
+    setTakePaused(false);
+    pauseStartRef.current = 0;
+    setTakeAudio(null);
+    setTakeAudioNote(null);
     setMicState('requesting');
     // MIC PREPARE — MUST stay synchronous in this tap handler, before
     // any await (2026-11-22 root-cause fix). Tilawa documents that iOS
@@ -850,6 +906,7 @@ export default function RecitationCoach({
         const mapped = micErrorFor(err);
         setMicState(mapped.state);
         setMicError(mapped.message);
+        setMicErrorNext(mapped.nextStep);
         return;
       }
     }
@@ -920,6 +977,9 @@ export default function RecitationCoach({
         // does not, and pauses between words do not flick it off.
         const reading = vadRef.current?.push(db, 20);
         if (reading) {
+          // Noise floor for the live meter's "noisy background"
+          // warning (MicLiveFeedback reads this ref).
+          floorDbRef.current = reading.floorDb;
           if (reading.voiceDetected && !voiceDetectedRef.current) {
             voiceDetectedRef.current = true;
             setVoiceDetected(true);
@@ -964,45 +1024,43 @@ export default function RecitationCoach({
       const mapped = micErrorFor(err);
       setMicState(mapped.state);
       setMicError(mapped.message);
+      setMicErrorNext(mapped.nextStep);
       return;
     }
     startInFlightRef.current = false;
     setMicState('recording');
     setLiveWords({});
-    // Own-recording playback (device only): reuse the SAME mic stream
-    // Tilawa is listening to. Best effort — if MediaRecorder refuses
-    // the shared stream, reciting still works.
-    if (settings?.saveAudio !== false) {
-      try {
-        const stream = await prepared.stream;
-        if (stream.getAudioTracks().some((t) => t.readyState === 'live')) {
-          recordStreamRef.current = stream;
-          recordChunksRef.current = [];
-          const rec = new MediaRecorder(stream);
-          rec.ondataavailable = (e) => {
-            if (e.data.size > 0) recordChunksRef.current.push(e.data);
-          };
-          rec.start(250);
-          recorderRef.current = rec;
-        }
-      } catch {
-        recorderRef.current = null;
-      }
+    // Live level + waveform (Phase 2): an AnalyserNode on a COPY of
+    // the same stream Tilawa is listening to — the recognition stream
+    // is untouched. Best effort: if the monitor cannot be built, the
+    // take still works, just without the live panel.
+    try {
+      const stream = await prepared.stream;
+      const live = new MicMonitor(stream, prepared.context);
+      monitorRef.current = live;
+      setMonitor(live);
+    } catch {
+      monitorRef.current = null;
+      setMonitor(null);
     }
     recordingStartRef.current = Date.now();
     setRecordingSecs(0);
     timerRef.current = setInterval(() => {
-      setRecordingSecs(Math.max(0, Math.floor((Date.now() - recordingStartRef.current) / 1000)));
+      // Paused time never counts: subtract the live pause so far.
+      const pausedFor = pauseStartRef.current > 0 ? Date.now() - pauseStartRef.current : 0;
+      setRecordingSecs(Math.max(0, Math.floor((Date.now() - recordingStartRef.current - pausedFor) / 1000)));
       setFramesSeen((prev) => (prev === levelCountRef.current ? prev : levelCountRef.current));
     }, 500);
     // Stall watch: if NO level callback arrives within 2.5 s, the
     // worklet is delivering no frames — capture is dead even though the
     // mic was granted. If frames ARE flowing but the level never rises
-    // above digital silence, the input itself is silent.
+    // above digital silence, the input itself is silent. A paused
+    // take delivers no frames by design — never flag it stalled.
     if (stallTimerRef.current) clearTimeout(stallTimerRef.current);
     stallTimerRef.current = setTimeout(() => {
       const health = sessionRef.current?.getAudioHealth();
       if (!sessionRef.current || !health) return;
+      if (sessionRef.current.paused) return;
       if (health.levelCallbacks === 0) {
         setAudioStalled(true);
       } else if (health.silentInput) {
@@ -1022,37 +1080,14 @@ export default function RecitationCoach({
       clearTimeout(stallTimerRef.current);
       stallTimerRef.current = null;
     }
-    // Stop the own-recording capture and keep it as a blob (device only).
+    // The live panel ends with the take; the adapter's stop() drains
+    // the take recording from the worklet tap below.
+    clearLiveMonitor();
+    setTakePaused(false);
+    pauseStartRef.current = 0;
+    // The take's replay blob, built from the adapter's PCM recording
+    // after session.stop() (Phase 2).
     let pendingRecording: SharedRecording | null = null;
-    try {
-      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
-        await new Promise<void>((resolve) => {
-          const rec = recorderRef.current;
-          if (!rec) return resolve();
-          rec.onstop = () => resolve();
-          try {
-            rec.stop();
-          } catch {
-            resolve();
-          }
-        });
-        const mimeType = recorderRef.current?.mimeType || 'audio/webm';
-        const blob = new Blob(recordChunksRef.current, { type: mimeType });
-        if (blob.size > 0) {
-          pendingRecording = {
-            blob,
-            fileName: recordingFileName(surah, current.ayah, current.ayah, audioExtension(mimeType)),
-          };
-        }
-      }
-    } catch {
-      /* recording unavailable — reciting still counts */
-    } finally {
-      // The recorder shares Tilawa's stream: never stop its tracks here
-      // — session.stop() below owns them.
-      recordStreamRef.current = null;
-      recorderRef.current = null;
-    }
     setMicState('checking');
     const res = await session.stop();
     sessionRef.current = null;
@@ -1067,6 +1102,38 @@ export default function RecitationCoach({
     setFramesSeen(0);
     levelCountRef.current = 0;
     setResult(res);
+
+    // Take replay (Phase 2): the adapter recorded the take as PCM
+    // via the worklet tap — the old MediaRecorder path emitted zero
+    // chunks on cold first takes, so it is gone. Encode it as WAV
+    // for replay; persist it ONLY when saveAudio is on (the
+    // saveSessionAudio writer is unchanged). When the user opted out
+    // of recording, or the tap captured nothing, say so honestly
+    // instead of showing a broken player.
+    try {
+      const saveAudio = loadSettings().saveAudio;
+      if (res.takeRecording) {
+        if (saveAudio !== false) {
+          const blob = encodeWavPcm16(res.takeRecording.samples, res.takeRecording.sampleRate);
+          pendingRecording = {
+            blob,
+            fileName: recordingFileName(surah, current.ayah, current.ayah, 'wav'),
+          };
+          setTakeAudio(pendingRecording);
+          setTakeAudioNote(null);
+        } else {
+          setTakeAudio(null);
+          setTakeAudioNote('Recording is off — turn on “Save session audio on this device” in Settings to replay your takes.');
+        }
+      } else {
+        setTakeAudio(null);
+        setTakeAudioNote('No audio was captured for this take, so there is nothing to replay.');
+      }
+    } catch {
+      /* recording unavailable — reciting still counts */
+      setTakeAudio(null);
+      setTakeAudioNote('No audio was captured for this take, so there is nothing to replay.');
+    }
 
     const resWordsByRef = new Map(res.words.map((rw) => [rw.word, rw]));
     // Confirmed mistakes, mapped to DISPLAY keys through the
@@ -1240,25 +1307,39 @@ export default function RecitationCoach({
       mistakes: missedWords.length,
       ...(audioId ? { audioId } : {}),
     });
-  }, [current, words, surah, surahName, rangeLabel, peeked, persistAttempt, settings, refRanksForDisplay, displayRanksForRef]);
+  }, [current, words, surah, surahName, rangeLabel, peeked, persistAttempt, settings, refRanksForDisplay, displayRanksForRef, clearLiveMonitor]);
 
-  /** The big round mic button: tap to recite, tap again to stop. */
-  const onMicTap = useCallback(async () => {
-    if (micState === 'recording') {
-      void stopRecording();
-      return;
+  /** Pause the live take (Phase 2): suspends the adapter's
+   *  AudioContext, so no audio reaches the tracker and the session
+   *  clock stops — the take keeps its place, word position, timer
+   *  and live lights. Resume continues the same take. */
+  const pauseTake = useCallback(async () => {
+    const session = sessionRef.current;
+    if (!session || micState !== 'recording' || takePaused) return;
+    pauseStartRef.current = Date.now();
+    setTakePaused(true);
+    await session.pause();
+  }, [micState, takePaused]);
+
+  /** Resume a paused take (same take, same ayah, same word position). */
+  const resumeTake = useCallback(async () => {
+    const session = sessionRef.current;
+    if (!session || micState !== 'recording' || !takePaused) return;
+    if (pauseStartRef.current > 0) {
+      recordingStartRef.current += Date.now() - pauseStartRef.current;
+      pauseStartRef.current = 0;
     }
-    if (micState === 'requesting' || micState === 'checking') return;
-    // A new take starts with the words hidden (the point is reciting
-    // from memory). The peek state belongs to this attempt — it is
-    // cleared by Try again / Next ayah, not here.
-    setArabicHidden(true);
-    setResult(null);
-    setFeedbackWords([]);
-    setLiveWords({});
-    mistakeSoundKeysRef.current.clear();
-    setMicError(null);
-    setPhase('ready');
+    await session.resume();
+    setTakePaused(false);
+  }, [micState, takePaused]);
+
+  /**
+   * Begin a take: prepare the mic in this tap, then start once the
+   * engine is ready (factored out of onMicTap so Retry can reuse
+   * the same path). The capture prepared here rides in
+   * preparedCaptureRef until the engine is ready.
+   */
+  const beginTake = useCallback(async () => {
     if (engineState === 'unsupported') {
       setMicError('This device cannot run the on-device checker. Listen still works.');
       return;
@@ -1310,7 +1391,28 @@ export default function RecitationCoach({
     // prepared above rides in preparedCaptureRef until then.
     pendingStartRef.current = true;
     void loadEngineNow();
-  }, [micState, engineState, loadError, startRecording, loadEngineNow, takePreparedCapture]);
+  }, [engineState, startRecording, loadEngineNow, takePreparedCapture]);
+
+  /** The big round mic button: tap to recite, tap again to stop. */
+  const onMicTap = useCallback(async () => {
+    if (micState === 'recording') {
+      void stopRecording();
+      return;
+    }
+    if (micState === 'requesting' || micState === 'checking') return;
+    // A new take starts with the words hidden (the point is reciting
+    // from memory). The peek state belongs to this attempt — it is
+    // cleared by Try again / Next ayah, not here.
+    setArabicHidden(true);
+    setResult(null);
+    setFeedbackWords([]);
+    setLiveWords({});
+    mistakeSoundKeysRef.current.clear();
+    setMicError(null);
+    setMicErrorNext(null);
+    setPhase('ready');
+    void beginTake();
+  }, [micState, stopRecording, beginTake]);
 
   // A mic tap that arrived while the engine was loading starts the take
   // as soon as the engine is ready — with the capture its tap prepared,
@@ -1331,6 +1433,12 @@ export default function RecitationCoach({
       pendingStartRef.current = false;
       preparedCaptureRef.current?.release();
       preparedCaptureRef.current = null;
+      try {
+        monitorRef.current?.destroy();
+      } catch {
+        /* already destroyed */
+      }
+      monitorRef.current = null;
       sessionRef.current?.dispose();
       sessionRef.current = null;
       stopAudio();
@@ -1465,6 +1573,9 @@ export default function RecitationCoach({
     setPlayingWordKey(null);
     setWordNote(null);
     setMicError(null);
+    setMicErrorNext(null);
+    setTakeAudio(null);
+    setTakeAudioNote(null);
     setActiveTarget(undefined);
     mistakeSoundKeysRef.current.clear();
     setPhase('ready');
@@ -1474,6 +1585,21 @@ export default function RecitationCoach({
     resetAttempt();
     setArabicHidden(true);
   }, [resetAttempt]);
+
+  /**
+   * Retry the take (Phase 2): abandon the live take cleanly and start
+   * the same ayah again, without leaving the screen. The abort runs
+   * first; beginTake then prepares fresh inside this tap's gesture.
+   */
+  const retryTake = useCallback(async () => {
+    if (micState !== 'recording') return;
+    await abortLiveSession();
+    setMicState('idle');
+    resetAttempt();
+    setArabicHidden(true);
+    setPhase('ready');
+    await beginTake();
+  }, [micState, abortLiveSession, resetAttempt, beginTake]);
 
   const internalHasNext = currentIndex < ayahs.length - 1;
   const canGoNext = onNextAyah ? (hasNextAyah ?? true) : internalHasNext;
@@ -1578,13 +1704,15 @@ export default function RecitationCoach({
   const unclear = !!result && (result.unclear || result.noSpeech || result.reachedCount === 0);
   const timer = `${Math.floor(recordingSecs / 60)}:${String(recordingSecs % 60).padStart(2, '0')}`;
   const statusText = recording
-    ? vadSpeaking
-      ? `Voice detected · ${timer}`
-      : voiceDetected
-        ? `Paused — keep reciting · ${timer}`
-        : framesSeen === 0
-          ? `Mic connected · ${timer}`
-          : `Listening — recite the ayah · ${timer}`
+    ? takePaused
+      ? `Paused · ${timer}`
+      : vadSpeaking
+        ? `Voice detected · ${timer}`
+        : voiceDetected
+          ? `Paused — keep reciting · ${timer}`
+          : framesSeen === 0
+            ? `Mic connected · ${timer}`
+            : `Listening — recite the ayah · ${timer}`
     : micState === 'requesting'
       ? 'Asking for the microphone…'
       : micState === 'checking'
@@ -1772,6 +1900,37 @@ export default function RecitationCoach({
               The mic is connected but silent — check it isn&apos;t muted or covered. Stop and try again.
             </p>
           )}
+          {/* Live waveform + level (Phase 2): real mic data, drawn
+              from the take's AnalyserNode copy — never an animation.
+              Pause/Resume keep the same take; Retry starts the ayah
+              again without leaving the screen. */}
+          <div className="mt-3 flex flex-col items-center">
+            <MicLiveFeedback
+              monitor={monitor}
+              paused={takePaused}
+              active={recording}
+              floorDbRef={floorDbRef}
+              voiceDetectedRef={voiceDetectedRef}
+            />
+            <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => void (takePaused ? resumeTake() : pauseTake())}
+                aria-label={takePaused ? 'Resume reciting' : 'Pause reciting'}
+                className="min-h-11 rounded-full border border-[#E5E7EB] bg-white px-5 py-2.5 text-sm font-semibold text-[#1C2420] hover:border-[#1C2420] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
+              >
+                {takePaused ? 'Resume' : 'Pause'}
+              </button>
+              <button
+                type="button"
+                onClick={() => void retryTake()}
+                aria-label="Retry this ayah"
+                className="min-h-11 rounded-full border border-[#E5E7EB] bg-white px-5 py-2.5 text-sm font-semibold text-[#1C2420] hover:border-[#1C2420] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
+              >
+                Retry
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -1800,9 +1959,10 @@ export default function RecitationCoach({
         <p role="status" className="mt-4 text-center text-sm font-semibold text-[#1C2420]">{statusText}</p>
       )}
       {micError && (
-        <p role="alert" className="mt-4 rounded-lg border border-[#E5E7EB] bg-white px-3 py-2 text-sm text-[#1C2420]">
-          {micError}
-        </p>
+        <div role="alert" className="mt-4 rounded-lg border border-[#E5E7EB] bg-white px-3 py-2 text-sm text-[#1C2420]">
+          <p>{micError}</p>
+          {micErrorNext && <p className="mt-1 text-[#5b6b62]">{micErrorNext}</p>}
+        </div>
       )}
       {engineState === 'failed' && loadError && !micError && (
         <p role="alert" className="mt-4 rounded-lg border border-[#E5E7EB] bg-white px-3 py-2 text-sm text-[#1C2420]">
@@ -1973,6 +2133,16 @@ export default function RecitationCoach({
               )}
             </>
           )}
+          {/* Replay your take (Phase 2): the saved WAV with Regions
+              on the words to check (red) and the uncertain words
+              (amber). When there is no recording, an honest note
+              replaces the player. */}
+          <TakeReplay
+            blob={takeAudio?.blob ?? null}
+            fileName={takeAudio?.fileName ?? recordingFileName(surah, current.ayah, current.ayah, 'wav')}
+            regions={result ? regionsForWords(feedbackWords, result.durationMs / 1000) : []}
+            noRecordingReason={takeAudioNote ?? undefined}
+          />
           <div className="mt-4 flex flex-wrap gap-2">
             <button
               type="button"

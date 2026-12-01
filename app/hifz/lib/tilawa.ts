@@ -98,6 +98,7 @@ import type { Microphone, PreparedMicrophone } from '@tilawa/core/web';
 import { splitSpokenWords } from './alignment';
 import { alignWordLists, type WordAlignment } from './word-numbering';
 import { AnchorTracker, ANCHOR_MIN_CONFIDENCE } from './recitation-anchor';
+import { Pcm16Downsampler, TAKE_SAMPLE_RATE } from './pcm-wav';
 
 export type EngineTier = 'auto' | 'full' | 'lite';
 
@@ -243,6 +244,36 @@ export interface SessionResult {
   mistakes: CheckerEvent[];
   /** Session audio clock at stop, ms. */
   durationMs: number;
+  /**
+   * The take itself, as 16 kHz mono 16-bit PCM (Phase 2, mic
+   * upgrade) — the audio the engine heard, recorded via the
+   * worklet tap from the moment the mic was prepared, so cold first
+   * takes save audio too (the old MediaRecorder path emitted zero
+   * chunks exactly then). Null when the take had no mic capture
+   * (file-driven session) or the tap captured nothing. The caller
+   * encodes it (lib/pcm-wav) and persists it ONLY when
+   * settings.saveAudio is on — the adapter never stores audio.
+   */
+  takeRecording: TakeRecording | null;
+}
+
+/**
+ * One take's recorded audio (Phase 2, mic upgrade): the mic stream
+ * downsampled to the 16 kHz the engine hears, 16-bit mono PCM.
+ * About 1.9 MB per minute, so replay and any re-analysis use the
+ * same audio the model heard. Paused time is never recorded — the
+ * tap worklet stops pulling frames while the context is suspended,
+ * so durationMs counts recited audio only.
+ */
+export interface TakeRecording {
+  /** 16 kHz mono PCM, 16-bit. */
+  samples: Int16Array;
+  /** Always 16000. */
+  sampleRate: typeof TAKE_SAMPLE_RATE;
+  /** Recorded audio length, ms (excludes paused time). */
+  durationMs: number;
+  /** True when the take ran past TAKE_RECORD_MAX_MS and the tail was dropped. */
+  truncated: boolean;
 }
 
 /**
@@ -361,6 +392,18 @@ export const TAP_BUFFER_MAX_MS = 15000;
  * stop + decode round trip (which would cost live audio of its own).
  */
 export const TAP_BUFFER_MIN_MS = 500;
+/**
+ * Longest take the worklet tap records, ms (Phase 2, mic upgrade):
+ * 5 minutes of 16 kHz 16-bit PCM is ~9.6 MB — a bound on the
+ * in-memory recording, not on the recitation (a single-ayah take
+ * never runs this long). Past it the tail is dropped and
+ * `truncated` is set; the engine feed is unaffected.
+ */
+export const TAKE_RECORD_MAX_MS = 300000;
+/** Shortest recording worth returning, ms: shorter than this the tap
+ * captured nothing usable (a tap that died on permission, or a take
+ * stopped at once). */
+export const TAKE_RECORD_MIN_MS = 200;
 
 /**
  * A microphone prepared synchronously inside the user's tap, via Tilawa's
@@ -379,17 +422,19 @@ export const TAP_BUFFER_MIN_MS = 500;
  * creation + resume inside the gesture on iOS Safari and inside transient
  * activation on Android Chrome / Samsung Internet.
  *
- * The prepared `stream` is ALSO the coach's own-recording source: the
- * coach must reuse this stream for MediaRecorder and never open a second
- * getUserMedia while Tilawa is listening (a second concurrent mobile
- * capture competes with the first). `listen()` takes ownership of the
- * handle — after passing it to startMic(), do NOT call release().
+ * The prepared `stream` is ALSO the live-meter source: the UI's
+ * AnalyserNode (lib/mic-monitor.ts) reads a copy of this same stream
+ * — never a second getUserMedia while Tilawa is listening (a second
+ * concurrent mobile capture competes with the first). The take
+ * recorder is the worklet tap on this stream (Phase 2), not a
+ * MediaRecorder. `listen()` takes ownership of the handle — after
+ * passing it to startMic(), do NOT call release().
  */
 export interface PreparedMicCapture {
   /** Opaque Tilawa handle; pass to `startMic()`. */
   readonly handle: PreparedMicrophone;
-  /** The mic stream (resolves once permission is granted). Shared with
-   * the coach's MediaRecorder — same stream, no second capture. */
+  /** The mic stream (resolves once permission is granted). Shared
+   * with the UI's live meter — same stream, no second capture. */
   readonly stream: Promise<MediaStream>;
   /** The AudioContext Tilawa will listen on (created in the tap). */
   readonly context: AudioContext;
@@ -442,9 +487,11 @@ export interface RecitationSession {
    * Pause the take: suspend the prepared AudioContext so no audio
    * reaches the tracker (Tilawa itself has no pause API — the session
    * clock counts audio delivered, so it pauses with the context), and
-   * mark the session paused. The coach separately pauses its own
-   * MediaRecorder and its wall-clock timer. Idempotent; a no-op for a
-   * file-driven session with no prepared context. Resume with resume().
+   * mark the session paused. The UI separately pauses its wall-clock
+   * timer; the take recorder pauses with the context (the tap worklet
+   * pulls no frames while suspended), so paused time is never
+   * recorded. Idempotent; a no-op for a file-driven session with no
+   * prepared context. Resume with resume().
    */
   pause(): Promise<void>;
   /** Resume a paused take (resume the AudioContext). Idempotent. */
@@ -609,8 +656,22 @@ export interface TapBufferDrain {
 interface TapBufferController {
   /** Wall ms tapped so far (tap/grant → now). */
   elapsedMs(): number;
-  /** Stop tapping, return the buffered PCM, or null when unusable. */
-  drain(): Promise<TapBufferDrain | null>;
+  /**
+   * Copy the buffered PCM WITHOUT stopping the tap (Phase 2, mic
+   * upgrade): startMic() feeds the opening audio to the engine from
+   * this snapshot while the tap keeps running — the same tap is the
+   * take recorder, so stopping it here would lose the rest of the
+   * take. Null when nothing is buffered yet.
+   */
+  snapshot(): TapBufferDrain | null;
+  /**
+   * Stop the tap and return the whole take as 16 kHz 16-bit PCM
+   * (Phase 2) — from the tap's start (the mic prepare) to now, so
+   * cold first takes save audio. Null when under
+   * TAKE_RECORD_MIN_MS. The engine-feed buffer is separate and
+   * unaffected.
+   */
+  stopTakeRecording(): TakeRecording | null;
   /** Abandon the tap (take never started / capture released). */
   discard(): void;
 }
@@ -642,6 +703,20 @@ function startTapBuffer(handle: PreparedMicrophone, context: AudioContext): TapB
   let node: AudioWorkletNode | null = null;
   let source: MediaStreamAudioSourceNode | null = null;
   const maxSamples = Math.floor((TAP_BUFFER_MAX_MS / 1000) * context.sampleRate);
+  /**
+   * TAKE RECORDER (Phase 2, mic upgrade): the same tap blocks, also
+   * downsampled to 16 kHz 16-bit PCM as they arrive — the worklet
+   * runs on the audio render thread, so blocks queue reliably while
+   * the main thread is saturated by engine load + session
+   * construction, which is exactly when the old MediaRecorder
+   * emitted zero chunks. Bounded by TAKE_RECORD_MAX_MS; paused time
+   * records nothing (a suspended context pulls no frames).
+   */
+  const downsampler = new Pcm16Downsampler(context.sampleRate, TAKE_SAMPLE_RATE);
+  const recordedBlocks: Int16Array[] = [];
+  let recordedSamples = 0;
+  let recordTruncated = false;
+  const maxRecordedSamples = Math.floor((TAKE_RECORD_MAX_MS / 1000) * TAKE_SAMPLE_RATE);
   const disconnect = () => {
     if (node) {
       try { node.port.onmessage = null; } catch { /* ignore */ }
@@ -673,6 +748,21 @@ function startTapBuffer(handle: PreparedMicrophone, context: AudioContext): TapB
           if (stopped) return;
           const data = ev.data as Float32Array;
           if (!data || data.length === 0) return;
+          // Take recorder: every block, downsampled — independent of
+          // the 15 s engine-feed cap below, so the take is recorded
+          // whole (up to TAKE_RECORD_MAX_MS).
+          if (recordedSamples < maxRecordedSamples) {
+            const rec = downsampler.push(data);
+            if (rec.length > 0) {
+              const room = maxRecordedSamples - recordedSamples;
+              const takeRec = rec.length > room ? rec.subarray(0, room) : rec;
+              recordedBlocks.push(Int16Array.from(takeRec));
+              recordedSamples += takeRec.length;
+              if (takeRec.length < rec.length) recordTruncated = true;
+            }
+          } else {
+            recordTruncated = true;
+          }
           if (totalSamples >= maxSamples) {
             truncated = true;
             return;
@@ -703,32 +793,46 @@ function startTapBuffer(handle: PreparedMicrophone, context: AudioContext): TapB
     console.log('[tilawa] tap-buffer-stream-failed:', JSON.stringify({ error: e instanceof Error ? e.message : String(e) }));
   });
   const elapsedMs = (): number => (startedAt === null ? 0 : Date.now() - startedAt);
-  const drain = async (): Promise<TapBufferDrain | null> => {
-    stopped = true;
-    disconnect();
-    if (totalSamples === 0) {
-      console.log('[tilawa] tap-buffer-empty:', JSON.stringify({ blocks: 0 }));
-      return null;
-    }
+  const snapshot = (): TapBufferDrain | null => {
+    if (totalSamples === 0) return null;
     const samples = new Float32Array(totalSamples);
     let offset = 0;
     for (const b of blocks) {
       samples.set(b, offset);
       offset += b.length;
     }
-    const blockCount = blocks.length;
-    blocks.length = 0;
     const durationMs = Math.round((samples.length / context.sampleRate) * 1000);
-    console.log('[tilawa] tap-buffer-drained:', JSON.stringify({ ms: durationMs, blocks: blockCount, sampleRate: context.sampleRate, truncated }));
     return { samples, sampleRate: context.sampleRate, durationMs, truncated };
+  };
+  const stopTakeRecording = (): TakeRecording | null => {
+    stopped = true;
+    disconnect();
+    const tail = downsampler.flush();
+    if (tail.length > 0 && recordedSamples < maxRecordedSamples) {
+      recordedBlocks.push(tail);
+      recordedSamples += tail.length;
+    }
+    const durationMs = Math.round((recordedSamples / TAKE_SAMPLE_RATE) * 1000);
+    console.log('[tilawa] tap-buffer-recorded:', JSON.stringify({ ms: durationMs, samples: recordedSamples, truncated: recordTruncated }));
+    if (durationMs < TAKE_RECORD_MIN_MS) return null;
+    const samples = new Int16Array(recordedSamples);
+    let offset = 0;
+    for (const b of recordedBlocks) {
+      samples.set(b, offset);
+      offset += b.length;
+    }
+    recordedBlocks.length = 0;
+    return { samples, sampleRate: TAKE_SAMPLE_RATE, durationMs, truncated: recordTruncated };
   };
   const discard = () => {
     stopped = true;
     disconnect();
     blocks.length = 0;
     totalSamples = 0;
+    recordedBlocks.length = 0;
+    recordedSamples = 0;
   };
-  return { elapsedMs, drain, discard };
+  return { elapsedMs, snapshot, stopTakeRecording, discard };
 }
 
 /**
@@ -741,10 +845,11 @@ function startTapBuffer(handle: PreparedMicrophone, context: AudioContext): TapB
  * and the AudioContext could stay suspended with zero frames).
  *
  * Also starts the in-tap buffer (see above): an AudioWorklet tap on
- * the prepared stream, drained by `startMic()` before `listen()` — so a
- * tap that lands before the background warmup finishes no longer
- * loses its opening words. The tap is stopped/discarded by
- * `startMic()` or by `release()`; it never outlives the capture.
+ * the prepared stream, snapshotted by `startMic()` before `listen()`
+ * — so a tap that lands before the background warmup finishes no
+ * longer loses its opening words — and kept running as the take
+ * recorder (Phase 2): `stop()` drains its recording, `abort()` /
+ * `release()` discard it. It never outlives the capture.
  */
 export function prepareMicrophoneStandalone(): PreparedMicCapture {
   if (!webModule) {
@@ -1134,6 +1239,15 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
     opts.onLevel?.(db);
   };
   let mic: Microphone | null = null;
+  /**
+   * The take's tap buffer (Phase 2): set in startMic() from the
+   * prepared capture. stop() drains its take recording; abort() /
+   * dispose() discard it. Null for file-driven sessions (no mic
+   * capture → no recording, honestly null in the result).
+   */
+  let takeTap: TapBufferController | null = null;
+  /** The take recording drained by stop(), attached to the result by buildResult(). */
+  let takeRecording: TakeRecording | null = null;
   /** The AudioContext behind the prepared mic capture (set in
    * startMic). Suspending it is how pause() stops audio reaching the
    * tracker — Tilawa exposes no pause of its own. Null for file-driven
@@ -1899,6 +2013,7 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
         return idx === undefined || anchorIndex === null || idx >= anchorIndex || (idx !== undefined && preAnchorFlagStands(m, idx));
       }),
       durationMs: session.now(),
+      takeRecording,
     };
   };
 
@@ -1917,39 +2032,43 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
       // push is fire-and-forget and happens BEFORE listen(), so the
       // buffer is queued strictly before the first live chunk (call
       // order — see the buffer note above); listen() then starts
-      // immediately, with no await on the drain. A short buffer
-      // (< TAP_BUFFER_MIN_MS, the warm-tap case) is discarded
-      // instead: the first lock's span already recovers those words.
-      // Any drain failure leaves the take exactly as it was.
+      // immediately, with no await on the snapshot. A short buffer
+      // (< TAP_BUFFER_MIN_MS, the warm-tap case) is not fed — the
+      // first lock's span already recovers those words — but the tap
+      // keeps running as the take recorder (Phase 2). Any snapshot
+      // failure leaves the take exactly as it was.
       let preListenAudioMs = 0;
       if (prepared) {
         const tapBuffer = tapBuffers.get(prepared);
+        takeTap = tapBuffer ?? null;
         if (tapBuffer) {
           const elapsedMs = tapBuffer.elapsedMs();
           console.log('[tilawa] tap-buffer-decision:', JSON.stringify({ elapsedMs }));
           if (elapsedMs >= TAP_BUFFER_MIN_MS) {
-            const drainStart = Date.now();
-            const drained = await tapBuffer.drain().catch(() => null);
-            if (drained && drained.durationMs >= TAP_BUFFER_MIN_MS) {
-              preListenAudioMs = drained.durationMs;
+            // Snapshot, not drain (Phase 2): the engine is fed the
+            // opening audio from this copy while the tap KEEPS
+            // running as the take recorder — draining here would
+            // lose the rest of the take.
+            const snap = tapBuffer.snapshot();
+            if (snap && snap.durationMs >= TAP_BUFFER_MIN_MS) {
+              preListenAudioMs = snap.durationMs;
               console.log('[tilawa] tap-buffer:', JSON.stringify({
-                ms: drained.durationMs,
-                samples: drained.samples.length,
-                sampleRate: drained.sampleRate,
-                truncated: drained.truncated,
-                drainMs: Date.now() - drainStart,
+                ms: snap.durationMs,
+                samples: snap.samples.length,
+                sampleRate: snap.sampleRate,
+                truncated: snap.truncated,
               }));
               // Fire-and-forget: queued before any live chunk.
-              void session.pushAudio(drained.samples, drained.sampleRate).catch(() => undefined);
+              void session.pushAudio(snap.samples, snap.sampleRate).catch(() => undefined);
             } else {
-              // drain() returned null OR a buffer shorter than the
-              // minimum (the live stream already covers such a short
-              // opening); distinguish the two in the log.
-              console.log('[tilawa] tap-buffer-drain-null:', JSON.stringify({ elapsedMs, drainMs: Date.now() - drainStart, drainedMs: drained ? drained.durationMs : null }));
+              console.log('[tilawa] tap-buffer-snapshot-null:', JSON.stringify({ elapsedMs, snapMs: snap ? snap.durationMs : null }));
             }
           } else {
-            console.log('[tilawa] tap-buffer-discarded:', JSON.stringify({ elapsedMs }));
-            tapBuffer.discard();
+            // Too short to feed the engine (the live stream already
+            // covers such a short opening) — but do NOT discard the
+            // tap (Phase 2): it is the take recorder, and discarding
+            // it here would lose the whole take's audio.
+            console.log('[tilawa] tap-buffer-short-kept:', JSON.stringify({ elapsedMs }));
           }
         } else {
           console.log('[tilawa] tap-buffer-missing:', JSON.stringify({}));
@@ -2000,6 +2119,14 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
             await preparedContext.resume().catch(() => undefined);
           }
         }
+        // Take recording (Phase 2): drain the tap BEFORE mic.stop()
+        // closes the context, while the worklet is still alive.
+        // Null for file-driven sessions (no tap) or a tap that
+        // captured nothing — the result says so honestly.
+        if (takeTap) {
+          takeRecording = takeTap.stopTakeRecording();
+          takeTap = null;
+        }
         if (mic) {
           await mic.stop();
           mic = null;
@@ -2017,6 +2144,19 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
       if (stopPromise) return Promise.resolve();
       stopped = true;
       abortPromise = (async () => {
+        // An abandoned take records nothing — discard its tap.
+        if (takeTap) {
+          takeTap.discard();
+          takeTap = null;
+        }
+        // A paused take must be resumed first, like stop() does —
+        // mic.stop() on a suspended context can hang.
+        if (paused) {
+          paused = false;
+          if (preparedContext && preparedContext.state === 'suspended') {
+            await preparedContext.resume().catch(() => undefined);
+          }
+        }
         if (mic) {
           // mic.stop() ends the session and closes the AudioContext.
           await mic.stop().catch(() => undefined);
@@ -2030,6 +2170,10 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
     },
     dispose() {
       stopped = true;
+      if (takeTap) {
+        takeTap.discard();
+        takeTap = null;
+      }
       if (mic) void mic.stop().catch(() => undefined);
       session.dispose();
     },

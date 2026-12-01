@@ -63,6 +63,15 @@ import { audioDisplayKeys, readerWordKey } from '../lib/reader-words';
 import { splitWords, type RefWord } from '../lib/alignment';
 import { tokenIndexOfSpoken } from '../lib/word-numbering';
 import { MIN_READER_SESSION_MS, saveReaderSession, surahName } from '../lib/reader-sessions';
+import { newCoachSessionId } from '../lib/session-records';
+import { AdaptiveVad } from '../lib/vad';
+import { MicMonitor } from '../lib/mic-monitor';
+import { encodeWavPcm16 } from '../lib/pcm-wav';
+import { micProblemForError } from '../lib/mic-permission';
+import { saveSessionAudio } from '../lib/store';
+import { recordingFileName, type SharedRecording } from './ShareAudio';
+import MicLiveFeedback from './MicLiveFeedback';
+import TakeReplay, { regionsForWords } from './TakeReplay';
 import { useSyncUiPrefs, useT } from '../lib/i18n';
 import { MODE_EVENT, lastReadSlug, requestMode, saveMode, type HifzMode } from '../lib/mode';
 import { PracticeModeList, ReaderSheet } from './MushafReader';
@@ -2067,6 +2076,19 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     wordMistakes: number;
   } | null>(null);
   const [micToast, setMicToast] = useState<string | null>(null);
+  /** True while the take is paused (adapter context suspended). */
+  const [micPaused, setMicPaused] = useState(false);
+  /** Live monitor for this take (null when no take is live). */
+  const [monitor, setMonitor] = useState<MicMonitor | null>(null);
+  /** This take's recording as a replayable WAV blob (Phase 2), or
+   * null when there is none — see takeAudioNote for why. */
+  const [takeAudio, setTakeAudio] = useState<SharedRecording | null>(null);
+  /** Honest reason when a finished take has no replay (recording off
+   * in Settings, or the tap captured nothing). */
+  const [takeAudioNote, setTakeAudioNote] = useState<string | null>(null);
+  /** The just-finished take's result, kept for the replay regions
+   * (test-score popup + Mistakes modal). */
+  const [lastTakeResult, setLastTakeResult] = useState<SessionResult | null>(null);
   const engineRef = useRef<RecitationEngine | null>(null);
   const engineStateRef = useRef<'idle' | 'loading' | 'ready' | 'failed' | 'unsupported'>('idle');
   const enginePromiseRef = useRef<Promise<RecitationEngine | null> | null>(null);
@@ -2080,6 +2102,24 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
   const engineLoadErrorRef = useRef<string | null>(null);
   const sessionRef = useRef<RecitationSession | null>(null);
   const micStateRef = useRef<MicState>('idle');
+  /** Live level + waveform monitor (Phase 2) — see the coach's. */
+  const monitorRef = useRef<MicMonitor | null>(null);
+  /** This take's AdaptiveVad (noise floor for the live meter). */
+  const vadRef = useRef<AdaptiveVad | null>(null);
+  /** AdaptiveVad noise floor, updated in onLevel. */
+  const floorDbRef = useRef<number>(-60);
+  /** Voice-detected latch for the live meter's warnings. */
+  const voiceDetectedRef = useRef(false);
+
+  const clearLiveMonitor = useCallback(() => {
+    try {
+      monitorRef.current?.destroy();
+    } catch {
+      /* already destroyed */
+    }
+    monitorRef.current = null;
+    setMonitor(null);
+  }, []);
   /** Words the mistake sound already played for this take (the
    *  checker can re-emit a word — one sound per newly flagged word). */
   const mistakeSoundKeysRef = useRef(new Set<string>());
@@ -2135,6 +2175,26 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
   const setMic = useCallback((s: MicState) => {
     micStateRef.current = s;
     setMicState(s);
+  }, []);
+
+  /**
+   * Toast for a mic failure (Phase 2 state machine, lib/mic-permission):
+   * the reader's own copy for the failure, plus what to do next.
+   * Denied / insecure-context keep their existing wording (it already
+   * says what to do); the other states use the state machine's
+   * message, which names the problem and the next step.
+   */
+  const micToastFor = useCallback((err: unknown) => {
+    const { problem, nextStep } = micProblemForError(err);
+    if (problem === 'denied') {
+      setMicToast('Please allow microphone access to use this feature.');
+    } else if (problem === 'insecure-context') {
+      setMicToast('Microphone needs a secure (https) connection.');
+    } else if (problem === 'not-found' || problem === 'in-use' || problem === 'unknown') {
+      setMicToast(nextStep);
+    } else {
+      setMicToast(`Microphone isn't available on this device. ${nextStep}`);
+    }
   }, []);
 
   /** Load the engine on demand (lite 25 MB tier, as the coach uses —
@@ -2252,7 +2312,14 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       }
       setMic('processing');
       setMicToast('Processing recitation...');
+      // The live panel ends with the take; the adapter's stop() drains
+      // the take recording from the worklet tap below.
+      clearLiveMonitor();
+      setMicPaused(false);
       let result: SessionResult | null = null;
+      /** Id of the persisted take audio, when one is saved (Phase 2)
+       * — rides on the saved session record below. */
+      let takeAudioId: string | undefined;
       try {
         result = await session.stop();
       } catch {
@@ -2354,6 +2421,60 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
             [...finalMistakes.values()].map((m) => `${m.key} ${m.display} (${m.type})`),
           );
         }
+        // Take replay (Phase 2): the adapter recorded the take as PCM
+        // via the worklet tap. Encode it as WAV; keep it in memory
+        // for this visit's replay, and persist it ONLY when saveAudio
+        // is on AND the take counts as a session (otherwise the audio
+        // would be orphaned with no session record). The persisted
+        // audioId rides on the saved session record, so My Progress
+        // history can offer it.
+        setLastTakeResult(result);
+        try {
+          let saveAudio = true;
+          try {
+            saveAudio = loadSettings().saveAudio ?? true;
+          } catch {
+            /* default stands */
+          }
+          if (result.takeRecording) {
+            if (saveAudio !== false) {
+              const metaForAudio = micSessionMetaRef.current;
+              const blob = encodeWavPcm16(result.takeRecording.samples, result.takeRecording.sampleRate);
+              const recording: SharedRecording = {
+                blob,
+                fileName: recordingFileName(
+                  metaForAudio?.surah ?? result.words[0]?.surah ?? 1,
+                  metaForAudio?.fromAyah ?? result.words[0]?.ayah ?? 1,
+                  metaForAudio?.toAyah ?? result.words[0]?.ayah ?? 1,
+                  'wav',
+                ),
+              };
+              setTakeAudio(recording);
+              setTakeAudioNote(null);
+              const willSaveSession = result.micHeardAudio && result.durationMs >= MIN_READER_SESSION_MS;
+              if (saveAudio === true && willSaveSession) {
+                const id = newCoachSessionId();
+                const savedAudio = await saveSessionAudio(id, blob, {
+                  date: new Date().toISOString(),
+                  rangeLabel: `${metaForAudio?.surah ?? ''}:${metaForAudio?.fromAyah ?? ''}–${metaForAudio?.toAyah ?? ''}`,
+                  durationSec: Math.round(result.durationMs / 1000),
+                  mistakes: result.missedCount,
+                });
+                if (savedAudio) takeAudioId = id;
+              }
+            } else {
+              setTakeAudio(null);
+              setTakeAudioNote('Recording is off — turn on “Save session audio on this device” in Settings to replay your takes.');
+            }
+          } else {
+            setTakeAudio(null);
+            setTakeAudioNote('No audio was captured for this take, so there is nothing to replay.');
+          }
+        } catch {
+          /* recording unavailable — the take still counts */
+          setTakeAudio(null);
+          setTakeAudioNote('No audio was captured for this take, so there is nothing to replay.');
+        }
       }
       if (why === 'dead') {
         // Capture never delivered a frame (e.g. a suspended
@@ -2394,6 +2515,8 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
           // The mushaf page the take was on — the Activity tab's
           // Pages chart counts distinct pages per day from this.
           page,
+          // Phase 2: the persisted take audio, when one was saved.
+          ...(takeAudioId ? { audioId: takeAudioId } : {}),
         });
         if (saved) {
           console.log('[reader-mic] session saved:', {
@@ -2464,7 +2587,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         setMicToast(null);
       }, showUnclear ? 4000 : 1200);
     },
-    [setMic, displayKeyForRef, t],
+    [setMic, displayKeyForRef, t, clearLiveMonitor],
   );
 
   const startMic = useCallback(async () => {
@@ -2559,16 +2682,8 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       try {
         prepared = engine.prepareMicrophone();
       } catch (err) {
-        const reason = (err as { reason?: string })?.reason;
         setMic('idle');
-        if (reason === 'denied') {
-          const msg = 'Please allow microphone access to use this feature.';
-          setMicToast(msg);
-        } else if (reason === 'insecure-context') {
-          setMicToast('Microphone needs a secure (https) connection.');
-        } else {
-          setMicToast("Microphone isn't available on this device.");
-        }
+        micToastFor(err);
         return;
       }
     }
@@ -2576,7 +2691,10 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     setMicToast('Waiting for microphone permission…');
     // A previous take that never reached stop() is still live: abort
     // it first, so two live captures never overlap. The new session
-    // only starts once the old one is fully stopped.
+    // only starts once the old one is fully stopped. Its live panel
+    // ends with it.
+    clearLiveMonitor();
+    setMicPaused(false);
     try {
       if (sessionRef.current) {
         await sessionRef.current.abort();
@@ -2747,8 +2865,17 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         }
         // 'not-reached' is never emitted live — ignore.
       },
-      onLevel: () => {
+      onLevel: (db: number) => {
         micLevelRef.current += 1;
+        // AdaptiveVad (lib/vad.ts) — the same display-only VAD the
+        // coach uses: its noise floor drives the live meter's "noisy
+        // background" warning, and its latch feeds the "too quiet"
+        // warning (MicLiveFeedback reads these refs).
+        const reading = vadRef.current?.push(db, 20);
+        if (reading) {
+          floorDbRef.current = reading.floorDb;
+          if (reading.voiceDetected) voiceDetectedRef.current = true;
+        }
       },
       onTrackerState: (s: string) => {
         console.log('[reader-mic] tracker:', s);
@@ -2773,21 +2900,35 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     } catch (err) {
       sessionRef.current = null;
       session.dispose();
-      const reason = (err as { reason?: string })?.reason;
       setMic('idle');
-      if (reason === 'denied') {
-        const msg = 'Please allow microphone access to use this feature.';
-        setMicToast(msg);
-      } else if (reason === 'insecure-context') {
-        setMicToast('Microphone needs a secure (https) connection.');
-      } else {
-        setMicToast("Microphone isn't available on this device.");
-      }
+      micToastFor(err);
       return;
     }
+    // A new take starts fresh: the last take's replay belongs to
+    // that take, not this one.
+    setTakeAudio(null);
+    setTakeAudioNote(null);
+    setLastTakeResult(null);
+    setMicPaused(false);
+    vadRef.current = new AdaptiveVad();
+    voiceDetectedRef.current = false;
+    floorDbRef.current = -60;
     setMic('recording');
     setMicToast('Listening... Recite now.');
     setHasRecited(true);
+    // Live level + waveform (Phase 2): an AnalyserNode on a COPY of
+    // the same stream Tilawa is listening to — the recognition stream
+    // is untouched. Best effort: if the monitor cannot be built, the
+    // take still works, just without the live panel.
+    try {
+      const stream = await prepared.stream;
+      const live = new MicMonitor(stream, prepared.context);
+      monitorRef.current = live;
+      setMonitor(live);
+    } catch {
+      monitorRef.current = null;
+      setMonitor(null);
+    }
     // Session Start & Stop feedback (Settings → Session Start & Stop):
     // a sound + a short vibration when the take starts, if enabled.
     playSessionFeedback();
@@ -2795,8 +2936,10 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     // within a few seconds, the capture is dead (e.g. a suspended
     // AudioContext from an out-of-gesture prepare on first use) —
     // stop and ask for a retry tap instead of listening to silence.
+    // A paused take delivers no frames by design — never flag it dead.
     micWatchdogRef.current = window.setTimeout(() => {
       if (micStateRef.current !== 'recording') return;
+      if (sessionRef.current?.paused) return;
       if (micLevelRef.current === 0) {
         void stopMic('dead');
       }
@@ -2812,6 +2955,45 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     if (micStateRef.current === 'loading' || micStateRef.current === 'processing') return;
     void startMic();
   }, [startMic, stopMic]);
+
+  /** Pause the live take (Phase 2): same take, same place — resume
+   * continues it. The mic button still stops the take, paused or not. */
+  const pauseTake = useCallback(async () => {
+    const session = sessionRef.current;
+    if (!session || micStateRef.current !== 'recording' || micPaused) return;
+    setMicPaused(true);
+    await session.pause();
+  }, [micPaused]);
+
+  /** Resume a paused take. */
+  const resumeTake = useCallback(async () => {
+    const session = sessionRef.current;
+    if (!session || micStateRef.current !== 'recording' || !micPaused) return;
+    await session.resume();
+    setMicPaused(false);
+  }, [micPaused]);
+
+  /**
+   * Retry the take (Phase 2): abandon the live take, then start a
+   * fresh one on the same page without leaving the screen. The abort
+   * runs FIRST — preparing a second capture while the old take is
+   * still live risks an in-use failure on mobile.
+   */
+  const retryMic = useCallback(async () => {
+    if (micStateRef.current !== 'recording') return;
+    const session = sessionRef.current;
+    if (session) {
+      clearLiveMonitor();
+      setMicPaused(false);
+      try {
+        await session.abort();
+      } catch {
+        /* already gone */
+      }
+      sessionRef.current = null;
+    }
+    void startMic();
+  }, [startMic, clearLiveMonitor]);
 
   /* ---------------- Phase 7 — Listen (audio playback) -------------
      Reuses the Mushaf Listen infrastructure (MushafReader.tsx): the
@@ -4923,6 +5105,40 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
             button reports the state and shows the recognised words as
             they arrive. */}
         <div className="absolute bottom-3 right-4 flex flex-col items-end">
+          {/* Live waveform + level (Phase 2): real mic data from the
+              take's AnalyserNode copy — never an animation. Pause /
+              Resume keep the same take; Retry starts again. */}
+          {micState === 'recording' && (
+            <div className="mb-3 w-[min(360px,calc(100vw-2rem))] rounded-2xl border border-[#E5E7EB] bg-white px-3 py-3 shadow-lg">
+              <MicLiveFeedback
+                monitor={monitor}
+                paused={micPaused}
+                active={micState === 'recording'}
+                floorDbRef={floorDbRef}
+                voiceDetectedRef={voiceDetectedRef}
+              />
+              <div className="mt-2 flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => void (micPaused ? resumeTake() : pauseTake())}
+                  aria-label={micPaused ? 'Resume reciting' : 'Pause reciting'}
+                  className="h-10 flex-1 rounded-full border border-[#D1D5DB] bg-white text-[14px] font-bold"
+                  style={{ color: INK }}
+                >
+                  {micPaused ? 'Resume' : 'Pause'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void retryMic()}
+                  aria-label="Retry this take"
+                  className="h-10 flex-1 rounded-full border border-[#D1D5DB] bg-white text-[14px] font-bold"
+                  style={{ color: INK }}
+                >
+                  Retry
+                </button>
+              </div>
+            </div>
+          )}
           {micToast && (
             <div
               role="status"
@@ -5085,6 +5301,19 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
                 Including {testScore.peeks} peek{testScore.peeks === 1 ? '' : 's'} — you looked at the text{' '}
                 {testScore.peeks === 1 ? 'once' : `${testScore.peeks} times`}.
               </p>
+            )}
+            {/* Replay the take (Phase 2): the saved WAV with Regions
+                on the words to check. When there is no recording, an
+                honest note replaces the player. */}
+            {lastTakeResult && (
+              <div className="pt-3 text-left">
+                <TakeReplay
+                  blob={takeAudio?.blob ?? null}
+                  fileName={takeAudio?.fileName ?? 'hifz-recitation.wav'}
+                  regions={regionsForWords(lastTakeResult.words, lastTakeResult.durationMs / 1000)}
+                  noRecordingReason={takeAudioNote ?? undefined}
+                />
+              </div>
             )}
             <div className="flex gap-2 pt-5">
               {testScore.mistakes > 0 && (
@@ -5294,6 +5523,11 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         mistakes={mistakesList}
         hasRecited={hasRecited}
         recording={micState === 'recording'}
+        takeAudio={takeAudio}
+        takeRegions={
+          lastTakeResult ? regionsForWords(lastTakeResult.words, lastTakeResult.durationMs / 1000) : []
+        }
+        takeAudioNote={takeAudioNote}
       />
     </div>
   );

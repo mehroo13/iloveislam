@@ -23,6 +23,8 @@ import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { surahName } from '../lib/reader-sessions';
 import { mistakeTypeLabel, type ReaderMistake } from '../lib/reader-mistakes';
+import TakeReplay, { type TakeReplayRegion } from './TakeReplay';
+import type { SharedRecording } from './ShareAudio';
 import { isValidMistakeEntry, loadMistakes, type MistakeEntry } from '../progress';
 import { getSurahById } from '../surahs';
 import { formatMistakeDate, mistakeTypeLabelT, practiseHref } from './MistakeAudioButton';
@@ -45,6 +47,9 @@ export default function ReaderMistakes({
   mistakes,
   hasRecited,
   recording,
+  takeAudio,
+  takeRegions,
+  takeAudioNote,
 }: {
   open: boolean;
   onClose: () => void;
@@ -54,6 +59,16 @@ export default function ReaderMistakes({
   hasRecited: boolean;
   /** True while a take is recording (live mistakes may still arrive). */
   recording: boolean;
+  /**
+   * The just-finished take's recording (Phase 2, mic upgrade), for
+   * replay with Regions on the mistake words. Null when the take has
+   * no replay — takeAudioNote then says why, honestly.
+   */
+  takeAudio?: SharedRecording | null;
+  /** Mistake spans for the replay (approximate — see TakeReplay). */
+  takeRegions?: TakeReplayRegion[];
+  /** Honest reason when a finished take has no replay. */
+  takeAudioNote?: string | null;
 }) {
   const t = useT();
   const [rendered, setRendered] = useState(open);
@@ -125,6 +140,21 @@ export default function ReaderMistakes({
         <p className="px-5 pt-1 text-[14px] leading-snug" style={{ color: MUTED }}>
           Mistakes from this recitation session.
         </p>
+
+        {/* Replay the just-finished take (Phase 2): the saved WAV
+            with Regions on the words to check. Shown only when a
+            take just finished with audio (or an honest note when it
+            has none) — the saved log below is untouched. */}
+        {(takeAudio || takeAudioNote) && !recording && (
+          <div className="px-5 pt-3">
+            <TakeReplay
+              blob={takeAudio?.blob ?? null}
+              fileName={takeAudio?.fileName ?? 'hifz-recitation.wav'}
+              regions={takeRegions ?? []}
+              noRecordingReason={takeAudioNote ?? undefined}
+            />
+          </div>
+        )}
 
         {mistakes.length === 0 ? (
           <p data-testid="mistakes-empty" className="px-5 pb-8 pt-6 text-center text-[14px] leading-snug" style={{ color: MUTED }}>

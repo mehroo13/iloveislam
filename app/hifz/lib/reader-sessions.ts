@@ -69,6 +69,13 @@ export interface ReaderSessionInput {
   /** Mushaf page (1–604) the take was on — recorded so the Activity
    *  tab's Pages chart can count real pages per day. */
   page?: number;
+  /**
+   * Id of the stored recording in the `session-audio` store (Phase 2,
+   * mic upgrade), when the take's audio was persisted. Rides on the
+   * saved record so My Progress history can offer it — the same
+   * `audioId` convention the coach uses.
+   */
+  audioId?: string;
 }
 
 /** Surah number → display name, e.g. 1 → "Al-Fatihah". */
@@ -106,6 +113,7 @@ export function saveReaderSession(input: ReaderSessionInput): CoachSessionRecord
       // count and the word list.
       mistakes: input.missed + (input.peeks ?? 0),
       mistakeWords: [...input.mistakeWords, ...(input.peekLabels ?? [])],
+      ...(input.audioId ? { audioId: input.audioId } : {}),
     };
     recordCoachSession(record);
     // Feed the shared progress store (minutes today), so the old hub
