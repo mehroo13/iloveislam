@@ -9,20 +9,29 @@
  * position events through the REAL AnchorTracker
  * (app/hifz/lib/recitation-anchor.ts) with the production floor /
  * confidence / time guards, then applies the new status rules
- * (locked-only reached, anchor grace, went-past → missed) to prove:
+ * (locked-only reached, anchor grace, NO went-past inference — Phase 1,
+ * mic upgrade, 2026-12-01: an unobserved word without a confirmed
+ * checker flag is 'not-reached', never 'missed') to prove:
  *  - MID (declare 1:1-7, recite only 1:4-7 — Mehran's exact scenario):
  *    the anchor lands at 1:4:3, the starting line is never `missed`,
  *    and a stray ambiguous guess ahead cannot mark it missed (H2).
  *  - TOP (declare 1:1-7, recite 1:1-7): no false misses either — but
- *    the anchor is NOT index 0 (first genuine lock lands ~9 s in),
- *    so the first words are honestly `not-reached`, never `correct`.
- *  - SHORT (declare 1:1, recite 1:1): the take never locks, so it has
- *    NO anchor and reports `unclear` instead of false green (H3).
+ *    the TRACKER's anchor is NOT index 0 (first genuine lock lands
+ *    ~9 s in). (The ADAPTER's final anchor can still be 0: the
+ *    first-lock span / head certification rescue the head words — see
+ *    tools/mic-phase1-verify.mjs, which drives the real adapter and
+ *    scores 29/29 here.)
+ *  - SHORT (declare 1:1, recite 1:1): the take never locks, so the
+ *    TRACKER has no anchor (H3). The TAKE-level verdict is NOT
+ *    simulated here — the short-ayah fallback (relaxed ambiguous
+ *    cover) lives in buildResult, not in the tracker, and is proven
+ *    by tools/mic-phase1-verify.mjs (4/4 heard, unclear=false).
  *
  * The status computation here is a deliberately small simulation of
- * the status rules in lib/tilawa.ts buildResult() (anchor grace +
+ * the status rules in lib/tilawa.ts buildResult() (anchor grace, no
  * went-past rule); the full adapter is measured by
- * tools/test-tilawa.mjs, whose mirror was updated with the same rules.
+ * tools/mic-phase1-verify.mjs (real adapter) and tools/test-tilawa.mjs
+ * (mirror).
  */
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
@@ -94,19 +103,23 @@ async function runCase(tilawa, label, { fromAyah, toAyah, audioAyahs, startAyah 
   }
   let anchor = tracker.anchor;
   if (anchor === null) anchor = tracker.resolveAtStop(firstLocked);
-  const lastReached = [...reached].map((k) => passageIndex.get(k)).sort((a, b) => a - b).at(-1) ?? null;
+  // Phase 1 (mic upgrade): NO went-past inference — an unobserved word
+  // without a confirmed checker flag is 'not-reached', never 'missed'.
+  // (The sim records no checker events, so nothing can be missed here.)
   const status = new Map();
   for (const k of passageKeys) {
     const idx = passageIndex.get(k);
     if (anchor !== null && idx < anchor) status.set(k, 'not-reached');
     else if (reached.has(k)) status.set(k, 'correct');
-    else if (lastReached !== null && idx < lastReached) status.set(k, 'missed');
     else status.set(k, 'not-reached');
   }
   const missed = [...status.values()].filter((s) => s === 'missed').length;
   const correct = [...status.values()].filter((s) => s === 'correct').length;
-  const coverage = reached.size / passageKeys.length;
-  const unclear = reached.size === 0 || coverage < 0.5;
+  // `unclear` here is the TRACKER-level signal only (nothing locked):
+  // the take-level verdict is decided by buildResult, whose short-ayah
+  // fallback can rescue a never-locking take — NOT simulated here (see
+  // the header; tools/mic-phase1-verify.mjs proves 4/4 heard for SHORT).
+  const unclear = reached.size === 0;
   console.log(`\n--- ${label} ---`);
   console.log(`  events: ${events.length} | locked: ${events.filter((e) => e.state === 'locked').length} | first locked: ${firstLocked !== null ? passageKeys[firstLocked] : '-'} | first observed (any state): ${firstObserved !== null ? passageKeys[firstObserved] : '-'}`);
   console.log(`  floor: ${floor} (${orderedKeys[floor]}) | anchor: ${anchor} (${anchor !== null ? orderedKeys[anchor] : '-'}) | correct=${correct} missed=${missed} unclear=${unclear}`);
@@ -134,6 +147,9 @@ console.log('  ok — starting line never missed; anchor at 1:4:3');
 // unobserved words 1:5:2–1:6:3 (idx 14–19) came out `missed`. Under the
 // NEW rule the guess never enters `reached`, lastReached stays 13, and
 // those words are `not-reached` (the reciter simply stopped there).
+// (Phase 1 removed the went-past rule itself, so the mechanism this
+// guards is doubly gone — the block below still proves the H2 half:
+// an ambiguous guess cannot advance the reached frontier.)
 {
   const synthetic = [
     { idx: 12, state: 'locked', conf: 1.0, t: 2000 },
@@ -179,14 +195,17 @@ assert.notEqual(top.anchor, 0, 'TOP: the anchor is NOT index 0 — first genuine
 assert.equal(top.status.get('1:1:1'), 'not-reached', 'TOP: head words before the anchor are not-reached, never correct-by-assumption');
 console.log(`  ok — no false misses from the top; anchor honestly at ${orderedKeys[top.anchor]} (idx ${top.anchor}), not 0`);
 
-// SHORT — single short ayah never locks.
+// SHORT — single short ayah never locks: the TRACKER has no anchor
+// (H3) and nothing is missed. The TAKE-level verdict is deliberately
+// NOT asserted here — the short-ayah fallback lives in buildResult,
+// not in the tracker, and tools/mic-phase1-verify.mjs proves the real
+// adapter scores this take 4/4 heard (unclear=false).
 const short = await runCase(tilawa, 'SHORT — declare 1:1, recite 1:1', {
   fromAyah: 1, toAyah: 1, audioAyahs: [1], startAyah: 1,
 });
-assert.equal(short.anchor, null, 'SHORT: no lock means no anchor (H3)');
-assert.equal(short.unclear, true, 'SHORT: never-locking take reports unclear');
-assert.equal(short.missed, 0, 'SHORT: nothing is missed — the take is unclear, not wrong');
-console.log('  ok — short take is unclear, never falsely green or red');
+assert.equal(short.anchor, null, 'SHORT: no lock means no tracker anchor (H3)');
+assert.equal(short.missed, 0, 'SHORT: nothing is missed — the take is not wrong');
+console.log('  ok — short take never locks, nothing missed; take verdict proven by tools/mic-phase1-verify.mjs (4/4 heard)');
 
 await tilawa.dispose();
 console.log('\nAll mic-anchor proofs passed.');

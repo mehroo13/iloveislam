@@ -81,10 +81,6 @@ import {
   type WordEvent,
 } from '../lib/tilawa';
 
-/** Low-confidence attempt — research §6, verbatim. */
-export const UNCLEAR_COPY =
-  "I couldn't hear this clearly. Check your microphone, move somewhere quieter, and try again.";
-
 /** One Quran.com audio segment: [wordIndex0, wordPosition1, startMs, endMs]. */
 export type AudioSegment = [number, number, number, number];
 
@@ -171,7 +167,7 @@ type MicState = 'idle' | 'requesting' | 'recording' | 'checking' | 'denied' | 'u
 interface FeedbackWord {
   key: string;
   display: string;
-  status: 'correct' | 'missed' | 'wrong' | 'not-reached';
+  status: 'correct' | 'missed' | 'wrong' | 'not-reached' | 'uncertain';
   /** True when the checker CONFIRMED this word (reliable); false when the tracker simply never observed it. */
   confirmed: boolean;
   /** REF (Uthmani spoken) 0-based ranks this display word realises — usually one; two on a merge, and the same rank as a sibling display word on a split. Persist the REF word, never the display word. */
@@ -380,7 +376,7 @@ export default function RecitationCoach({
   const [online, setOnline] = useState<boolean>(() => (typeof navigator === 'undefined' ? true : navigator.onLine));
 
   // Feedback.
-  const [liveWords, setLiveWords] = useState<Record<string, 'correct' | 'wrong' | 'missed'>>({});
+  const [liveWords, setLiveWords] = useState<Record<string, 'correct' | 'wrong' | 'missed' | 'uncertain'>>({});
   const [result, setResult] = useState<SessionResult | null>(null);
   const [feedbackWords, setFeedbackWords] = useState<FeedbackWord[]>([]);
   const [pendingFix, setPendingFix] = useState(false);
@@ -700,6 +696,17 @@ export default function RecitationCoach({
       allCorrect: boolean;
       peeked: boolean;
       minutes: number;
+      /**
+       * Phase 1 (mic upgrade): the take had uncertain words and no
+       * definite mistakes — the checker could not verify it either
+       * way. Minutes still count (practice happened), but the attempt
+       * records NEITHER as correct NOR as a miss: marking it 'miss'
+       * would reset the ayah's correct streak on evidence the checker
+       * itself doubted, and marking it 'correct' (or clearing earlier
+       * mistakes) would claim a clean recitation that was never
+       * verified. The take simply does not move the streak.
+       */
+      uncertainOnly?: boolean;
       mistakes: {
         surah: number;
         ayah: number;
@@ -713,12 +720,14 @@ export default function RecitationCoach({
     }) => {
       if (!current) return;
       let progress = loadProgress();
-      progress = markAttempt(
-        progress,
-        current.surah,
-        current.ayah,
-        opts.peeked ? 'peek' : opts.allCorrect ? 'correct' : 'miss',
-      );
+      if (!opts.uncertainOnly) {
+        progress = markAttempt(
+          progress,
+          current.surah,
+          current.ayah,
+          opts.peeked ? 'peek' : opts.allCorrect ? 'correct' : 'miss',
+        );
+      }
       progress = recordMinutes(progress, opts.minutes);
       // Per-type goal (§15.8): a coach attempt is memorisation practice.
       progress = recordTypeActivity(progress, 'memorisation', 1);
@@ -739,7 +748,8 @@ export default function RecitationCoach({
       // Stage 5 (§11): a clean recitation marks this ayah's earlier
       // mistakes corrected (history kept, flagged fixed, no longer a
       // weak spot) — including the case where there are no new mistakes.
-      if (opts.allCorrect) {
+      // Never on an uncertain-only take: the words were never verified.
+      if (opts.allCorrect && !opts.uncertainOnly) {
         const log = markMistakesCorrected(loadMistakes(), current.surah, current.ayah);
         saveMistakes(log);
       }
@@ -861,7 +871,7 @@ export default function RecitationCoach({
       toAyah: current.ayah,
       expected,
       onWord: (e: WordEvent) => {
-        if (e.status === 'not-reached') return; // live events are only correct/wrong/missed
+        if (e.status === 'not-reached') return; // live events are only correct/wrong/missed/uncertain
         // Detection off (Settings → Recitation): follow-along only —
         // the live red flags never appear; only confirmed correct
         // words light up green.
@@ -872,8 +882,10 @@ export default function RecitationCoach({
             /* settings unreadable — flag as usual */
           }
         }
-        const liveStatus: 'correct' | 'wrong' | 'missed' =
-          e.status === 'correct' ? 'correct' : e.status === 'wrong' ? 'wrong' : 'missed';
+        // Phase 1: an 'uncertain' word (checker flagged, then doubted)
+        // lights amber live — never red, never a mistake sound.
+        const liveStatus: 'correct' | 'wrong' | 'missed' | 'uncertain' =
+          e.status === 'correct' ? 'correct' : e.status === 'wrong' ? 'wrong' : e.status === 'uncertain' ? 'uncertain' : 'missed';
         // Live keys are DISPLAY ranks: the engine speaks REF, so
         // translate through the adapter's displayIndex (or, on a
         // split/merge with no 1:1 partner, the whole partner set) —
@@ -890,7 +902,8 @@ export default function RecitationCoach({
         });
         // Mistake Feedback (Settings → Mistake Feedback): one sound +
         // vibration per newly flagged word, not per re-emitted event.
-        if (e.status !== 'correct') {
+        // Uncertain words are never definite mistakes: no sound.
+        if (e.status === 'wrong' || e.status === 'missed') {
           const k = wordKey(e.surah, e.ayah, displayRanks[0] + 1);
           if (!mistakeSoundKeysRef.current.has(k)) {
             mistakeSoundKeysRef.current.add(k);
@@ -1058,9 +1071,13 @@ export default function RecitationCoach({
     const resWordsByRef = new Map(res.words.map((rw) => [rw.word, rw]));
     // Confirmed mistakes, mapped to DISPLAY keys through the
     // alignment — a checker location is a REF number, never a display
-    // rank (word-numbering fix 2a).
+    // rank (word-numbering fix 2a). Phase 1: a word the result calls
+    // 'uncertain' is NOT confirmed — the engine's raw mistake list can
+    // still carry a flag the checker later doubted (resolved), so
+    // only words whose final status is wrong/missed count as confirmed.
     const confirmedKeys = new Set<string>();
     for (const m of res.mistakes) {
+      if (resWordsByRef.get(m.location.word)?.status === 'uncertain') continue;
       for (const d of displayRanksForRef(m.location.word - 1)) {
         confirmedKeys.add(wordKey(m.location.surah, m.location.ayah, d + 1));
       }
@@ -1073,8 +1090,11 @@ export default function RecitationCoach({
     // neighbour wherever Uthmani and Indo-Pak word breaks differ
     // (2:255, 2:282, 18:110). A result entry past the last spoken
     // word has no display word and is dropped.
+    // Phase 1: 'uncertain' ranks between 'correct' and 'missed' — a
+    // word the checker doubted is not definitely right, but it is not
+    // a definite mistake either.
     const statusRank = (s: FeedbackWord['status']): number =>
-      s === 'wrong' ? 3 : s === 'missed' ? 2 : s === 'correct' ? 1 : 0;
+      s === 'wrong' ? 4 : s === 'missed' ? 3 : s === 'uncertain' ? 2 : s === 'correct' ? 1 : 0;
     const feedback: FeedbackWord[] = [];
     for (const w of words) {
       const refRanks = refRanksForDisplay(w.engineIndex);
@@ -1096,9 +1116,14 @@ export default function RecitationCoach({
     setPhase('feedback');
 
     const missedWords = feedback.filter((w) => w.status === 'missed' || w.status === 'wrong');
+    const uncertainWords = feedback.filter((w) => w.status === 'uncertain');
+    // Phase 1: an uncertain word is not a mistake, so it does not
+    // block allCorrect by itself — but the take is not recorded as a
+    // clean 'correct' either (see persistAttempt's uncertainOnly: the
+    // streak does not move on evidence the checker doubted).
     const allCorrect =
       !peeked && !res.unclear && missedWords.length === 0 && res.reachedCount > 0 &&
-      feedback.every((w) => w.status === 'correct' || w.status === 'not-reached');
+      feedback.every((w) => w.status === 'correct' || w.status === 'not-reached' || w.status === 'uncertain');
     const minutes = Math.max(res.durationMs / 60000, 0.1);
     // Mistake detection, read fresh (Settings → Recitation): off means
     // the take is follow-along only, whatever the engine flagged.
@@ -1126,9 +1151,15 @@ export default function RecitationCoach({
       allCorrect,
       peeked,
       minutes,
+      // Phase 1: uncertain words and no definite mistakes — the take
+      // counts its minutes but moves neither the streak nor the
+      // corrected-mistakes list (see persistAttempt).
+      uncertainOnly: uncertainWords.length > 0 && missedWords.length === 0 && !peeked,
       // Stage 5 (§10/§11): each mistake carries its word position and
       // the checker's own class. Recognition uncertainty is never logged
-      // as a mistake: only confirmed events and observed misses reach here.
+      // as a mistake: only CONFIRMED checker events reach here (Phase 1:
+      // the old "observed miss" inference is gone — an unobserved word
+      // without a confirmed flag is 'not-reached', never logged).
       // Stored word = the REF (Uthmani) word and wordIndex = REF - 1
       // (word-numbering fix 2a) — the documented "word as stored
       // (Uthmani)" contract. A split's two display words share one REF
@@ -1212,7 +1243,7 @@ export default function RecitationCoach({
   }, [current, words, surah, surahName, rangeLabel, peeked, persistAttempt, settings, refRanksForDisplay, displayRanksForRef]);
 
   /** The big round mic button: tap to recite, tap again to stop. */
-  const onMicTap = useCallback(() => {
+  const onMicTap = useCallback(async () => {
     if (micState === 'recording') {
       void stopRecording();
       return;
@@ -1243,14 +1274,25 @@ export default function RecitationCoach({
     // context stayed suspended and zero frames reached the model
     // (the installed PWA hit this on every cold launch, both
     // platforms). A capture already held from an earlier tap is
-    // reused, never prepared twice. When the module is not warm yet
-    // the prepare throws and the take falls back to preparing after
-    // the engine load, as before.
+    // reused, never prepared twice.
+    // COLD-TAP HOLE (Phase 1, mic upgrade): when the module is not
+    // warm yet the prepare throws and the take used to fall back to
+    // preparing after the engine load, outside the gesture. Instead,
+    // warm JUST the web module now — the small JS chunk, never the
+    // model — and prepare again immediately, still inside this tap's
+    // async continuation while transient activation is alive. The H5
+    // rule stands: the model load is never awaited before the prepare.
     if (!preparedCaptureRef.current) {
       try {
         preparedCaptureRef.current = prepareMicrophoneStandalone();
       } catch {
         preparedCaptureRef.current = null;
+        await warmWebModule();
+        try {
+          preparedCaptureRef.current = prepareMicrophoneStandalone();
+        } catch {
+          preparedCaptureRef.current = null;
+        }
       }
     }
     if (engineRef.current) {
@@ -1530,6 +1572,7 @@ export default function RecitationCoach({
   const correctCount = Object.values(liveWords).filter((v) => v === 'correct').length;
   const progress = words.length > 0 ? correctCount / words.length : 0;
   const missedWords = feedbackWords.filter((w) => w.status === 'missed' || w.status === 'wrong');
+  const uncertainWords = feedbackWords.filter((w) => w.status === 'uncertain');
   const notHeardCount = feedbackWords.filter((w) => w.status === 'not-reached').length;
   const rightCount = feedbackWords.filter((w) => w.status === 'correct').length;
   const unclear = !!result && (result.unclear || result.noSpeech || result.reachedCount === 0);
@@ -1561,11 +1604,13 @@ export default function RecitationCoach({
       const fw = feedbackWords.find((f) => f.key === key);
       if (fw?.status === 'correct') return 'live-word-correct';
       if (fw?.status === 'missed' || fw?.status === 'wrong') return 'live-word-wrong';
+      if (fw?.status === 'uncertain') return 'live-word-uncertain';
       return undefined;
     }
     const live = liveWords[key];
     if (live === 'correct') return 'live-word-correct';
     if (live === 'wrong' || live === 'missed') return 'live-word-wrong';
+    if (live === 'uncertain') return 'live-word-uncertain';
     // Practise target: amber — never green/red, which mean
     // "sounding now" / "mistake". Live + feedback colours win.
     if (
@@ -1850,7 +1895,9 @@ export default function RecitationCoach({
         <div className="mt-4 rounded-xl border border-[#E5E7EB] bg-white p-4">
           {unclear ? (
             <>
-              <p role="status" className="text-sm leading-relaxed text-[#1C2420]">{UNCLEAR_COPY}</p>
+              {/* One wording for the "could not follow" verdict, shared
+                  with the reader (i18n `coach.unclear`, Phase 1). */}
+              <p role="status" className="text-sm leading-relaxed text-[#1C2420]">{t('coach.unclear')}</p>
               {(result.noSpeech || result.reachedCount === 0) && (
                 <p className="mt-2 text-sm text-[#5b6b62]">No words were heard in this try.</p>
               )}
@@ -1886,7 +1933,31 @@ export default function RecitationCoach({
                   )}
                 </>
               )}
-              {missedWords.length === 0 && !peeked && (
+              {uncertainWords.length > 0 && (
+                <>
+                  <p className="mt-3 text-sm font-semibold text-[#1C2420]">{t('coach.uncertainWords')}</p>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {uncertainWords.map((w) => {
+                      const sounding = playingWordKey === w.key;
+                      return (
+                        <button
+                          key={w.key}
+                          type="button"
+                          onClick={() => playWord(w.refRank)}
+                          aria-label={`${t('coach.wordUncertain')} — ${w.display}`}
+                          className={`min-h-11 rounded-full border px-3 py-2 font-quran text-xl leading-none focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420] ${
+                            sounding ? 'live-word-correct border-[#E5E7EB] bg-white' : 'live-word-uncertain border-[#E5E7EB] bg-white'
+                          }`}
+                        >
+                          {w.display}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <p className="mt-2 text-sm text-[#5b6b62]">{t('coach.wordUncertain')}</p>
+                </>
+              )}
+              {missedWords.length === 0 && uncertainWords.length === 0 && !peeked && (
                 <p className="mt-2 text-sm text-[#5b6b62]">Every word heard was right — well done.</p>
               )}
               {peeked && (
@@ -1896,6 +1967,9 @@ export default function RecitationCoach({
                 <p className="mt-2 text-sm text-[#5b6b62]">
                   {notHeardCount} {notHeardCount === 1 ? 'word' : 'words'} {notHeardCount === 1 ? 'wasn’t' : 'weren’t'} heard clearly — say the ayah again to check {notHeardCount === 1 ? 'it' : 'them'}.
                 </p>
+              )}
+              {notHeardCount > 0 && (
+                <p className="mt-2 text-sm text-[#5b6b62]">{t('coach.graceNote')}</p>
               )}
             </>
           )}

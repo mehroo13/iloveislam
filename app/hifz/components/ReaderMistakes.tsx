@@ -150,7 +150,11 @@ export default function ReaderMistakes({
                     {surahName(m.surah)} · Ayah {m.ayah}
                   </span>
                 </span>
-                <span className="shrink-0 rounded-full bg-[#FEF2F2] px-2.5 py-1 text-[12px] font-semibold text-[#DC2626]">
+                <span
+                  className={`shrink-0 rounded-full px-2.5 py-1 text-[12px] font-semibold ${
+                    m.type === 'uncertain' ? 'bg-[#FFFBEB] text-[#B45309]' : 'bg-[#FEF2F2] text-[#DC2626]'
+                  }`}
+                >
                   {mistakeTypeLabel(m.type)}
                 </span>
                 <span className="w-14 shrink-0 text-right text-[12.5px]" style={{ color: MUTED }}>
@@ -223,7 +227,7 @@ export default function ReaderMistakes({
 
         <p className="px-5 pb-8 pt-1 text-center text-[12.5px] leading-snug" style={{ color: MUTED }}>
           Detected on your device as you recite. Word accuracy only — tap a red word on the page to see what was
-          expected.
+          expected. An amber word means the checker was not sure — try it again.
         </p>
       </div>
     </div>

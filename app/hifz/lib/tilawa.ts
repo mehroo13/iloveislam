@@ -52,13 +52,21 @@
  *  - correct: a word the tracker observed (locked position) and the checker
  *    never flagged.
  *  - wrong: checker `wrong_word` at that location ("Check this word" in UI).
- *  - missed: checker `omitted_word` / `skipped_passage`, or a word the
- *    reciter never reached while later words were observed.
+ *  - missed: checker `omitted_word` / `skipped_passage` CONFIRMED at that
+ *    location. Nothing else is ever `missed`: a word the tracker simply
+ *    never observed — even one later words were observed past — is
+ *    `not-reached`, never a definite error (Phase 1: the "went past"
+ *    inference is gone; only a confirmed checker flag makes a miss).
  *  - not-reached: words after the last observed word (partial recitation —
  *    research §5 step 2.6). Never shown as missed. Words BEFORE the start
  *    anchor (lib/recitation-anchor.ts) are also not-reached — the reciter
  *    started after them, so they were never attempted, however the checker
  *    flagged them (Mehran, 2026-11-26).
+ *  - uncertain (Phase 1, mic upgrade): the checker flagged the word and
+ *    then doubted it (`resolved` / `uncertain`), or flagged it before the
+ *    anchor where the alignment is too weak to say which word was wrong.
+ *    Shown neutrally (amber, "not sure — try this word again"), never as
+ *    a definite error, never in the mistake log, never touching the streak.
  *  - The adapter NEVER emits tajweed labels, scores or rule names. Tilawa's
  *    pronunciation error classes exist in the engine but are unsupported in
  *    v1 (`capabilities.unsupported`) and are never surfaced. Measured
@@ -131,7 +139,7 @@ export interface ExpectedAyah {
   uthmaniText?: string;
 }
 
-export type CoachWordStatus = 'correct' | 'missed' | 'wrong' | 'not-reached';
+export type CoachWordStatus = 'correct' | 'missed' | 'wrong' | 'not-reached' | 'uncertain';
 
 export interface WordEvent {
   /**
@@ -170,7 +178,20 @@ export interface SessionResult {
   correctCount: number;
   reachedCount: number;
   missedCount: number;
-  /** True when the attempt was too unclear to trust per-word colours. */
+  /**
+   * Words the checker flagged and then doubted, or flagged where the
+   * alignment is too weak to trust — shown neutrally as "uncertain",
+   * never as a definite error and never in the mistake log.
+   * (Phase 1, mic upgrade.)
+   */
+  uncertainCount: number;
+  /**
+   * True when the attempt was too unclear to trust per-word colours.
+   * Phase 1 (mic upgrade): fires ONLY when genuinely nothing was heard
+   * — zero locked observations AND zero ambiguous cover — never when
+   * words lit green live. A take with partial coverage or low quality
+   * is reported per-word instead of discarded as one banner.
+   */
   unclear: boolean;
   /**
    * Passage index of the start anchor — the first lock's clean span
@@ -310,6 +331,19 @@ export const HEAD_AMBIGUOUS_MAX_PER = 0.05;
 export const BASMALA_AMBIGUOUS_MAX_PER = HEAD_AMBIGUOUS_MAX_PER;
 /** Same cost ceiling as the basmala rule (measured cost 0 on clean audio). */
 export const HEAD_AMBIGUOUS_MAX_COST = 0.01;
+/**
+ * Relaxed ceilings for the SHORT-AYAH fallback only (Phase 1, mic
+ * upgrade): a short ayah recited cleanly still follows in `ambiguous`
+ * with per/cost slightly above the razor-thin basmala bar (one
+ * slightly-noisy event used to kill the whole take). The run
+ * requirement — >= 2 qualifying events covering >= 2 words
+ * contiguously — is the real discriminator (the controls prove it:
+ * skipping the ayah produces NO ambiguous event for it at all), so
+ * the per/cost bar can loosen without letting a skipped ayah through.
+ * Head certification at the first lock keeps the strict bar above.
+ */
+export const SHORT_AYAH_AMBIGUOUS_MAX_PER = 0.1;
+export const SHORT_AYAH_AMBIGUOUS_MAX_COST = 0.05;
 /**
  * In-tap mic buffer (2026-11-27, mic perfection): longest opening
  * audio kept from the tap, ms. A cold tap pays ~7 s engine load +
@@ -809,7 +843,14 @@ function wordKey(ref: WordRef): string {
   return `${ref.surah}:${ref.ayah}:${ref.word}`;
 }
 
-function createSession(tilawa: Tilawa, opts: StartSessionOptions): RecitationSession {
+/**
+ * Test seam (Phase 1, mic upgrade): the session factory, exported so the
+ * Node proof harness (tools/mic-phase1-verify.mjs) can drive the REAL
+ * adapter — position/checker handling, anchor, graces, buildResult —
+ * against the real engine + real recitation audio. Not used by app code
+ * (app code goes through loadEngine()).
+ */
+export function createSession(tilawa: Tilawa, opts: StartSessionOptions): RecitationSession {
   // Mic-lag diagnostics (2026-11-27): session-creation wall time on
   // the same performance.now() clock as the first-event logs. The
   // session is created in the mic tap (after the engine-ready await),
@@ -878,13 +919,23 @@ function createSession(tilawa: Tilawa, opts: StartSessionOptions): RecitationSes
   // H2 (2026-11-27): ONLY locked observations count as "reached".
   // `observed` is written ONLY in the locked branch of the position
   // handler below — an `ambiguous` acquisition guess never enters
-  // it, so it can never advance `lastReached` and turn the starting
-  // line (or any unobserved word before a stray guess) into `missed`
-  // via the "went past" rule in buildResult(). Ambiguous observations
-  // feed nothing except the anchor tracker's ignore-list and the
-  // first-observed log value.
+  // it, so it can never turn an unobserved word into a definite
+  // result. Ambiguous observations feed nothing except the anchor
+  // tracker's ignore-list, the first-observed log value, and the
+  // pre-lock ambiguous cover (head certification + short-ayah
+  // fallback) — the only two places ambiguous evidence is trusted,
+  // and only as a run.
   const observed = new Map<string, { confidence: number; timeMs: number; state: string }>();
   const flagged = new Map<string, CheckerEvent>();
+  /**
+   * Words the checker flagged and then doubted (`resolved` /
+   * `uncertain` state), or flagged before the anchor where the
+   * alignment is too weak to trust (Phase 1, mic upgrade): kept and
+   * reported as "uncertain" (neutral), never a definite error, never
+   * in the mistake log. A later confirmed flag for the same word
+   * promotes it back to `flagged` (definite beats uncertain).
+   */
+  const uncertainFlags = new Map<string, CheckerEvent>();
   const orderOfKey = new Map<string, number>();
   let order = 0;
   let trackerState = 'acquiring';
@@ -1138,7 +1189,9 @@ function createSession(tilawa: Tilawa, opts: StartSessionOptions): RecitationSes
       if (observed.has(k)) continue;
       observed.set(k, { confidence, timeMs, state: 'locked' });
       orderOfKey.set(k, order++);
-      if (!flagged.has(k) && opts.onWord) {
+      // Phase 1: an uncertain word (checker flagged, then doubted)
+      // never lights green — like a flagged word, it stays amber.
+      if (!flagged.has(k) && !uncertainFlags.has(k) && opts.onWord) {
         const entry = expectedByKey.get(k);
         if (entry) {
           const [s, a, w] = k.split(':').map(Number);
@@ -1162,23 +1215,29 @@ function createSession(tilawa: Tilawa, opts: StartSessionOptions): RecitationSes
    * longest passage range [start..end] the pre-lock ambiguous
    * evidence covers contiguously from its earliest span start, using
    * only trustworthy observations (confidence >= 0.5 — the anchor
-   * floor; per <= HEAD_AMBIGUOUS_MAX_PER, cost <=
-   * HEAD_AMBIGUOUS_MAX_COST — the basmala bar, measured per-0 on
-   * clean audio). Spans are the tracker's committed matches, so a
-   * span [s..e] covers every word in it, not just its observed
-   * end-word. Requires >= 2 qualifying events and >= 2 covered
-   * words: a single stray guess proves nothing. The start is
-   * clamped to the anchor floor — nothing below the floor is ever
-   * certified (H1). Null when no such cover exists. Pure: safe to
-   * call at the first lock (head certification) and at stop (the
-   * short-ayah fallback).
+   * floor; per <= `maxPer`, cost <= `maxCost` — the basmala bar by
+   * default, measured per-0 on clean audio). Spans are the tracker's
+   * committed matches, so a span [s..e] covers every word in it, not
+   * just its observed end-word. Requires >= 2 qualifying events and
+   * >= `minWords` covered words: a single stray guess proves nothing.
+   * The start is clamped to the anchor floor — nothing below the floor
+   * is ever certified (H1). Null when no such cover exists. Pure: safe
+   * to call at the first lock (head certification) and at stop (the
+   * short-ayah fallback). The fallback passes the relaxed Phase 1
+   * ceilings and `minWords = min(2, passage length)` so a 1-word
+   * passage can still be certified; head certification keeps the
+   * strict defaults.
    */
-  const ambiguousPrefixCover = (): { startIndex: number; endIndex: number } | null => {
+  const ambiguousPrefixCover = (
+    maxPer: number = HEAD_AMBIGUOUS_MAX_PER,
+    maxCost: number = HEAD_AMBIGUOUS_MAX_COST,
+    minWords: number = 2,
+  ): { startIndex: number; endIndex: number } | null => {
     const qualifying = preLockAmbiguous.filter(
       (a) =>
         a.confidence >= ANCHOR_MIN_CONFIDENCE &&
-        a.per <= HEAD_AMBIGUOUS_MAX_PER &&
-        a.cost <= HEAD_AMBIGUOUS_MAX_COST,
+        a.per <= maxPer &&
+        a.cost <= maxCost,
     );
     if (qualifying.length < 2) return null;
     const start = Math.max(Math.min(...qualifying.map((a) => a.spanStartIdx)), anchorFloorIndex);
@@ -1188,7 +1247,7 @@ function createSession(tilawa: Tilawa, opts: StartSessionOptions): RecitationSes
     }
     let end = start - 1;
     while (covered.has(end + 1)) end++;
-    if (end - start + 1 < 2) return null;
+    if (end - start + 1 < minWords) return null;
     return { startIndex: start, endIndex: end };
   };
 
@@ -1230,23 +1289,41 @@ function createSession(tilawa: Tilawa, opts: StartSessionOptions): RecitationSes
   };
 
   /**
-   * Apply one checker event: a confirmed flag goes into `flagged` + a
-   * live onWord event; resolved/uncertain clears a flag the reciter
-   * fixed. A flag for a word BEFORE the anchor is dropped outright —
-   * the word was never attempted, so it is never a mistake, never red
-   * live, never in the mistake log, and never plays the mistake sound.
-   * `emitLive` false records the flag for buildResult() without
-   * re-emitting it (stop-time flush — the UI is already showing the
-   * final result by then).
+   * Apply one checker event.
+   *
+   * Phase 1 (mic upgrade) — confidence-gated feedback: a word is a
+   * definite error ONLY on a confirmed flag that applies (at/after the
+   * anchor, or a standing pre-anchor skip). Anything the checker
+   * doubted becomes "uncertain" instead of silently clearing:
+   *  - `resolved` / `uncertain` after a confirmed flag: the flag is
+   *    removed from `flagged` and the word moves to `uncertainFlags`
+   *    (live: amber, not green — the checker first said something was
+   *    wrong, then doubted it, so the word is not definitely right).
+   *  - `confirmed` for a word BEFORE the anchor that does not stand
+   *    (see preAnchorFlagStands): the alignment there is too weak to
+   *    say WHICH word was wrong, but the event is real evidence — it
+   *    is kept in `uncertainFlags`, never dropped, never red.
+   * A flag for a word BEFORE the anchor that DOES stand is a definite
+   * skip and is applied as before. `emitLive` false records the flag
+   * for buildResult() without re-emitting it (stop-time flush — the UI
+   * is already showing the final result by then).
    */
   const applyCheckerEvent = (ev: CheckerEvent, emitLive = true) => {
     const key = wordKey(ev.location);
     const idx = orderedIndex.get(key);
-    // Pre-anchor flags are dropped — EXCEPT a confirmed skip the
-    // tracker demonstrably passed over (see preAnchorFlagStands()).
-    if (idx !== undefined && anchorIndex !== null && idx < anchorIndex && !preAnchorFlagStands(ev, idx)) return;
+    const beforeAnchor = idx !== undefined && anchorIndex !== null && idx < anchorIndex;
     if (ev.state === 'confirmed') {
+      // A confirmed skip the tracker demonstrably passed over stands
+      // even before the anchor; every other pre-anchor confirmed flag
+      // is weak-alignment evidence — uncertain, never definite.
+      if (beforeAnchor && !preAnchorFlagStands(ev, idx)) {
+        uncertainFlags.set(key, ev);
+        flagged.delete(key);
+        if (emitLive) emitWord(ev.location, 'uncertain', ev.confidence);
+        return;
+      }
       flagged.set(key, ev);
+      uncertainFlags.delete(key);
       if (emitLive) {
         emitWord(
           ev.location,
@@ -1254,12 +1331,18 @@ function createSession(tilawa: Tilawa, opts: StartSessionOptions): RecitationSes
           ev.confidence,
         );
       }
-    } else if (ev.state === 'resolved' || ev.state === 'uncertain') {
-      // Self-correction: the reciter fixed it, or the audio was too unclear
-      // to judge. Never count it as a mistake.
+      return;
+    }
+    if (ev.state === 'resolved' || ev.state === 'uncertain') {
+      // Self-correction or doubt after a flag: the word is uncertain,
+      // never silently cleared back to 'correct'. No applied flag for
+      // this event id means nothing to convert — a pre-anchor
+      // confirmed flag already sits in uncertainFlags (see above) and
+      // a resolved event leaves it uncertain.
       if (flagged.get(key)?.id === ev.id) {
         flagged.delete(key);
-        if (emitLive) emitWord(ev.location, 'correct', ev.confidence);
+        uncertainFlags.set(key, ev);
+        if (emitLive) emitWord(ev.location, 'uncertain', ev.confidence);
       }
     }
   };
@@ -1446,8 +1529,8 @@ function createSession(tilawa: Tilawa, opts: StartSessionOptions): RecitationSes
       if (firstObservedIndex === null && idx !== undefined) firstObservedIndex = idx;
       // H2: only a LOCKED observation counts as reached. An `ambiguous`
       // guess is recorded nowhere here — it cannot advance the reached
-      // frontier, inflate coverage, or turn an unobserved word into
-      // `missed` via the "went past" rule in buildResult().
+      // frontier or turn an unobserved word into a definite result
+      // (Phase 1: no unconfirmed inference ever makes a word `missed`).
       if (ev.state === 'locked' && !observed.has(key)) {
         observed.set(key, { confidence: best.confidence, timeMs: ev.timeMs, state: ev.state });
         orderOfKey.set(key, order++);
@@ -1466,6 +1549,10 @@ function createSession(tilawa: Tilawa, opts: StartSessionOptions): RecitationSes
       // light, with or without an anchor yet.
       if (
         !flagged.has(key) &&
+        // Phase 1: an uncertain word (checker flagged, then doubted)
+        // never re-lights green on a later lock — the final result
+        // keeps it uncertain, so the live lights must agree.
+        !uncertainFlags.has(key) &&
         ev.state === 'locked' &&
         best.confidence >= ANCHOR_MIN_CONFIDENCE &&
         (idx === undefined || idx >= anchorFloorIndex) &&
@@ -1489,13 +1576,13 @@ function createSession(tilawa: Tilawa, opts: StartSessionOptions): RecitationSes
 
   const buildResult = (): SessionResult => {
     // Resolve the start anchor (3-run, else first-locked fallback —
-    // NEVER an ambiguous first-observed word, H3) and flush any
-    // checker events still buffered — silently: the take is over, the
-    // per-word result below is authoritative. When the take never
-    // locked, the anchor stays null unless the short-ayah fallback
-    // below fires: no buffered flag is ever applied and the take
-    // reports `unclear` (coverage 0) instead of being anchored on an
-    // acquisition guess.
+    // NEVER an ambiguous first-observed word, H3), then the short-ayah
+    // fallback, then flush any checker events still buffered —
+    // silently: the take is over, the per-word result below is
+    // authoritative. When the take never locked and no clean ambiguous
+    // cover exists, the anchor stays null, no buffered flag is ever
+    // applied, and the take reports `unclear` instead of being
+    // anchored on an acquisition guess.
     if (anchorIndex === null) {
       // No 3-run by stop: the anchor is the first lock's clean span
       // start when there is one (a committed match — the lock itself
@@ -1507,22 +1594,37 @@ function createSession(tilawa: Tilawa, opts: StartSessionOptions): RecitationSes
           ? Math.max(firstLockSpan.startIndex, anchorFloorIndex)
           : anchorTracker.resolveAtStop(firstLockedIndex);
     }
-    flushPendingCheckerEvents(false);
-    // SHORT-AYAH FALLBACK (2026-11-27, mic perfection — gap 3): a
-    // take that NEVER locked has no anchor — but the model can follow
-    // a 4-word ayah cleanly in `ambiguous` (per 0, conf 0.5,
-    // sequential spans covering every word) without ever promoting
-    // to locked: locking needs more context than a short ayah
-    // provides (a hard model limit on LOCKING, not on following —
-    // measured Node: 1:1 alone, 4 ambiguous events, 0 locks). When
-    // the pre-lock ambiguous cover is clean for a prefix of the
-    // passage and no checker flag was confirmed, that prefix WAS
-    // recited: anchor at its start, its words count as observed, and
-    // the take is clear. A flagged take never takes this path.
+    // SHORT-AYAH FALLBACK (2026-11-27, mic perfection — gap 3;
+    // relaxed Phase 1, mic upgrade): a take that NEVER locked has no
+    // anchor — but the model can follow a 4-word ayah cleanly in
+    // `ambiguous` (per 0, conf 0.5, sequential spans covering every
+    // word) without ever promoting to locked: locking needs more
+    // context than a short ayah provides (a hard model limit on
+    // LOCKING, not on following — measured Node: 1:1 alone, 4
+    // ambiguous events, 0 locks). When the pre-lock ambiguous cover
+    // is clean for a prefix of the passage, that prefix WAS recited:
+    // anchor at its start, its words count as observed, and the take
+    // is scored per-word. The cover uses the RELAXED Phase 1 ceilings
+    // (per <= 0.1, cost <= 0.05 — one slightly-noisy event no longer
+    // kills a clean short recitation) and `minWords = min(2, passage
+    // length)`; the >= 2 qualifying events + contiguous cover
+    // requirement is unchanged — it is the discriminator (skipping
+    // the ayah produces no ambiguous event for it at all). A flagged
+    // take still takes this path: a confirmed flag is a definite
+    // mistake for its own word (the status loop lets flags beat
+    // `seen`), not a reason to discard the whole take.
+    // The fallback runs BEFORE the pending-checker flush below, so
+    // buffered flags now have an anchor to be judged against — before
+    // Phase 1 the flush ran first, saw a null anchor, returned early,
+    // and the buffered events were silently lost.
     let ambiguousFallback = false;
     if (anchorIndex === null && !everLocked) {
-      const cover = ambiguousPrefixCover();
-      if (cover !== null && flagged.size === 0) {
+      const cover = ambiguousPrefixCover(
+        SHORT_AYAH_AMBIGUOUS_MAX_PER,
+        SHORT_AYAH_AMBIGUOUS_MAX_COST,
+        Math.min(2, orderedKeys.length),
+      );
+      if (cover !== null) {
         ambiguousFallback = true;
         anchorIndex = cover.startIndex;
         for (let i = cover.startIndex; i <= cover.endIndex; i++) {
@@ -1534,6 +1636,7 @@ function createSession(tilawa: Tilawa, opts: StartSessionOptions): RecitationSes
         }
       }
     }
+    flushPendingCheckerEvents(false);
     // Words the reciter reached, in passage order — counting ONLY expected
     // words. (FIX 2026-11-21: the tracker can follow words outside the
     // declared passage, e.g. a different ayah; those keys are not in
@@ -1543,7 +1646,6 @@ function createSession(tilawa: Tilawa, opts: StartSessionOptions): RecitationSes
     const reachedKeys = [...observed.keys()]
       .filter((k) => expectedByKey.has(k))
       .sort((a, b) => (orderOfKey.get(a) ?? 0) - (orderOfKey.get(b) ?? 0));
-    const lastReached = reachedKeys.length > 0 ? reachedKeys[reachedKeys.length - 1] : null;
     const trackedElsewhere = observed.size > 0 && reachedKeys.length === 0;
     const noSpeech = observed.size === 0;
     const observedSet = new Set(reachedKeys);
@@ -1554,10 +1656,17 @@ function createSession(tilawa: Tilawa, opts: StartSessionOptions): RecitationSes
     // flag is a word the tracker never observed while later words were.
     // The tracker has three systematic blind spots, and a word in one of
     // them is "not reached yet" (neutral, never in the mistake log), not
-    // "missed". The ANCHOR grace (A) BEATS a checker flag — the word was
-    // never attempted (Mehran, 2026-11-26) — with ONE exception: a
-    // confirmed skip the tracker demonstrably passed over stands even
-    // before the anchor (see preAnchorFlagStands(), gap 2, 2026-11-27).
+    // "missed". Phase 1 (mic upgrade): with per-word confidence gating,
+    // EVERY unobserved unflagged word is "not reached" — the graces
+    // below now coincide with the default, but they are KEPT as the
+    // documented list of tracker blind spots (and they still decide
+    // the anchor grace (A), which a confirmed standing skip can beat).
+    // They are also documented in the UI copy now (coach grace note),
+    // instead of silently swallowing words as before. The ANCHOR grace
+    // (A) BEATS a checker flag — the word was never attempted (Mehran,
+    // 2026-11-26) — with ONE exception: a confirmed skip the tracker
+    // demonstrably passed over stands even before the anchor (see
+    // preAnchorFlagStands(), gap 2, 2026-11-27).
     // Graces (B) and (C) are still beaten by a checker-CONFIRMED flag,
     // as before.
     // (A) TAKE-START / MID-PAGE START — the anchor (see
@@ -1647,6 +1756,7 @@ function createSession(tilawa: Tilawa, opts: StartSessionOptions): RecitationSes
     let correctCount = 0;
     let missedCount = 0;
     let reachedCount = 0;
+    let uncertainCount = 0;
 
     for (const key of orderedKeys) {
       const entry = expectedByKey.get(key)!;
@@ -1656,33 +1766,56 @@ function createSession(tilawa: Tilawa, opts: StartSessionOptions): RecitationSes
       const keyIdx = orderedIndex.get(key) ?? 0;
       const beforeAnchor = anchorIndex !== null && keyIdx < anchorIndex;
       // A confirmed skip the tracker demonstrably passed over stands
-      // even before the anchor (see preAnchorFlagStands()); every
-      // other pre-anchor flag is dropped with the word itself.
+      // even before the anchor (see preAnchorFlagStands()).
       const flagApplies = flag !== undefined && (!beforeAnchor || preAnchorFlagStands(flag, keyIdx));
+      // ANCHOR DEMOTION FIX (Phase 1, mic upgrade): a word the tracker
+      // locked and lit green live must count at stop even when it sits
+      // before the anchor — the anchor is where the 3-run started, not
+      // a retroactive eraser. Only TRUSTED locks count: confidence >=
+      // 0.5 (the live-lighting bar) and at/after the anchor floor (a
+      // head lock below the floor is acquisition noise on a mid-page
+      // start, H1 — it never lit live either).
+      const preAnchorObserved =
+        beforeAnchor &&
+        keyIdx >= anchorFloorIndex &&
+        (observed.get(key)?.confidence ?? 0) >= ANCHOR_MIN_CONFIDENCE;
       let status: CoachWordStatus;
-      if (beforeAnchor && !flagApplies) {
-        // Never attempted — the anchor grace BEATS a checker flag (and a
-        // stray observation): the reciter started after this word.
-        status = 'not-reached';
-      } else if (flag && flagApplies) {
+      if (flag && flagApplies) {
+        // A definite, confirmed error beats everything — including a
+        // green light the word had live.
         status = flag.errorClass === 'wrong_word' ? 'wrong' : 'missed';
+      } else if (beforeAnchor) {
+        // Never attempted — the anchor grace BEATS a checker flag — with
+        // two Phase 1 exceptions: a trusted lock observed before the
+        // anchor counts (see preAnchorObserved above), and a flag the
+        // checker doubted is reported as uncertain, never dropped.
+        if (preAnchorObserved) status = 'correct';
+        else if (uncertainFlags.has(key)) status = 'uncertain';
+        else status = 'not-reached';
+      } else if (uncertainFlags.has(key)) {
+        // The checker flagged this word and then doubted it
+        // (`resolved` / `uncertain`), or flagged it where the alignment
+        // is too weak to trust: neutral, never a definite error.
+        status = 'uncertain';
       } else if (seen) {
         status = 'correct';
       } else if (graced.has(key)) {
         // One of the tracker blind spots above: do not call it a mistake.
         status = 'not-reached';
-      } else if (lastReached !== null && (orderedIndex.get(key) ?? 0) < (orderedIndex.get(lastReached) ?? 0)) {
-        // The reciter demonstrably went past this word (later words were
-        // observed) without it being observed: missed.
-        status = 'missed';
       } else {
-        // Not observed and at/after the last observed word: the reciter
-        // stopped before it — "not reached yet", never "missed".
+        // Not observed and unflagged: the reciter may have skipped it,
+        // stopped before it, or the tracker may simply never have
+        // locked onto it — without a confirmed checker flag there is
+        // no evidence to call it a definite miss (Phase 1: the old
+        // "went past" rule marked every unobserved word before the
+        // last reached word `missed` on inference alone, so one skip
+        // cascaded into a failed take). Neutral, never "missed".
         status = 'not-reached';
       }
       if (status !== 'not-reached') reachedCount++;
       if (status === 'correct') correctCount++;
       if (status === 'missed') missedCount++;
+      if (status === 'uncertain') uncertainCount++;
       words.push({
         wordIndex: entry.refWord.index,
         surah,
@@ -1698,24 +1831,20 @@ function createSession(tilawa: Tilawa, opts: StartSessionOptions): RecitationSes
       });
     }
 
-    // Confidence gating (research §5 step 2.7), computed from COVERAGE of
-    // the expected passage — not from an alignment of the engine's observed
-    // words against themselves. (FIX 2026-11-21: the old code fed
-    // alignRecitation() a "heard" list built from the EXPECTED words of the
-    // observed positions, so the alignment was tautologically perfect and
-    // `unclear` could never fire except on no-speech. The gate now fires
-    // when under half the expected words were observed, or when under 40%
-    // of reached words were correct.)
-    const coverage = orderedKeys.length === 0 ? 0 : reachedKeys.length / orderedKeys.length;
-    const quality = reachedCount === 0 ? 0 : correctCount / reachedCount;
-    // The short-ayah fallback is clear by construction: its words were
-    // followed cleanly (per <= 0.05, conf >= 0.5, sequential, no flags)
-    // — the coverage gate below would otherwise call a clean 4-word
-    // recitation of a 29-word passage "unclear" for being short, which
-    // is the wrong question: the take is short, not unclear.
-    const unclear = ambiguousFallback
-      ? false
-      : noSpeech || trackedElsewhere || coverage < 0.5 || quality < 0.4;
+    // THE STOP VERDICT (Phase 1, mic upgrade — fixes §3.1): per-word,
+    // never a passage-global discard. The old gate failed a take when
+    // under half the passage was locked (`coverage < 0.5`) or under
+    // 40% of reached words were correct (`quality < 0.4`) — so words
+    // that lit green live were thrown away as one "could not follow"
+    // banner. The new rule: "could not follow" fires ONLY when
+    // genuinely nothing was heard — zero locked observations AND zero
+    // ambiguous cover (`noSpeech` in the strict sense, after the
+    // short-ayah fallback has had its chance to populate `observed`)
+    // — or when the tracker followed a different passage
+    // (`trackedElsewhere`). A partial take, a take with confirmed
+    // mistakes, and a take with uncertain words are all reported
+    // per-word instead: the live lights and the final result agree.
+    const unclear = noSpeech || trackedElsewhere;
     const audioHealth = getAudioHealth();
 
     // Diagnostics (mic perfection, 2026-11-27): the ambiguous evidence
@@ -1751,6 +1880,7 @@ function createSession(tilawa: Tilawa, opts: StartSessionOptions): RecitationSes
       correctCount,
       reachedCount,
       missedCount,
+      uncertainCount,
       unclear,
       anchorIndex,
       anchorKey: anchorIndex !== null ? orderedKeys[anchorIndex] : null,

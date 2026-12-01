@@ -35,6 +35,7 @@ import {
   AUDIBLE_DBFS,
   engineSupport,
   loadEngine,
+  warmWebModule,
   type EngineLoadProgress,
   type PreparedMicCapture,
   type RecitationEngine,
@@ -468,17 +469,29 @@ export default function DiagnosticsClient() {
     setEngineState('loading');
     setEngineError(null);
     setEngineProgress(null);
+    // Last load stage, for the failure log below (same pattern as the
+    // coach, 2026-12-01; Phase 1: the old code discarded the error).
+    let lastStage: string | null = null;
     try {
       const engine = await loadEngine({
         tier: 'lite',
-        onProgress: (p) => setEngineProgress(p),
+        onProgress: (p) => {
+          lastStage = p.stage;
+          setEngineProgress(p);
+        },
       });
       engineRef.current = engine;
       setEngineInfo(t('diag.modelInfo').replace('{model}', engine.modelId).replace('{tier}', engine.tier));
       setEngineState('ready');
-    } catch {
+    } catch (err) {
+      const stage = lastStage ?? 'unknown';
+      const detail =
+        err instanceof Error
+          ? `${err.name}: ${err.message}`
+          : `stage=${stage} ${String(err)}`;
+      console.error('[Diagnostics] engine load failed', { stage, error: err });
       setEngineState('failed');
-      setEngineError(t('diag.engineDownloadFail'));
+      setEngineError(`${t('diag.engineDownloadFail')} (Load failed at stage "${stage}": ${detail})`);
     }
   }, [engineState]);
 
@@ -498,13 +511,34 @@ export default function DiagnosticsClient() {
     try {
       prepared = engine.prepareMicrophone();
     } catch (err) {
-      const reason = (err as { reason?: string })?.reason;
-      setEngineError(
-        reason === 'denied'
-          ? 'Microphone permission was denied for the engine test.'
-          : 'No microphone is available on this device for the engine test.',
-      );
-      return;
+      // COLD-TAP HOLE (Phase 1, mic upgrade): the web module was not
+      // warm yet, so the prepare threw before any mic work — warm
+      // just the module (small JS chunk, never the model) and prepare
+      // again immediately, still inside this tap. A real mic failure
+      // (denied / no mic) is not retried: it throws the same reason
+      // and lands in the error below.
+      if (err instanceof Error && err.message.includes('not loaded yet')) {
+        await warmWebModule();
+        try {
+          prepared = engine.prepareMicrophone();
+        } catch (retryErr) {
+          const retryReason = (retryErr as { reason?: string })?.reason;
+          setEngineError(
+            retryReason === 'denied'
+              ? 'Microphone permission was denied for the engine test.'
+              : 'No microphone is available on this device for the engine test.',
+          );
+          return;
+        }
+      } else {
+        const reason = (err as { reason?: string })?.reason;
+        setEngineError(
+          reason === 'denied'
+            ? 'Microphone permission was denied for the engine test.'
+            : 'No microphone is available on this device for the engine test.',
+        );
+        return;
+      }
     }
     // Fetch the verse text at runtime (same proxy as the coach) — no
     // Quran text is pasted into this file.
@@ -522,13 +556,28 @@ export default function DiagnosticsClient() {
       setEngineError('Could not load the test verse (Al-Fatihah 1:1) — check the connection and try again.');
       return;
     }
-    const session = engine.startSession({
-      surah: 1,
-      fromAyah: 1,
-      toAyah: 1,
-      expected: [{ surah: 1, ayah: 1, text }],
-      onTrackerState: (s) => setEngineLive((prev) => (prev?.startsWith('Tracker:') ? prev : `Tracker: ${s}`)),
-    });
+    // startSession() builds the tracker/checker synchronously (~6 s of
+    // JIT on the first session of the page): a throw here used to
+    // reject unhandled and leak the prepared capture — the exact crash
+    // the coach was guarded against on 2026-12-01. Guard it the same
+    // way (Phase 1).
+    let session: RecitationSession;
+    try {
+      session = engine.startSession({
+        surah: 1,
+        fromAyah: 1,
+        toAyah: 1,
+        expected: [{ surah: 1, ayah: 1, text }],
+        onTrackerState: (s) => setEngineLive((prev) => (prev?.startsWith('Tracker:') ? prev : `Tracker: ${s}`)),
+      });
+    } catch (err) {
+      // listen() was never called, so this test still owns the capture
+      // — release it rather than leaking a live mic stream.
+      prepared.release();
+      console.error('[Diagnostics] startSession failed', err);
+      setEngineError('The recitation checker failed to start. Please try the mic again.');
+      return;
+    }
     engineSessionRef.current = session;
     try {
       await session.startMic(prepared);

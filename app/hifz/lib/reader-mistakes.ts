@@ -32,7 +32,7 @@
 // ReaderScreen's mistake handling.
 
 /** The mistake kinds: word-level (Tilawa checker) + test-mode peek. */
-export type ReaderMistakeType = 'wrong' | 'missed' | 'peek';
+export type ReaderMistakeType = 'wrong' | 'missed' | 'peek' | 'uncertain';
 
 export interface ReaderMistake {
   /**
@@ -67,6 +67,9 @@ export interface PeekInfo {
 /** Badge text for a mistake kind. */
 export function mistakeTypeLabel(type: ReaderMistakeType): string {
   if (type === 'peek') return 'Peeked';
+  // Phase 1 (mic upgrade): 'uncertain' is not a mistake — the checker
+  // flagged the word and then doubted it. Neutral label, never "wrong".
+  if (type === 'uncertain') return 'Not sure';
   return type === 'wrong' ? 'Wrong word' : 'Skipped word';
 }
 

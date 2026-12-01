@@ -172,7 +172,7 @@ function AyahWords({
               // a word in both buckets (correct → highlighted, missed
               // → mistake), so the flip cannot green a mistake word
               // outside playback.
-              className={`reader-word${highlighted ? ' highlight-green' : mistake ? ' highlight-red' : ''}${mistake ? ' mistake-word' : ''}`}
+              className={`reader-word${highlighted ? ' highlight-green' : mistake ? (mistake.type === 'uncertain' ? ' highlight-amber' : ' highlight-red') : ''}${mistake ? ' mistake-word' : ''}`}
               style={tajweedOn ? undefined : { color: TAJWEED_BLACK }}
               onPointerDown={(e) => {
                 if (mistake && clickable !== false) guard.down(e);

@@ -2048,7 +2048,15 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
   } | null>(null);
   /** The current take's mistakes in passage order, for the modal. */
   const mistakesList = useMemo(() => [...mistakeMap.values()], [mistakeMap]);
-  const mistakeCount = mistakeMap.size;
+  /**
+   * Phase 1 (mic upgrade): the pill counts DEFINITE mistakes only —
+   * 'uncertain' words sit in the same map (amber, retry them) but
+   * must not be counted as mistakes.
+   */
+  const mistakeCount = useMemo(
+    () => [...mistakeMap.values()].filter((m) => m.type !== 'uncertain').length,
+    [mistakeMap],
+  );
   /** Phase 6 — the finished test take's score popup. Only set for a
    *  test take that counts (audio heard, ≥ 3 s); a normal visible
    *  take never shows it. Cleared on a new take and on page change. */
@@ -2062,6 +2070,14 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
   const engineRef = useRef<RecitationEngine | null>(null);
   const engineStateRef = useRef<'idle' | 'loading' | 'ready' | 'failed' | 'unsupported'>('idle');
   const enginePromiseRef = useRef<Promise<RecitationEngine | null> | null>(null);
+  /**
+   * Phase 1 (mic upgrade): the last engine-load failure, with the stage
+   * it died at and the real error — the coach has shown this since
+   * 2026-12-01; the reader used to swallow it (`.catch(() => ...)`).
+   * Shown in the toast when a tap then fails to load the model, so a
+   * model/CDN failure in the reader is diagnosable instead of silent.
+   */
+  const engineLoadErrorRef = useRef<string | null>(null);
   const sessionRef = useRef<RecitationSession | null>(null);
   const micStateRef = useRef<MicState>('idle');
   /** Words the mistake sound already played for this take (the
@@ -2133,13 +2149,33 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       return null;
     }
     engineStateRef.current = 'loading';
-    const p = loadEngine({ tier: 'lite' })
+    // Last load stage, for the failure log below — the onProgress
+    // closure writes it, so the catch reads the stage the load
+    // actually died at (same pattern as the coach, 2026-12-01).
+    let lastStage: string | null = null;
+    const p = loadEngine({
+      tier: 'lite',
+      onProgress: (prog) => {
+        lastStage = prog.stage;
+      },
+    })
       .then((eng) => {
         engineRef.current = eng;
         engineStateRef.current = 'ready';
+        engineLoadErrorRef.current = null;
         return eng;
       })
-      .catch(() => {
+      .catch((err: unknown) => {
+        // Phase 1 (mic upgrade): the old code discarded `err` entirely,
+        // so a model/CDN failure in the reader was undiagnosable. Log
+        // the real error with its stage, and keep it for the toast.
+        const stage = lastStage ?? 'unknown';
+        const detail =
+          err instanceof Error
+            ? `${err.name}: ${err.message}`
+            : `stage=${stage} ${String(err)}`;
+        console.error('[ReaderScreen] engine load failed', { stage, error: err });
+        engineLoadErrorRef.current = `Load failed at stage "${stage}": ${detail}`;
         engineStateRef.current = 'failed';
         enginePromiseRef.current = null;
         return null;
@@ -2248,10 +2284,13 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         });
         // Phase 5: the authoritative mistake list for this take — the
         // final per-word result, not just the live checker events.
-        // Words the reciter demonstrably went past (later words were
-        // observed) count as missed even when the checker never
-        // confirmed them live; graced words (tracker blind spots)
-        // do not. The red highlights persist after stop for review.
+        // Phase 1 (mic upgrade): only words the checker CONFIRMED are
+        // 'wrong'/'missed' — an unobserved word without a confirmed
+        // flag is 'not-reached', never a miss (the old "went past"
+        // inference is gone). 'uncertain' words join the map too, in
+        // amber, so the user can retry them — but they are never
+        // logged as mistakes (see the fold-in below). The highlights
+        // persist after stop for review.
         // Phase 6: peeks logged during a test take survive the stop —
         // they are merged in front of the word mistakes (passage
         // order is not defined for a peek, which covers a whole
@@ -2261,7 +2300,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         // Detection off: only peeks survive — the engine's word flags
         // are not recorded (same gate as the live branch above).
         for (const w of result.words) {
-          if ((w.status === 'wrong' || w.status === 'missed') && detectMistakesRef.current) {
+          if ((w.status === 'wrong' || w.status === 'missed' || w.status === 'uncertain') && detectMistakesRef.current) {
             // Display key (TOKEN) for the span; `word` stays the REF
             // number, so `m.word - 1` below is the spoken rank.
             const k = displayKeyForRef(w.surah, w.ayah, w.word);
@@ -2288,6 +2327,10 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
           let changed = false;
           for (const m of finalMistakes.values()) {
             if (m.word <= 0) continue;
+            // Phase 1: 'uncertain' words are never logged as mistakes —
+            // the checker doubted them, so they must not enter the
+            // mistake history, the weak-word washes, or the test score.
+            if (m.type === 'uncertain') continue;
             // `m.word` is the REF number (Uthmani spoken), so `- 1`
             // is the canonical 0-based spoken rank — no conversion
             // (word-numbering fix, 2026-11-30).
@@ -2412,14 +2455,16 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       // nothing happened. A dead capture returns before this point.
       const showUnclear = result && result.unclear && result.micHeardAudio;
       if (showUnclear) {
-        setMicToast("Couldn't follow that clearly — try reciting a little louder, or a longer passage.");
+        // One wording for the "could not follow" verdict, shared with
+        // the coach (i18n `coach.unclear`, Phase 1).
+        setMicToast(t('coach.unclear'));
       }
       micTimerRef.current = window.setTimeout(() => {
         setMic('idle');
         setMicToast(null);
       }, showUnclear ? 4000 : 1200);
     },
-    [setMic, displayKeyForRef],
+    [setMic, displayKeyForRef, t],
   );
 
   const startMic = useCallback(async () => {
@@ -2461,6 +2506,21 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     } catch {
       prepared = null;
     }
+    if (!prepared) {
+      // COLD-TAP HOLE (Phase 1, mic upgrade): the web module was not
+      // warm yet, so the sync prepare above threw — the take used to
+      // fall back to preparing after the engine load, outside the
+      // gesture. Warm JUST the web module now (the small JS chunk,
+      // never the model) and prepare again immediately, still inside
+      // this tap while transient activation is alive. The H5 rule
+      // stands: the model load is never awaited before the prepare.
+      await warmWebModule();
+      try {
+        prepared = prepareMicrophoneStandalone();
+      } catch {
+        prepared = null;
+      }
+    }
     // The engine must be ready before the session can start (not
     // before the mic is prepared — see above).
     if (engineStateRef.current !== 'ready') {
@@ -2473,7 +2533,14 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         if (engineStateRef.current === 'unsupported') {
           setMicToast("Recitation check isn't supported on this device or browser.");
         } else {
-          setMicToast("Couldn't load the recitation model — check your connection and try again.");
+          // Phase 1: surface the load failure's stage + real error
+          // (kept by ensureEngine) instead of a bare "try again".
+          const detail = engineLoadErrorRef.current;
+          setMicToast(
+            detail
+              ? `Couldn't load the recitation model — check your connection and try again. (${detail})`
+              : "Couldn't load the recitation model — check your connection and try again.",
+          );
         }
         return;
       }
@@ -2554,7 +2621,14 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     peekMapRef.current.clear();
     setTestScore(null);
     if (testTakeRef.current) setRevealed(new Set());
-    const session = engine.startSession({
+    // startSession() builds the tracker/checker synchronously (~6 s of
+    // JIT on the first session of the page): a throw here used to
+    // reject unhandled, stick the mic state, and leak the prepared
+    // capture (mic stream left live) — the exact crash the coach was
+    // guarded against on 2026-12-01. Guard it the same way (Phase 1).
+    let session: RecitationSession;
+    try {
+      session = engine.startSession({
       surah: expected.surah,
       fromAyah: expected.fromAyah,
       toAyah: expected.toAyah,
@@ -2588,9 +2662,13 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
             return next;
           });
           // A self-correction: the checker resolved its flag, so the
-          // word is no longer a mistake (Phase 5).
+          // word is no longer a mistake (Phase 5). Phase 1: an
+          // 'uncertain' word is NOT cleared back to green — the
+          // adapter keeps it uncertain at stop, so the live lights
+          // must agree (the adapter no longer emits 'correct' for
+          // such a word; this guard is the second half of that rule).
           setMistakeMap((prev) => {
-            if (!prev.has(key)) return prev;
+            if (!prev.has(key) || prev.get(key)?.type === 'uncertain') return prev;
             const next = new Map(prev);
             next.delete(key);
             return next;
@@ -2641,6 +2719,31 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
             mistakeSoundKeysRef.current.add(key);
             playMistakeFeedback();
           }
+        } else if (e.status === 'uncertain' && detectMistakesRef.current) {
+          // Phase 1 (mic upgrade): the checker flagged this word and
+          // then doubted it — neutral, never a definite mistake. Drop
+          // any green it had and paint it AMBER (highlight-amber), so
+          // the live lights agree with the final result; no mistake
+          // sound, no entry in the saved mistake log (see stopMic).
+          // Detection-off skips this branch like the red one above.
+          setHighlightedWords((prev) => {
+            if (!prev.has(key)) return prev;
+            const next = new Set(prev);
+            next.delete(key);
+            return next;
+          });
+          setMistakeMap((prev) => {
+            const next = new Map(prev);
+            next.set(key, {
+              key,
+              surah: e.surah,
+              ayah: e.ayah,
+              word: e.word,
+              display: e.display,
+              type: 'uncertain',
+            });
+            return next;
+          });
         }
         // 'not-reached' is never emitted live — ignore.
       },
@@ -2650,7 +2753,18 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       onTrackerState: (s: string) => {
         console.log('[reader-mic] tracker:', s);
       },
-    });
+      });
+    } catch (err) {
+      // listen() was never called, so this take still owns the capture
+      // — release it rather than leaking a live mic stream.
+      prepared.release();
+      testTakeRef.current = false;
+      micSessionMetaRef.current = null;
+      console.error('[ReaderScreen] startSession failed', err);
+      setMic('idle');
+      setMicToast('The recitation checker failed to start. Please try the mic again.');
+      return;
+    }
     sessionRef.current = session;
     try {
       // listen() takes ownership of `prepared` — on failure it
@@ -4905,8 +5019,15 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
             className="fixed z-50 w-[264px] rounded-2xl border border-[#E5E7EB] bg-white px-4 py-3 text-left shadow-xl"
             style={{ left: mistakeTooltip.left, top: mistakeTooltip.top, bottom: mistakeTooltip.bottom }}
           >
-            <p className="text-[12px] font-bold uppercase tracking-wide" style={{ color: '#DC2626' }}>
-              {mistakeTooltip.mistake.type === 'wrong' ? 'Wrong word' : 'Skipped word'}
+            <p
+              className="text-[12px] font-bold uppercase tracking-wide"
+              style={{ color: mistakeTooltip.mistake.type === 'uncertain' ? '#B45309' : '#DC2626' }}
+            >
+              {mistakeTooltip.mistake.type === 'wrong'
+                ? 'Wrong word'
+                : mistakeTooltip.mistake.type === 'uncertain'
+                  ? t('coach.uncertainLabel')
+                  : 'Skipped word'}
             </p>
             <p dir="rtl" lang="ar" className="font-quran-madani pt-1 text-right text-[22px] leading-snug" style={{ color: INK }}>
               {mistakeTooltip.mistake.display}
@@ -4914,7 +5035,9 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
             <p className="pt-1 text-[13px] leading-snug" style={{ color: MUTED }}>
               {mistakeTooltip.mistake.type === 'wrong'
                 ? 'You said something else here — the checker could not tell exactly what was said.'
-                : 'You skipped this word.'}
+                : mistakeTooltip.mistake.type === 'uncertain'
+                  ? t('coach.wordUncertain')
+                  : 'You skipped this word.'}
             </p>
             <p className="pt-1 text-[13px] leading-snug" style={{ color: INK }}>
               {surahName(mistakeTooltip.mistake.surah)} · Ayah {mistakeTooltip.mistake.ayah}

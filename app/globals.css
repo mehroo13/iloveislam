@@ -250,6 +250,17 @@ body {
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
 }
+
+/* Phase 1 (mic upgrade) — "uncertain" word highlight. A soft amber
+ * wash over the word (same shape as the green/red ones, defined after
+ * red so amber wins if a word somehow carries both classes). Amber
+ * means "not sure — try this word again", never a definite mistake. */
+.reader-word.highlight-amber {
+  background-color: rgba(245, 158, 11, 0.32);
+  border-radius: 0.25em;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
 .reader-word.mistake-word {
   cursor: pointer;
 }
@@ -709,6 +720,16 @@ body {
   text-underline-offset: 4px;
 }
 .live-word-wrong-fixed { color: #dc2626; }
+
+/* Phase 1 (mic upgrade) — "uncertain" words: the checker flagged the
+   word and then doubted it, or flagged it where the alignment is too
+   weak to trust. Amber, deliberately NOT green/red — green means
+   "correct"/"sounding now" and red means a definite mistake. */
+.live-word-uncertain {
+  color: #b45309;
+  text-decoration: underline dotted #b45309;
+  text-underline-offset: 4px;
+}
 
 /* Mistake-history pastel washes (Tarteel §2.2): red → orange → yellow →
    green by how often the word was missed in total (all-time attempts). */

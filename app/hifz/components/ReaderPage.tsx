@@ -422,7 +422,7 @@ export default function ReaderPage({ page, verses, tajweed, designWidth, onMeasu
         // when it is a red mistake word (green = "sounding now", red =
         // "mistake"; the red wash returns when playback stops, and
         // `mistake-word` stays on so the tooltip/cursor never go away).
-        const wordClass = `reader-word${highlighted ? ' highlight-green' : mistake ? ' highlight-red' : ''}${mistake ? ' mistake-word' : ''}${frequent ? ' live-word-wrong' : ''}${similar ? ' rounded bg-[#FFB800]/40' : ''}`;
+        const wordClass = `reader-word${highlighted ? ' highlight-green' : mistake ? (mistake.type === 'uncertain' ? ' highlight-amber' : ' highlight-red') : ''}${mistake ? ' mistake-word' : ''}${frequent ? ' live-word-wrong' : ''}${similar ? ' rounded bg-[#FFB800]/40' : ''}`;
         // A red word opens its tooltip on a real tap (the guard keeps
         // a swipe from firing it); hidden lines reveal instead. A tap
         // that follows a word long-press is suppressed — the hold
