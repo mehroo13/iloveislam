@@ -40,7 +40,7 @@ const TOTAL_AYAH = 6236;
 const PRACTICE_PICKER_KEY = 'ili_memorize_practice_v1';
 
 function strengthSegments(memorised: number, learning: number, total: number) {
-  // Segmented bar: green memorised, yellow-green learning, grey untouched.
+  // Segmented bar: green memorised, light-green learning, grey untouched.
   const mem = total > 0 ? (memorised / total) * 100 : 0;
   const lea = total > 0 ? (learning / total) * 100 : 0;
   return { mem, lea };
@@ -278,9 +278,9 @@ export default function MemorizeClient() {
   return (
     <div className="space-y-6">
       {/* Hide & reveal practice — the action comes first, the rules second. */}
-      <section aria-labelledby="practice-heading" className="rounded-2xl bg-[#102E26] p-5 text-white shadow-sm sm:p-6">
-        <h2 id="practice-heading" className="text-xl font-bold">{t('mem.practiceHeading')}</h2>
-        <p className="mt-1 text-sm leading-relaxed text-white/80">{t('mem.rulesShort')}</p>
+      <section aria-labelledby="practice-heading" className="rounded-2xl border border-[#E5E7EB] bg-white p-5 text-[#1C2420] shadow-sm sm:p-6">
+        <h2 id="practice-heading" className="text-xl font-bold text-[#111827]">{t('mem.practiceHeading')}</h2>
+        <p className="mt-1 text-sm leading-relaxed text-[#6B7280]">{t('mem.rulesShort')}</p>
         <div className="mt-4 flex flex-wrap items-center gap-2">
           <label className="flex items-center gap-2 text-sm font-semibold">
             {t('mem.surah')}
@@ -291,7 +291,7 @@ export default function MemorizeClient() {
                 setPracticeJuz(null);
                 setPracticeFromAyah('');
               }}
-              className="rounded-lg border border-white/30 bg-white/10 px-3 py-2 text-sm text-white outline-none"
+              className="rounded-lg border border-[#E5E7EB] bg-white px-3 py-2 text-sm text-[#1C2420] outline-none"
             >
               {ALL_SURAHS.map((s) => (
                 <option key={s.id} value={s.id} className="text-black">
@@ -311,7 +311,7 @@ export default function MemorizeClient() {
               placeholder="1"
               aria-label={t('mem.fromAyah')}
               onChange={(e) => setPracticeFromAyah(e.target.value.replace(/[^0-9]/g, ''))}
-              className="w-20 rounded-lg border border-white/30 bg-white/10 px-3 py-2 text-sm text-white outline-none placeholder:text-white/40"
+              className="w-20 rounded-lg border border-[#E5E7EB] bg-white px-3 py-2 text-sm text-[#1C2420] outline-none placeholder:text-[#9CA3AF]"
             />
           </label>
           <label className="flex items-center gap-2 text-sm font-semibold">
@@ -329,7 +329,7 @@ export default function MemorizeClient() {
                   }
                 }
               }}
-              className="rounded-lg border border-white/30 bg-white/10 px-3 py-2 text-sm text-white outline-none"
+              className="rounded-lg border border-[#E5E7EB] bg-white px-3 py-2 text-sm text-[#1C2420] outline-none"
             >
               <option value="" className="text-black">
                 {t('mem.wholeSurah')}
@@ -349,7 +349,7 @@ export default function MemorizeClient() {
           </Link>
           <Link
             href="/hifz/test"
-            className="inline-flex min-h-11 items-center justify-center rounded-full border border-white/40 px-5 py-2.5 text-sm font-semibold text-white hover:bg-white/10"
+            className="inline-flex min-h-11 items-center justify-center rounded-full border border-[#E5E7EB] bg-white px-5 py-2.5 text-sm font-semibold text-[#1C2420] hover:border-[#1FA36B]"
           >
             {t('mem.testMode')}
           </Link>
@@ -358,7 +358,7 @@ export default function MemorizeClient() {
           <p className="mt-3 text-sm">
             <Link
               href={`/hifz/recite?surah=${practiceSurahObj.slug}&ayah=${fromAyahNum}&from=memorize`}
-              className="font-semibold text-[#57D798] underline"
+              className="font-semibold text-[#1FA36B] underline"
             >
               {t('mem.reciteFrom')
                 .replace('{name}', practiceSurahObj.name)
@@ -366,11 +366,11 @@ export default function MemorizeClient() {
             </Link>
           </p>
         )}
-        <details className="mt-3 text-xs text-white/60">
-          <summary className="cursor-pointer font-semibold text-white/80">{t('mem.howHidingWorks')}</summary>
+        <details className="mt-3 text-xs text-[#6B7280]">
+          <summary className="cursor-pointer font-semibold text-[#6B7280]">{t('mem.howHidingWorks')}</summary>
           <p className="mt-1 leading-relaxed">{t('mem.rulesFull')}</p>
         </details>
-        <p className="mt-3 text-xs text-white/60">
+        <p className="mt-3 text-xs text-[#6B7280]">
           You have {totalMemorised} memorised {totalMemorised === 1 ? 'ayah' : 'ayahs'} so far.
         </p>
       </section>
@@ -380,8 +380,8 @@ export default function MemorizeClient() {
         <section aria-labelledby="continue-heading" className="rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-sm sm:p-6">
           {lastPractised && lastSurah ? (
             <>
-              <h2 id="continue-heading" className="text-xl font-bold text-[#102E26]">{t('prog.continue')}</h2>
-              <p className="mt-1 text-sm text-[#5b6b62]">
+              <h2 id="continue-heading" className="text-xl font-bold text-[#111827]">{t('prog.continue')}</h2>
+              <p className="mt-1 text-sm text-[#6B7280]">
                 {lastSurah.name} {lastPractised.surah}:{lastPractised.ayah}
                 {nextNewAyah && (
                   <>
@@ -399,7 +399,7 @@ export default function MemorizeClient() {
                 </Link>
                 <Link
                   href={`/hifz/mushaf/${SURAH_FIRST_PAGE[lastSurah.id] ?? 1}?memorize=1`}
-                  className="inline-flex min-h-11 items-center justify-center rounded-full border border-[#E5E7EB] px-5 py-2.5 text-sm font-semibold text-[#102E26] hover:border-[#1FA36B]"
+                  className="inline-flex min-h-11 items-center justify-center rounded-full border border-[#E5E7EB] px-5 py-2.5 text-sm font-semibold text-[#1C2420] hover:border-[#1FA36B]"
                 >
                   {t('mem.practiseHidden')}
                 </Link>
@@ -407,8 +407,8 @@ export default function MemorizeClient() {
             </>
           ) : (
             <>
-              <h2 id="continue-heading" className="text-xl font-bold text-[#102E26]">{t('mem.startHere')}</h2>
-              <p className="mt-1 text-sm text-[#5b6b62]">{t('mem.startFatihah')}</p>
+              <h2 id="continue-heading" className="text-xl font-bold text-[#111827]">{t('mem.startHere')}</h2>
+              <p className="mt-1 text-sm text-[#6B7280]">{t('mem.startFatihah')}</p>
               <div className="mt-3 flex flex-wrap gap-2">
                 <Link
                   href="/hifz/mushaf/1?memorize=1"
@@ -418,7 +418,7 @@ export default function MemorizeClient() {
                 </Link>
                 <Link
                   href="/hifz/recite?surah=al-fatihah&ayah=1&from=memorize"
-                  className="inline-flex min-h-11 items-center justify-center rounded-full border border-[#E5E7EB] px-5 py-2.5 text-sm font-semibold text-[#102E26] hover:border-[#1FA36B]"
+                  className="inline-flex min-h-11 items-center justify-center rounded-full border border-[#E5E7EB] px-5 py-2.5 text-sm font-semibold text-[#1C2420] hover:border-[#1FA36B]"
                 >
                   {t('mem.reciteCoach').replace('{name}', 'Al-Fatihah')}
                 </Link>
@@ -437,24 +437,24 @@ export default function MemorizeClient() {
       {progress !== null && (
         <section aria-labelledby="revision-heading" className="rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-sm sm:p-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 id="revision-heading" className="text-xl font-bold text-[#102E26]">{t('prog.revision')}</h2>
+            <h2 id="revision-heading" className="text-xl font-bold text-[#111827]">{t('prog.revision')}</h2>
             <Link href="/hifz/my-progress" className="text-sm font-semibold text-[#1FA36B] underline">
               {t('mem.fullProgress')}
             </Link>
           </div>
-          <p className="mt-1 text-sm text-[#5b6b62]">{t('rb.dash.memoryFades')}</p>
+          <p className="mt-1 text-sm text-[#6B7280]">{t('rb.dash.memoryFades')}</p>
           {dueTotal === 0 ? (
-            <p className="mt-3 text-sm text-[#5b6b62]">{t('prog.nothingDue')}</p>
+            <p className="mt-3 text-sm text-[#6B7280]">{t('prog.nothingDue')}</p>
           ) : (
             <>
-              <p className="mt-3 text-sm font-semibold text-[#102E26]">
+              <p className="mt-3 text-sm font-semibold text-[#1C2420]">
                 {dueTotal} {dueTotal === 1 ? t('common.ayah') : t('common.ayahs')}{' — '}
                 {peeked.length > 0 ? t('rb.dash.peekedDue').replace('{n}', String(peeked.length)) + ' ' : ''}
                 {due.length > 0 ? t('rb.dash.dueBySchedule').replace('{n}', String(due.length)) : ''}
               </p>
               {peeked.length > 0 && (
                 <div className="mt-3">
-                  <h3 className="text-sm font-bold text-[#102E26]">
+                  <h3 className="text-sm font-bold text-[#111827]">
                     {t('rb.dash.peekedReviseFirst').replace('{n}', String(peeked.length))}
                   </h3>
                   <ul className="mt-2 space-y-2">
@@ -502,7 +502,7 @@ export default function MemorizeClient() {
                 </ul>
               )}
               {due.length > 5 && (
-                <p className="mt-2 text-sm text-[#5b6b62]">{t('prog.moreDue').replace('{n}', String(due.length - 5))}</p>
+                <p className="mt-2 text-sm text-[#6B7280]">{t('prog.moreDue').replace('{n}', String(due.length - 5))}</p>
               )}
             </>
           )}
@@ -512,27 +512,27 @@ export default function MemorizeClient() {
       {/* Today at a glance — streak, goals, plan, overall progress, mistakes. */}
       {progress !== null && typeGoals !== null && (
         <section aria-labelledby="today-heading" className="rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-sm sm:p-6">
-          <h2 id="today-heading" className="text-xl font-bold text-[#102E26]">{t('mem.today')}</h2>
-          <p className="mt-2 text-base text-[#102E26]">
+          <h2 id="today-heading" className="text-xl font-bold text-[#111827]">{t('mem.today')}</h2>
+          <p className="mt-2 text-base text-[#1C2420]">
             <span className="font-bold text-[#1FA36B]">
               {t('mem.overall').replace('{m}', String(totalMemorised)).replace('{pct}', overallPct)}
             </span>
             {totalLearning > 0 && (
-              <span className="text-sm text-[#5b6b62]">
+              <span className="text-sm text-[#6B7280]">
                 {' · '}
                 {t('mem.learningCount').replace('{n}', String(totalLearning))}
               </span>
             )}
           </p>
-          <span className="mt-2 flex h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-[#E5E7EB]" aria-hidden="true">
+          <span className="mt-2 flex h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-[#E8EAED]" aria-hidden="true">
             <span className="h-full bg-[#1FA36B]" style={{ width: `${(totalMemorised / TOTAL_AYAH) * 100}%` }} />
-            <span className="h-full bg-[#A3E635]" style={{ width: `${(totalLearning / TOTAL_AYAH) * 100}%` }} />
+            <span className="h-full bg-[#7FB894]" style={{ width: `${(totalLearning / TOTAL_AYAH) * 100}%` }} />
           </span>
-          <ul className="mt-4 space-y-2 text-sm text-[#5b6b62]">
+          <ul className="mt-4 space-y-2 text-sm text-[#6B7280]">
             <li>
               {streak > 0 ? (
                 <>
-                  <span className="font-semibold text-[#102E26]">{t('mem.streak').replace('{n}', String(streak))}</span>
+                  <span className="font-semibold text-[#1C2420]">{t('mem.streak').replace('{n}', String(streak))}</span>
                   {' · '}
                   {t('mem.minutesToday').replace('{n}', String(minutesToday))}
                 </>
@@ -596,12 +596,12 @@ export default function MemorizeClient() {
       {/* Tracker */}
       <section aria-labelledby="tracker-heading" className="rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-sm sm:p-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 id="tracker-heading" className="text-xl font-bold text-[#102E26]">{t('mem.tracker')}</h2>
+          <h2 id="tracker-heading" className="text-xl font-bold text-[#111827]">{t('mem.tracker')}</h2>
           <Link href="/hifz/my-progress" className="text-sm font-semibold text-[#1FA36B] underline">
             {t('mem.fullProgress')}
           </Link>
         </div>
-        <div className="mt-4 flex gap-1" role="group" aria-label={t('mem.trackerViewLabel')}>
+        <div className="mt-4 flex gap-1 border-b border-[#E8EAED]" role="group" aria-label={t('mem.trackerViewLabel')}>
           {(
             [
               ['chapter', t('mem.tabChapter')],
@@ -614,22 +614,22 @@ export default function MemorizeClient() {
               type="button"
               aria-pressed={tab === t}
               onClick={() => setTab(t)}
-              className={`min-h-11 rounded-full px-3.5 py-1.5 text-sm font-semibold ${
-                tab === t ? 'border border-[#E5E7EB] bg-white font-bold text-[#102E26] shadow-sm' : 'text-[#5b6b62]'
+              className={`min-h-11 shrink-0 border-b-[3px] px-2.5 py-2 text-sm ${
+                tab === t ? 'border-black font-bold text-black' : 'border-transparent font-medium text-[#6B7280] hover:text-[#111827]'
               }`}
             >
               {label}
             </button>
           ))}
         </div>
-        {/* Bar legend: green = memorised, lime = learning. */}
-        <p className="mt-3 flex flex-wrap items-center gap-4 text-xs text-[#5b6b62]">
+        {/* Bar legend: green = memorised, light green = learning. */}
+        <p className="mt-3 flex flex-wrap items-center gap-4 text-xs text-[#6B7280]">
           <span className="inline-flex items-center gap-1.5">
             <span className="inline-block h-2.5 w-2.5 rounded-full bg-[#1FA36B]" aria-hidden="true" />
             {t('common.memorised')}
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="inline-block h-2.5 w-2.5 rounded-full bg-[#A3E635]" aria-hidden="true" />
+            <span className="inline-block h-2.5 w-2.5 rounded-full bg-[#7FB894]" aria-hidden="true" />
             {t('common.learning')}
           </span>
         </p>
@@ -648,25 +648,25 @@ export default function MemorizeClient() {
                     onClick={() => setExpanded(isOpen ? null : s.id)}
                     className="flex w-full items-center gap-3 py-3 text-left"
                   >
-                    <span className="w-8 shrink-0 text-sm font-semibold text-[#5b6b62]">{s.id}</span>
+                    <span className="w-8 shrink-0 text-sm font-semibold text-[#6B7280]">{s.id}</span>
                     <span className="min-w-0 flex-1">
-                      <span className="block font-bold text-[#102E26]">{s.name}</span>
-                      <span className="block text-xs text-[#5b6b62]">
+                      <span className="block font-bold text-[#1C2420]">{s.name}</span>
+                      <span className="block text-xs text-[#6B7280]">
                         <span className="whitespace-nowrap">{t('mem.verses').replace('{n}', String(s.ayahCount))}</span>
                         {' · '}
                         <span className="whitespace-nowrap">{s.revelation}</span>
                         {' · '}
                         <span className="whitespace-nowrap">{t('mem.memorisedCount').replace('{n}', String(c.memorised))}</span>
                       </span>
-                      <span className="mt-1 flex h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-[#E5E7EB]" aria-hidden="true">
+                      <span className="mt-1 flex h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-[#E8EAED]" aria-hidden="true">
                         <span className="h-full bg-[#1FA36B]" style={{ width: `${mem}%` }} />
-                        <span className="h-full bg-[#A3E635]" style={{ width: `${lea}%` }} />
+                        <span className="h-full bg-[#7FB894]" style={{ width: `${lea}%` }} />
                       </span>
                     </span>
-                    <span dir="rtl" lang="ar" className="font-quran-madani shrink-0 text-2xl text-[#102E26]">
+                    <span dir="rtl" lang="ar" className="font-quran-madani shrink-0 text-2xl text-[#1C2420]">
                       {s.arabic}
                     </span>
-                    <span aria-hidden="true" className="shrink-0 text-[#5b6b62]">{isOpen ? '⌃' : '⌄'}</span>
+                    <span aria-hidden="true" className="shrink-0 text-[#6B7280]">{isOpen ? '⌃' : '⌄'}</span>
                   </button>
                   {isOpen && (
                     <ul className="mb-3 ml-11 space-y-1">
@@ -674,7 +674,7 @@ export default function MemorizeClient() {
                         <li key={p}>
                           <Link
                             href={`/hifz/mushaf/${p}?memorize=1`}
-                            className="flex items-center justify-between gap-3 rounded-lg bg-[#FFFBF2] px-3 py-2 text-sm hover:bg-[#E4FFF2]"
+                            className="flex items-center justify-between gap-3 rounded-lg bg-[#F4F5F7] px-3 py-2 text-sm hover:bg-[#E8EAED]"
                           >
                             <span className="font-bold">{t('mem.page').replace('{p}', String(p))}</span>
                             <span className="shrink-0 whitespace-nowrap font-semibold text-[#1FA36B]">{t('mem.practisePage')}</span>
@@ -684,7 +684,7 @@ export default function MemorizeClient() {
                       <li>
                         <Link
                           href={`/hifz/recite?surah=${s.slug}&ayah=1&from=memorize`}
-                          className="mt-1 block rounded-lg bg-[#102E26] px-3 py-2 text-center text-sm font-semibold text-white hover:bg-[#1FA36B]"
+                          className="mt-1 block rounded-lg border border-[#E5E7EB] bg-white px-3 py-2 text-center text-sm font-semibold text-[#1C2420] hover:border-[#1FA36B]"
                         >
                           {t('mem.reciteCoach').replace('{name}', s.name)}
                         </Link>
@@ -704,15 +704,15 @@ export default function MemorizeClient() {
               return (
                 <li key={j.n} className="py-3">
                   <Link href={`/hifz/juz/${j.n}`} className="flex items-center gap-3">
-                    <span className="w-14 shrink-0 font-bold text-[#102E26]">{t('mem.juz').replace('{n}', String(j.n))}</span>
+                    <span className="w-14 shrink-0 font-bold text-[#1C2420]">{t('mem.juz').replace('{n}', String(j.n))}</span>
                     <span className="min-w-0 flex-1">
-                      <span className="block text-xs text-[#5b6b62]">{t('mem.memorisedCount').replace('{n}', String(j.memorised))} · {t('mem.learningCount').replace('{n}', String(j.learning))} {t('mem.ofAyahs').replace('{n}', String(j.total))}</span>
-                      <span className="mt-1 flex h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-[#E5E7EB]" aria-hidden="true">
+                      <span className="block text-xs text-[#6B7280]">{t('mem.memorisedCount').replace('{n}', String(j.memorised))} · {t('mem.learningCount').replace('{n}', String(j.learning))} {t('mem.ofAyahs').replace('{n}', String(j.total))}</span>
+                      <span className="mt-1 flex h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-[#E8EAED]" aria-hidden="true">
                         <span className="h-full bg-[#1FA36B]" style={{ width: `${mem}%` }} />
-                        <span className="h-full bg-[#A3E635]" style={{ width: `${lea}%` }} />
+                        <span className="h-full bg-[#7FB894]" style={{ width: `${lea}%` }} />
                       </span>
                     </span>
-                    <span aria-hidden="true" className="text-[#5b6b62]">›</span>
+                    <span aria-hidden="true" className="text-[#6B7280]">›</span>
                   </Link>
                 </li>
               );
@@ -735,22 +735,22 @@ export default function MemorizeClient() {
                     }
                     className="flex items-center gap-3"
                   >
-                    <span className="w-16 shrink-0 font-bold text-[#102E26]">{t('mem.hizb').replace('{n}', String(h.n))}</span>
+                    <span className="w-16 shrink-0 font-bold text-[#1C2420]">{t('mem.hizb').replace('{n}', String(h.n))}</span>
                     <span className="min-w-0 flex-1">
-                      <span className="block text-xs text-[#5b6b62]">{t('mem.memorisedCount').replace('{n}', String(h.memorised))} · {t('mem.learningCount').replace('{n}', String(h.learning))} {t('mem.ofAyahs').replace('{n}', String(h.total))}</span>
-                      <span className="mt-1 flex h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-[#E5E7EB]" aria-hidden="true">
+                      <span className="block text-xs text-[#6B7280]">{t('mem.memorisedCount').replace('{n}', String(h.memorised))} · {t('mem.learningCount').replace('{n}', String(h.learning))} {t('mem.ofAyahs').replace('{n}', String(h.total))}</span>
+                      <span className="mt-1 flex h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-[#E8EAED]" aria-hidden="true">
                         <span className="h-full bg-[#1FA36B]" style={{ width: `${mem}%` }} />
-                        <span className="h-full bg-[#A3E635]" style={{ width: `${lea}%` }} />
+                        <span className="h-full bg-[#7FB894]" style={{ width: `${lea}%` }} />
                       </span>
                     </span>
-                    <span aria-hidden="true" className="text-[#5b6b62]">›</span>
+                    <span aria-hidden="true" className="text-[#6B7280]">›</span>
                   </Link>
                 </li>
               );
             })}
           </ul>
         )}
-        <p className="mt-4 text-xs text-[#5b6b62]">
+        <p className="mt-4 text-xs text-[#6B7280]">
           Mark an ayah memorised from its surah page (tap “Mark memorised”) or by reciting it
           correctly three times in a row with the coach. Nothing here is shared — it lives on this device.
         </p>

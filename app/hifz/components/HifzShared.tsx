@@ -125,7 +125,7 @@ export function BackToReader({ href, onBack }: { href?: string; onBack?: () => v
   );
 }
 
-export function Attribution({ reciterName: reciterNameProp }: { reciterName?: string }) {
+export function Attribution({ reciterName: reciterNameProp, className }: { reciterName?: string; className?: string }) {
   const t = useT();
   // X1 (2026-11-26): the footer used to hardcode "Mishary Alafasy"
   // even when another reciter was picked. The selected reciter lives
@@ -142,7 +142,7 @@ export function Attribution({ reciterName: reciterNameProp }: { reciterName?: st
   }, []);
   const name = selectedName ?? reciterNameProp;
   return (
-    <p className="mt-8 text-center text-xs leading-relaxed text-[#5b6b62]">
+    <p className={`mt-8 text-center text-xs leading-relaxed ${className ?? 'text-[#5b6b62]'}`}>
       {ATTRIBUTION}
       {name ? ` ${t('shared.audio')} ${name}.` : ''}
     </p>

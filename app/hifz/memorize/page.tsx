@@ -24,15 +24,15 @@ export default function MemorizePage() {
       />
       <BackToReader />
       <header className="mt-4">
-        <h1 className="text-3xl font-bold tracking-tight text-[#102E26] sm:text-4xl">Memorize</h1>
-        <p className="mt-2 text-sm leading-relaxed text-[#5b6b62] sm:text-base">
+        <h1 className="text-3xl font-bold tracking-tight text-[#111827] sm:text-4xl">Memorize</h1>
+        <p className="mt-2 text-sm leading-relaxed text-[#6B7280] sm:text-base">
           Hide the words, recite from memory, and watch the tracker fill in.
         </p>
       </header>
       <div className="mt-6">
         <MemorizeClient />
       </div>
-      <Attribution reciterName="Mishary Alafasy" />
+      <Attribution reciterName="Mishary Alafasy" className="text-[#6B7280]" />
     </main>
   );
 }
