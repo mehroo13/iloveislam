@@ -35,6 +35,7 @@ import {
   AUDIBLE_DBFS,
   engineSupport,
   loadEngine,
+  SILENT_DBFS,
   warmWebModule,
   type EngineLoadProgress,
   type PreparedMicCapture,
@@ -44,10 +45,18 @@ import {
 } from '../lib/tilawa';
 import { AdaptiveVad } from '../lib/vad';
 import {
+  CLIP_PEAK_DBFS,
   LEVEL_WARNING_COPY,
   LevelWarnings,
   type LevelWarning,
 } from '../lib/mic-monitor';
+import {
+  MIC_LOAD_ERROR,
+  MIC_START_ERROR,
+  MIC_UNAVAILABLE_ERROR,
+  micProblemForError,
+  micProblemMessage,
+} from '../lib/mic-permission';
 import {
   qualityChecks,
   type QualityCheck,
@@ -112,6 +121,19 @@ const MIC_CONSTRAINTS: MediaStreamConstraints = {
 
 function dbfs(rms: number): number {
   return 10 * Math.log10(rms * rms + 1e-12);
+}
+
+/**
+ * One wording for an engine-test mic failure (Phase 4): the same
+ * shared copy the coach and the reader use for the same failure
+ * (lib/mic-permission.ts). The capture test above keeps its own
+ * localised diag.* copy — a raw getUserMedia test with its own
+ * "run the test again" next step.
+ */
+function engineMicError(err: unknown): string {
+  const { problem, nextStep } = micProblemForError(err);
+  if (problem === 'unknown') return `${MIC_UNAVAILABLE_ERROR} ${nextStep}`;
+  return micProblemMessage(problem);
 }
 
 function fmtDb(db: number | null): string {
@@ -456,7 +478,7 @@ export default function DiagnosticsClient() {
       if (db > s.peak) s.peak = db;
       if (db < s.min) s.min = db;
       if (db > s.max) s.max = db;
-      if (framePeakDb >= -1) s.clipFrames++;
+      if (framePeakDb >= CLIP_PEAK_DBFS) s.clipFrames++;
       const vadReading = vadRef.current?.push(db, dtMs);
       const speaking = vadReading?.speaking ?? false;
       if (vadReading) s.floorDb = vadReading.floorDb;
@@ -551,7 +573,7 @@ export default function DiagnosticsClient() {
           : `stage=${stage} ${String(err)}`;
       console.error('[Diagnostics] engine load failed', { stage, error: err });
       setEngineState('failed');
-      setEngineError(`${t('diag.engineDownloadFail')} (Load failed at stage "${stage}": ${detail})`);
+      setEngineError(`${MIC_LOAD_ERROR} (Load failed at stage "${stage}": ${detail})`);
     }
   }, [engineState]);
 
@@ -582,21 +604,11 @@ export default function DiagnosticsClient() {
         try {
           prepared = engine.prepareMicrophone();
         } catch (retryErr) {
-          const retryReason = (retryErr as { reason?: string })?.reason;
-          setEngineError(
-            retryReason === 'denied'
-              ? 'Microphone permission was denied for the engine test.'
-              : 'No microphone is available on this device for the engine test.',
-          );
+          setEngineError(engineMicError(retryErr));
           return;
         }
       } else {
-        const reason = (err as { reason?: string })?.reason;
-        setEngineError(
-          reason === 'denied'
-            ? 'Microphone permission was denied for the engine test.'
-            : 'No microphone is available on this device for the engine test.',
-        );
+        setEngineError(engineMicError(err));
         return;
       }
     }
@@ -635,7 +647,7 @@ export default function DiagnosticsClient() {
       // — release it rather than leaking a live mic stream.
       prepared.release();
       console.error('[Diagnostics] startSession failed', err);
-      setEngineError('The recitation checker failed to start. Please try the mic again.');
+      setEngineError(MIC_START_ERROR);
       return;
     }
     engineSessionRef.current = session;
@@ -644,12 +656,7 @@ export default function DiagnosticsClient() {
     } catch (err) {
       engineSessionRef.current = null;
       session.dispose();
-      const reason = (err as { reason?: string })?.reason;
-      setEngineError(
-        reason === 'denied'
-          ? 'Microphone permission was denied for the engine test.'
-          : 'The engine could not open the microphone on this device.',
-      );
+      setEngineError(engineMicError(err));
       return;
     }
     setEngineState('listening');
@@ -672,7 +679,7 @@ export default function DiagnosticsClient() {
 
   const micHeardSound = peakDb > AUDIBLE_DBFS;
   const audioProcessing: 'Working' | 'Failed' | 'Not tested yet' =
-    framesSeen === 0 ? 'Not tested yet' : trackEnded ? 'Failed' : streamActive || peakDb > -110 ? 'Working' : 'Failed';
+    framesSeen === 0 ? 'Not tested yet' : trackEnded ? 'Failed' : streamActive || peakDb > SILENT_DBFS ? 'Working' : 'Failed';
   const engineVerdict: string =
     engineState === 'ready' || engineState === 'listening'
       ? 'Available'
@@ -861,7 +868,7 @@ export default function DiagnosticsClient() {
             className="h-full rounded-full"
             style={{
               width: `${levelDb === null ? 0 : Math.max(0, Math.min(100, ((levelDb + 60) / 60) * 100))}%`,
-              backgroundColor: peakDb >= -1 ? '#DC2626' : (levelDb ?? -120) > -12 ? '#D97706' : '#1C2420',
+              backgroundColor: peakDb >= CLIP_PEAK_DBFS ? '#DC2626' : (levelDb ?? -120) > -12 ? '#D97706' : '#1C2420',
             }}
           />
         </div>

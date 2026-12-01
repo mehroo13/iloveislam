@@ -26,6 +26,47 @@ export type MicProblem =
   | 'insecure-context'
   | 'unknown';
 
+/**
+ * ONE wording per shared mic failure (Phase 4, mic upgrade §3.11):
+ * the coach, the reader, and the diagnostics engine test all render
+ * these exact strings, so the same failure never reads three ways.
+ * The diagnostics *capture* test keeps its own localised diag.*
+ * copy (a raw getUserMedia test with its own "run the test again"
+ * next step) — only the Tilawa engine-take failures are unified
+ * here. The "could not follow" verdict is likewise one string:
+ * i18n `coach.unclear`, rendered by coach and reader alike.
+ */
+
+/** The engine model could not be loaded (network / CDN / storage). */
+export const MIC_LOAD_ERROR =
+  'The checker could not be loaded. Listen still works — check your connection and try the mic again.';
+/** The engine loaded but its session could not be constructed. */
+export const MIC_START_ERROR = 'The recitation checker failed to start. Please try the mic again.';
+/** The mic itself could not be opened, in plain words. */
+export const MIC_UNAVAILABLE_ERROR = "Microphone isn't available on this device.";
+
+/**
+ * One-line message for a mic problem, in the coach's established
+ * wording. `nextStep` (from micProblemForError) is shown under it
+ * where the UI has room for two lines.
+ */
+export function micProblemMessage(problem: MicProblem): string {
+  switch (problem) {
+    case 'denied':
+      return 'Microphone access is blocked. Allow the microphone in your browser settings and try again.';
+    case 'not-found':
+      return 'No microphone was found on this device.';
+    case 'in-use':
+      return 'The microphone is already in use by another app or tab.';
+    case 'insecure-context':
+      return 'The microphone needs a secure (https) connection.';
+    case 'unsupported':
+      return 'This browser cannot run the on-device checker — Listen still works.';
+    default:
+      return MIC_UNAVAILABLE_ERROR;
+  }
+}
+
 export interface MicProblemInfo {
   problem: MicProblem;
   /** What to do next — shown under the error, never a bare failure. */

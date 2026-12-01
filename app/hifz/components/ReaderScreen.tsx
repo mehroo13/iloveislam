@@ -67,7 +67,7 @@ import { newCoachSessionId } from '../lib/session-records';
 import { AdaptiveVad } from '../lib/vad';
 import { MicMonitor } from '../lib/mic-monitor';
 import { encodeWavPcm16 } from '../lib/pcm-wav';
-import { micProblemForError } from '../lib/mic-permission';
+import { micProblemForError, MIC_LOAD_ERROR, MIC_START_ERROR, MIC_UNAVAILABLE_ERROR, micProblemMessage } from '../lib/mic-permission';
 import { saveSessionAudio } from '../lib/store';
 import { recordingFileName, type SharedRecording } from './ShareAudio';
 import MicLiveFeedback from './MicLiveFeedback';
@@ -2108,6 +2108,12 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
   /** The just-finished take's result, kept for the replay regions
    * (test-score popup + Mistakes modal). */
   const [lastTakeResult, setLastTakeResult] = useState<SessionResult | null>(null);
+  /** Mushaf page the last finished take was recited on — the replay
+   * card below only shows while the reader is still on that page, so
+   * a page turn never offers a stale take's audio. */
+  const [lastTakePage, setLastTakePage] = useState<number | null>(null);
+  /** The replay card was dismissed (reset by the next take's startMic). */
+  const [replayDismissed, setReplayDismissed] = useState(false);
   const engineRef = useRef<RecitationEngine | null>(null);
   const engineStateRef = useRef<'idle' | 'loading' | 'ready' | 'failed' | 'unsupported'>('idle');
   const enginePromiseRef = useRef<Promise<RecitationEngine | null> | null>(null);
@@ -2200,21 +2206,17 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
 
   /**
    * Toast for a mic failure (Phase 2 state machine, lib/mic-permission):
-   * the reader's own copy for the failure, plus what to do next.
-   * Denied / insecure-context keep their existing wording (it already
-   * says what to do); the other states use the state machine's
-   * message, which names the problem and the next step.
+   * Phase 4 — the wording is the shared one-wording copy, so the
+   * reader names the same failure the same way as the coach and the
+   * diagnostics engine test. Only the "unknown" case keeps the
+   * reader's own two-part form (message + next step).
    */
   const micToastFor = useCallback((err: unknown) => {
     const { problem, nextStep } = micProblemForError(err);
-    if (problem === 'denied') {
-      setMicToast('Please allow microphone access to use this feature.');
-    } else if (problem === 'insecure-context') {
-      setMicToast('Microphone needs a secure (https) connection.');
-    } else if (problem === 'not-found' || problem === 'in-use' || problem === 'unknown') {
-      setMicToast(nextStep);
+    if (problem === 'unknown') {
+      setMicToast(`${MIC_UNAVAILABLE_ERROR} ${nextStep}`);
     } else {
-      setMicToast(`Microphone isn't available on this device. ${nextStep}`);
+      setMicToast(micProblemMessage(problem));
     }
   }, []);
 
@@ -2450,6 +2452,9 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         // audioId rides on the saved session record, so My Progress
         // history can offer it.
         setLastTakeResult(result);
+        // Phase 4: the page this take belongs to (replay card guard).
+        setLastTakePage(pageRef.current);
+        setReplayDismissed(false);
         try {
           let saveAudio = true;
           try {
@@ -2675,15 +2680,13 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         prepared?.release();
         setMic('idle');
         if (engineStateRef.current === 'unsupported') {
-          setMicToast("Recitation check isn't supported on this device or browser.");
+          setMicToast(micProblemMessage('unsupported'));
         } else {
-          // Phase 1: surface the load failure's stage + real error
-          // (kept by ensureEngine) instead of a bare "try again".
+          // Phase 4: one wording for the load failure, shared with
+          // the coach (MIC_LOAD_ERROR) — stage + real error in parens.
           const detail = engineLoadErrorRef.current;
           setMicToast(
-            detail
-              ? `Couldn't load the recitation model — check your connection and try again. (${detail})`
-              : "Couldn't load the recitation model — check your connection and try again.",
+            detail ? `${MIC_LOAD_ERROR} (${detail})` : MIC_LOAD_ERROR,
           );
         }
         return;
@@ -2693,7 +2696,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     if (!engine) {
       prepared?.release();
       setMic('idle');
-      setMicToast("Couldn't load the recitation model — check your connection and try again.");
+      setMicToast(MIC_LOAD_ERROR);
       return;
     }
     if (!prepared) {
@@ -2910,7 +2913,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       micSessionMetaRef.current = null;
       console.error('[ReaderScreen] startSession failed', err);
       setMic('idle');
-      setMicToast('The recitation checker failed to start. Please try the mic again.');
+      setMicToast(MIC_START_ERROR);
       return;
     }
     sessionRef.current = session;
@@ -2930,6 +2933,8 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     setTakeAudio(null);
     setTakeAudioNote(null);
     setLastTakeResult(null);
+    setLastTakePage(null);
+    setReplayDismissed(false);
     setMicPaused(false);
     vadRef.current = new AdaptiveVad();
     voiceDetectedRef.current = false;
@@ -5184,6 +5189,42 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
               )}
             </div>
           )}
+          {/* Replay the just-finished take (Phase 4 parity): the coach
+              shows replay in its feedback panel for every take; the
+              reader only had it buried in the Mistakes modal and the
+              test-score popup, so a clean normal take had no replay
+              on screen at all. Shown only on the page the take was
+              recited on, never while the test-score popup (which has
+              its own player) is up. Dismissible; a new take resets it. */}
+          {micState === 'idle' &&
+            lastTakeResult &&
+            lastTakePage === page &&
+            !testScore &&
+            !replayDismissed &&
+            (takeAudio || takeAudioNote) && (
+              <div className="mb-3 w-[min(360px,calc(100vw-2rem))] rounded-2xl border border-[#E5E7EB] bg-white px-3 py-3 text-left shadow-lg">
+                <div className="flex items-center justify-between">
+                  <p className="text-[13px] font-bold" style={{ color: INK }}>
+                    Your take
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setReplayDismissed(true)}
+                    aria-label="Dismiss replay"
+                    className="flex h-7 w-7 items-center justify-center rounded-full text-[13px] font-bold"
+                    style={{ color: MUTED }}
+                  >
+                    ✕
+                  </button>
+                </div>
+                <TakeReplay
+                  blob={takeAudio?.blob ?? null}
+                  fileName={takeAudio?.fileName ?? 'hifz-recitation.wav'}
+                  regions={regionsForWords(lastTakeResult.words, lastTakeResult.durationMs / 1000)}
+                  noRecordingReason={takeAudioNote ?? undefined}
+                />
+              </div>
+            )}
           <button
             type="button"
             aria-label={

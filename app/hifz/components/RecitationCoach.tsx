@@ -65,7 +65,7 @@ import { useT } from '../lib/i18n';
 import { AdaptiveVad } from '../lib/vad';
 import { MicMonitor } from '../lib/mic-monitor';
 import { encodeWavPcm16 } from '../lib/pcm-wav';
-import { micProblemForError } from '../lib/mic-permission';
+import { micProblemForError, MIC_LOAD_ERROR, MIC_START_ERROR, micProblemMessage } from '../lib/mic-permission';
 import { saveSessionAudio } from '../lib/store';
 import { recordCoachSession } from '../lib/session-records';
 import { recordingFileName, type SharedRecording } from './ShareAudio';
@@ -76,6 +76,7 @@ import {
   engineSupport,
   loadEngine,
   prepareMicrophoneStandalone,
+  SILENT_DBFS,
   warmupSession,
   warmWebModule,
   type EngineLoadProgress,
@@ -212,37 +213,12 @@ function newSessionId(): string {
  */
 function micErrorFor(err: unknown): { state: 'denied' | 'unavailable'; message: string; nextStep: string } {
   const { problem, nextStep } = micProblemForError(err);
-  if (problem === 'denied') {
-    return {
-      state: 'denied',
-      message: 'Microphone access is blocked. Allow the microphone in your browser settings and try again.',
-      nextStep,
-    };
-  }
-  if (problem === 'insecure-context') {
-    return {
-      state: 'unavailable',
-      message: 'The microphone needs a secure (https) connection.',
-      nextStep,
-    };
-  }
-  if (problem === 'not-found') {
-    return {
-      state: 'unavailable',
-      message: 'No microphone was found on this device.',
-      nextStep,
-    };
-  }
-  if (problem === 'in-use') {
-    return {
-      state: 'unavailable',
-      message: 'The microphone is already in use by another app or tab.',
-      nextStep,
-    };
-  }
+  // Phase 4: the message is the shared one-wording copy
+  // (lib/mic-permission.ts) — the reader and the diagnostics engine
+  // test name the same failure the same way.
   return {
-    state: 'unavailable',
-    message: 'No microphone was found on this device.',
+    state: problem === 'denied' ? 'denied' : 'unavailable',
+    message: micProblemMessage(problem),
     nextStep,
   };
 }
@@ -741,7 +717,7 @@ export default function RecitationCoach({
           : `stage=${stage} ${String(err)}`;
       console.error('[RecitationCoach] engine load failed', { stage, error: err });
       setEngineState('failed');
-      setLoadError('The checker could not be loaded. Listen still works — check your connection and try the mic again.');
+      setLoadError(MIC_LOAD_ERROR);
       setLoadErrorDetail(`Load failed at stage "${stage}": ${detail}`);
       // The take this load was for is dead: drop its pending start
       // and release the capture its tap prepared (a retry tap
@@ -994,7 +970,7 @@ export default function RecitationCoach({
       onLevel: (db: number) => {
         levelCountRef.current++;
         // Any real level clears the silent-input warning.
-        if (db > -110) setSilentInput((prev) => (prev ? false : prev));
+        if (db > SILENT_DBFS) setSilentInput((prev) => (prev ? false : prev));
         // Adaptive VAD (lib/vad.ts): sustained speech above the room's
         // noise floor — quiet recitation counts, a single loud transient
         // does not, and pauses between words do not flick it off.
@@ -1032,7 +1008,7 @@ export default function RecitationCoach({
       prepared.release();
       console.error('[RecitationCoach] startSession failed', err);
       setMicState('unavailable');
-      setMicError('The recitation checker failed to start. Please try the mic again.');
+      setMicError(MIC_START_ERROR);
       return;
     }
     sessionRef.current = session;
@@ -1368,7 +1344,7 @@ export default function RecitationCoach({
    */
   const beginTake = useCallback(async () => {
     if (engineState === 'unsupported') {
-      setMicError('This device cannot run the on-device checker. Listen still works.');
+      setMicError(micProblemMessage('unsupported'));
       return;
     }
     // MIC PREPARE — H5 mirror (2026-12-01): prepare SYNCHRONOUSLY in
