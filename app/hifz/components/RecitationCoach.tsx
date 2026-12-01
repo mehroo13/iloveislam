@@ -69,12 +69,15 @@ import { audioExtension, recordingFileName, type SharedRecording } from './Share
 import {
   engineSupport,
   loadEngine,
+  prepareMicrophoneStandalone,
   warmupSession,
+  warmWebModule,
   type EngineLoadProgress,
   type PreparedMicCapture,
   type RecitationEngine,
   type RecitationSession,
   type SessionResult,
+  type StartSessionOptions,
   type WordEvent,
 } from '../lib/tilawa';
 
@@ -362,6 +365,10 @@ export default function RecitationCoach({
   const [engineState, setEngineState] = useState<EngineState>('idle');
   const [engineLoadProgress, setEngineLoadProgress] = useState<EngineLoadProgress | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  // Raw engine-load failure detail (stage + message) for diagnosis —
+  // the user-facing copy in loadError stays generic; this is shown
+  // verbatim in small text under it (2026-12-01).
+  const [loadErrorDetail, setLoadErrorDetail] = useState<string | null>(null);
   const [micState, setMicState] = useState<MicState>('idle');
   const [micError, setMicError] = useState<string | null>(null);
   const [voiceDetected, setVoiceDetected] = useState(false);
@@ -408,6 +415,14 @@ export default function RecitationCoach({
   /** A mic tap that arrived while the engine was still loading: start
    *  the take as soon as the engine is ready. */
   const pendingStartRef = useRef(false);
+  /**
+   * Mic capture prepared SYNCHRONOUSLY inside the user's tap (H5
+   * mirror, 2026-12-01 — see onMicTap). Held here while the engine
+   * loads, then handed to startRecording() once the engine is ready.
+   * Whoever takes it out of this ref owns it and must either pass it
+   * to startMic() or release() it — never leave it held.
+   */
+  const preparedCaptureRef = useRef<PreparedMicCapture | null>(null);
   const recordingStartRef = useRef<number>(0);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const sessionIdRef = useRef<string | null>(null);
@@ -588,6 +603,29 @@ export default function RecitationCoach({
 
   /* ---------------- engine loading ---------------- */
 
+  // H5 mirror (2026-12-01): warm just the `@tilawa/core/web` JS
+  // module at mount (no model download — cheap) so the first mic tap
+  // can prepare the mic synchronously BEFORE awaiting the model load.
+  // The old order awaited the engine first, so a cold first tap
+  // prepared outside the gesture and the AudioContext stayed
+  // suspended with zero frames reaching the model.
+  useEffect(() => {
+    void warmWebModule();
+  }, []);
+
+  /** Take the tap-prepared capture out of its ref; the caller owns it. */
+  const takePreparedCapture = useCallback((): PreparedMicCapture | null => {
+    const capture = preparedCaptureRef.current;
+    preparedCaptureRef.current = null;
+    return capture;
+  }, []);
+
+  /** Release a tap-prepared capture that will never reach startMic(). */
+  const releasePreparedCapture = useCallback(() => {
+    preparedCaptureRef.current?.release();
+    preparedCaptureRef.current = null;
+  }, []);
+
   const loadEngineNow = useCallback(async () => {
     if (engineRef.current || engineState === 'loading') return;
     const support = engineSupport();
@@ -599,7 +637,12 @@ export default function RecitationCoach({
     loadAbortRef.current = abort;
     setEngineState('loading');
     setLoadError(null);
+    setLoadErrorDetail(null);
     setEngineLoadProgress(null);
+    // Last load stage, for the failure log below. A per-invocation
+    // local (not a ref): the onProgress closure writes it, so the
+    // catch reads the stage the load actually died at.
+    let lastStage: string | null = null;
     try {
       const engine = await loadEngine({
         // Lite, not auto/full: measured 2026-11-21, the 68 MB full model
@@ -607,7 +650,10 @@ export default function RecitationCoach({
         // and is slower to download and run.
         tier: 'lite',
         signal: abort.signal,
-        onProgress: (p) => setEngineLoadProgress(p),
+        onProgress: (p) => {
+          lastStage = p.stage;
+          setEngineLoadProgress(p);
+        },
       });
       engineRef.current = engine;
       setEngineState('ready');
@@ -621,15 +667,31 @@ export default function RecitationCoach({
         setEngineLoadProgress(null);
         return;
       }
+      // The old code discarded `err` entirely, so a load failure was
+      // undiagnosable (2026-12-01): log the real error with the stage
+      // it died at, and keep it visible under the generic message.
+      const stage = lastStage ?? 'unknown';
+      const detail =
+        err instanceof Error
+          ? `${err.name}: ${err.message}`
+          : `stage=${stage} ${String(err)}`;
+      console.error('[RecitationCoach] engine load failed', { stage, error: err });
       setEngineState('failed');
       setLoadError('The checker could not be loaded. Listen still works — check your connection and try the mic again.');
+      setLoadErrorDetail(`Load failed at stage "${stage}": ${detail}`);
+      // The take this load was for is dead: drop its pending start
+      // and release the capture its tap prepared (a retry tap
+      // prepares fresh, in its own gesture).
+      pendingStartRef.current = false;
+      releasePreparedCapture();
     }
-  }, [engineState]);
+  }, [engineState, releasePreparedCapture]);
 
   const cancelLoad = useCallback(() => {
     loadAbortRef.current?.abort();
     pendingStartRef.current = false;
-  }, []);
+    releasePreparedCapture();
+  }, [releasePreparedCapture]);
 
   /* ---------------- progress writes (spec §5.1) ---------------- */
 
@@ -732,11 +794,20 @@ export default function RecitationCoach({
     }
   }, []);
 
-  const startRecording = useCallback(async () => {
+  const startRecording = useCallback(async (incoming?: PreparedMicCapture | null) => {
     const engine = engineRef.current;
-    if (!engine || !current) return;
+    // A capture passed in here was prepared in the user's tap and is
+    // owned by this call: release it on any early return, since
+    // startMic() never takes ownership of it.
+    if (!engine || !current) {
+      incoming?.release();
+      return;
+    }
     // Never start a second session while one is starting.
-    if (startInFlightRef.current) return;
+    if (startInFlightRef.current) {
+      incoming?.release();
+      return;
+    }
     // Never start the mic while ayah audio is playing through the
     // speaker — the reciter audio feeds straight back into the mic.
     stopAudio();
@@ -754,14 +825,23 @@ export default function RecitationCoach({
     // MIC PREPARE — MUST stay synchronous in this tap handler, before
     // any await (2026-11-22 root-cause fix). Tilawa documents that iOS
     // Safari only starts audio created/resumed during a user gesture.
-    let prepared: PreparedMicCapture | null = null;
-    try {
-      prepared = engine.prepareMicrophone();
-    } catch (err) {
-      const mapped = micErrorFor(err);
-      setMicState(mapped.state);
-      setMicError(mapped.message);
-      return;
+    // Prefer a capture prepared in the tap itself (onMicTap, H5
+    // mirror 2026-12-01): on a cold first tap the engine was not
+    // ready, so this function runs seconds after the gesture, when
+    // preparing here would create the AudioContext outside it and
+    // leave it suspended with zero frames reaching the model. Only
+    // when no tap capture was handed in (engine already warm) prepare
+    // here — this call still runs synchronously inside the tap then.
+    let prepared: PreparedMicCapture | null = incoming ?? null;
+    if (!prepared) {
+      try {
+        prepared = engine.prepareMicrophone();
+      } catch (err) {
+        const mapped = micErrorFor(err);
+        setMicState(mapped.state);
+        setMicError(mapped.message);
+        return;
+      }
     }
     startInFlightRef.current = true;
     // RESTART LIFECYCLE: if a previous take never reached stop(), its
@@ -773,7 +853,9 @@ export default function RecitationCoach({
     const expected = [
       { surah: current.surah, ayah: current.ayah, text: current.text, uthmaniText: current.uthmaniText },
     ];
-    const session = engine.startSession({
+    // The options object is built first so the call itself can be
+    // guarded on one line (see below).
+    const sessionOpts: StartSessionOptions = {
       surah,
       fromAyah: current.ayah,
       toAyah: current.ayah,
@@ -835,7 +917,28 @@ export default function RecitationCoach({
           }
         }
       },
-    });
+    };
+    // startSession() builds the tracker/checker synchronously (~6 s
+    // of JIT on the first session of the page): a throw here used to
+    // reject unhandled, stick micState, and leave startInFlightRef
+    // true forever so every later tap returned early at the guard
+    // above with no error shown (2026-12-01). Guard it: release the
+    // in-flight flag and the still-owned capture, and say so honestly
+    // (a session-construction failure is not a missing microphone,
+    // so micErrorFor's copy would be wrong here).
+    let session: RecitationSession;
+    try {
+      session = engine.startSession(sessionOpts);
+    } catch (err) {
+      startInFlightRef.current = false;
+      // listen() was never called, so this take still owns the
+      // capture — release it rather than leaking a live mic stream.
+      prepared.release();
+      console.error('[RecitationCoach] startSession failed', err);
+      setMicState('unavailable');
+      setMicError('The recitation checker failed to start. Please try the mic again.');
+      return;
+    }
     sessionRef.current = session;
     try {
       // listen() takes ownership of `prepared` — on failure it releases
@@ -1125,12 +1228,33 @@ export default function RecitationCoach({
     mistakeSoundKeysRef.current.clear();
     setMicError(null);
     setPhase('ready');
-    if (engineRef.current) {
-      void startRecording();
-      return;
-    }
     if (engineState === 'unsupported') {
       setMicError('This device cannot run the on-device checker. Listen still works.');
+      return;
+    }
+    // MIC PREPARE — H5 mirror (2026-12-01): prepare SYNCHRONOUSLY in
+    // this tap, BEFORE any await. `prepareMicrophoneStandalone()`
+    // needs only the web module (warmed at mount — no model
+    // download), so the AudioContext is created + resumed and
+    // getUserMedia starts while the gesture is fresh, even on a cold
+    // first tap when the 25 MB model still has to download. The old
+    // order awaited the engine load first and prepared in the
+    // pending-start effect seconds later, outside the gesture — the
+    // context stayed suspended and zero frames reached the model
+    // (the installed PWA hit this on every cold launch, both
+    // platforms). A capture already held from an earlier tap is
+    // reused, never prepared twice. When the module is not warm yet
+    // the prepare throws and the take falls back to preparing after
+    // the engine load, as before.
+    if (!preparedCaptureRef.current) {
+      try {
+        preparedCaptureRef.current = prepareMicrophoneStandalone();
+      } catch {
+        preparedCaptureRef.current = null;
+      }
+    }
+    if (engineRef.current) {
+      void startRecording(takePreparedCapture());
       return;
     }
     if (engineState === 'failed') {
@@ -1140,19 +1264,21 @@ export default function RecitationCoach({
       return;
     }
     // Engine still loading (or idle): start the download and begin the
-    // take the moment it is ready — one tap, not two.
+    // take the moment it is ready — one tap, not two. The capture
+    // prepared above rides in preparedCaptureRef until then.
     pendingStartRef.current = true;
     void loadEngineNow();
-  }, [micState, engineState, loadError, startRecording, loadEngineNow]);
+  }, [micState, engineState, loadError, startRecording, loadEngineNow, takePreparedCapture]);
 
   // A mic tap that arrived while the engine was loading starts the take
-  // as soon as the engine is ready.
+  // as soon as the engine is ready — with the capture its tap prepared,
+  // so the AudioContext is still the one created inside the gesture.
   useEffect(() => {
     if (pendingStartRef.current && engineState === 'ready') {
       pendingStartRef.current = false;
-      void startRecording();
+      void startRecording(takePreparedCapture());
     }
-  }, [engineState, startRecording]);
+  }, [engineState, startRecording, takePreparedCapture]);
 
   // Cleanup on unmount: stop any live session; the engine stays cached.
   useEffect(() => {
@@ -1161,6 +1287,8 @@ export default function RecitationCoach({
       if (stallTimerRef.current) clearTimeout(stallTimerRef.current);
       startInFlightRef.current = false;
       pendingStartRef.current = false;
+      preparedCaptureRef.current?.release();
+      preparedCaptureRef.current = null;
       sessionRef.current?.dispose();
       sessionRef.current = null;
       stopAudio();
@@ -1635,6 +1763,9 @@ export default function RecitationCoach({
         <p role="alert" className="mt-4 rounded-lg border border-[#E5E7EB] bg-white px-3 py-2 text-sm text-[#1C2420]">
           {loadError}
         </p>
+      )}
+      {engineState === 'failed' && loadErrorDetail && !micError && (
+        <p className="mt-2 px-1 text-xs text-[#6B7280]">{loadErrorDetail}</p>
       )}
 
       {/* Controls: Listen, Hide, Next ayah, and the big round mic. */}
