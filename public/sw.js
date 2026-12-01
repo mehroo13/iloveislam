@@ -1,4 +1,4 @@
-// I Love Islam — Advanced Service Worker v3.0.7
+// I Love Islam — Advanced Service Worker v3.0.8
 // Offline-first PWA for the single-purpose Hifz app (rebrand 2026-11-21).
 //
 // Offline coach (§15.10): the coach model (Tilawa, hosted on tilawa.dev,
@@ -29,12 +29,21 @@
 // /logo.svg, /logo.png, /logo2.png, /favicon.png, /icon-*.png and
 // /apple-touch-icon.png are all precached, so without this bump an
 // installed session would keep showing the old logo indefinitely.
-const CACHE_VERSION = 'hifz-v3.0.7';
-const STATIC_CACHE = 'hifz-static-v9';
-const DYNAMIC_CACHE = 'hifz-dynamic-v9';
-const API_CACHE = 'hifz-api-v9';
-const IMAGE_CACHE = 'hifz-images-v9';
-const MODEL_CACHE = 'hifz-model-v9';
+//
+// v3.0.8 (2026-12-01): cache names bumped v9 → v10, same reason — the
+// audio bypass below must reach resumed PWA sessions too. Audio/media
+// requests are no longer intercepted at all: the old default branch
+// routed recitation MP3s (verses.quran.com, Range requests) through
+// staleWhileRevalidate, whose fetch() + synthetic-503 fallback turned
+// a slow/failed fetch into a format error on the <audio> element and
+// killed Listen/Play outright. Audio streams natively now and is
+// never cached. Logo precache entries unchanged.
+const CACHE_VERSION = 'hifz-v3.0.8';
+const STATIC_CACHE = 'hifz-static-v10';
+const DYNAMIC_CACHE = 'hifz-dynamic-v10';
+const API_CACHE = 'hifz-api-v10';
+const IMAGE_CACHE = 'hifz-images-v10';
+const MODEL_CACHE = 'hifz-model-v10';
 const OFFLINE_URL = '/offline.html';
 
 // ==================== CACHE STRATEGIES FOR THE HIFZ APP ====================
@@ -144,6 +153,22 @@ self.addEventListener('fetch', (event) => {
   if (url.hostname.includes('google-analytics') || url.hostname.includes('googletagmanager')) return;
   if (url.hostname.includes('pagead2.googlesyndication.com')) return;
   if (url.hostname.includes('doubleclick.net')) return;
+
+  // Audio / media — NEVER intercept. Recitation MP3s stream from
+  // verses.quran.com through the <audio> element (Range requests);
+  // routing them through the worker's fetch() + synthetic-503
+  // fallback turned a slow/failed fetch into a format error on the
+  // media element and killed Listen/Play outright (2026-12-01).
+  // Let the media pipeline fetch natively; audio is never cached.
+  if (
+    event.request.destination === 'audio' ||
+    event.request.destination === 'video' ||
+    event.request.headers.has('range') ||
+    url.hostname.includes('verses.quran.com') ||
+    url.hostname.includes('audio.qurancdn.com')
+  ) {
+    return;
+  }
 
   // Coach model files (Tilawa model + ONNX WASM) — Cache First, so the
   // coach works in airplane mode after the first download (§15.10).

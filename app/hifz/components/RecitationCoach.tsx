@@ -387,6 +387,10 @@ export default function RecitationCoach({
   const listenWordKeyRef = useRef<string | null>(null);
   // Listen (whole ayah) playback.
   const [playing, setPlaying] = useState(false);
+  // Listen failure, shown under the controls instead of failing
+  // silently (the old code swallowed play() rejections and the
+  // <audio> element had no error listener at all).
+  const [listenError, setListenError] = useState<string | null>(null);
 
   const [settings, setSettings] = useState<HifzSettings | null>(null);
   useEffect(() => {
@@ -458,20 +462,33 @@ export default function RecitationCoach({
     wordStopRef.current = null;
     setPlaying(false);
     setPlayingWordKey(null);
+    setListenError(null);
     listenWordKeyRef.current = null;
     setListenWordKey(null);
   }, []);
 
   const playAyahAudio = useCallback(() => {
     const audio = audioRef.current;
-    if (!current?.audioUrl || !audio) return;
+    if (!audio) return;
+    if (!current?.audioUrl) {
+      setListenError(t('coach.noListenAudio'));
+      return;
+    }
     stopAudio();
     audio.src = `${AUDIO_BASE}${current.audioUrl}`;
     // Reference audio plays at the Listen speed (Settings → Listening).
     audio.playbackRate = readListenSpeed();
     setPlaying(true);
-    audio.play().catch(() => setPlaying(false));
-  }, [current, stopAudio]);
+    // preload="none" never fetches on a bare src assignment — mirror
+    // playWord: force the fetch with load() so play() has bytes to
+    // play (the old code relied on play() alone and could sit silent
+    // with readyState 0).
+    audio.load();
+    audio.play().catch(() => {
+      setPlaying(false);
+      setListenError(t('coach.listenFailed'));
+    });
+  }, [current, stopAudio, t]);
 
   useEffect(() => {
     const audio = audioRef.current;
@@ -523,13 +540,27 @@ export default function RecitationCoach({
         }
       }
     };
+    // A failed MP3 load (network error, 503, CDN stall) fires here —
+    // previously nobody listened, so Listen failed silently.
+    const onError = () => {
+      // Ignore errors fired after stopAudio cleared the source.
+      if (!audio.getAttribute('src')) return;
+      setPlaying(false);
+      setPlayingWordKey(null);
+      wordStopRef.current = null;
+      listenWordKeyRef.current = null;
+      setListenWordKey(null);
+      setListenError(t('coach.listenFailed'));
+    };
     audio.addEventListener('ended', onEnded);
     audio.addEventListener('timeupdate', onTimeUpdate);
+    audio.addEventListener('error', onError);
     return () => {
       audio.removeEventListener('ended', onEnded);
       audio.removeEventListener('timeupdate', onTimeUpdate);
+      audio.removeEventListener('error', onError);
     };
-  }, []);
+  }, [t]);
 
   /* ---------------- offline ---------------- */
 
@@ -1487,12 +1518,15 @@ export default function RecitationCoach({
               // would name a word the user cannot see.
               (targetEngineIndex !== null && w.engineIndex === targetEngineIndex);
             if (!shown) {
+              // Hidden words render as invisible text — the same
+              // glyphs, so a peek changes nothing geometrically. The
+              // old width-estimated blank rules reflowed the ayah on
+              // every peek and pushed the mic button down under the
+              // user's finger (the "peek stops the mic" mis-tap).
               return (
-                <span
-                  key={key}
-                  className="hidden-word-rule"
-                  style={{ width: `${Math.max(1.2, w.display.length * 0.45)}em` }}
-                />
+                <span key={key} aria-hidden="true" className="invisible">
+                  {w.display}{' '}
+                </span>
               );
             }
             return (
@@ -1632,6 +1666,16 @@ export default function RecitationCoach({
               {nextLabel ?? 'Next ayah'}
             </button>
           </div>
+          {!current?.audioUrl && (
+            <p role="status" className="mt-3 max-w-md text-center text-sm text-[#5b6b62]">
+              {t('coach.noListenAudio')}
+            </p>
+          )}
+          {current?.audioUrl && listenError && (
+            <p role="alert" className="mt-3 max-w-md text-center text-sm text-[#1C2420]">
+              {listenError}
+            </p>
+          )}
           <button
             type="button"
             onClick={onMicTap}
