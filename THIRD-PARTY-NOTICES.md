@@ -49,6 +49,28 @@ regressed to 0.x, the microphone upgrade must stop.
 
 ## Silero VAD — silence / voice-activity detection
 
+- Wrapper: `@ricky0123/vad-web` **0.0.31** (installed 2026-12-01,
+  Phase 3) — ISC Licence. `package.json` declares `"license": "ISC"`;
+  the upstream repo LICENSE (master branch, read 2026-12-01) is ISC,
+  Copyright (c) 2022-present ricky0123. NOTE: the published npm
+  package ships NO LICENSE file — the ISC verdict rests on the
+  `package.json` field and that upstream LICENSE file. That same
+  upstream LICENSE also carries the MIT text for the Silero model
+  weights (see below).
+- Model weights (Silero VAD, **v5, pinned**): MIT Licence, Copyright
+  (c) 2020-present Silero Team — verified 2026-12-01 in the upstream
+  snakers4/silero-vad LICENSE (MIT) and in the vad-web repo LICENSE
+  ("The file silero_vad.onnx falls under the following license: MIT
+  License"). The pinned file is the v5 model shipped in the wrapper's
+  own `dist/` (`silero_vad_v5.onnx`, 2,327,524 bytes, sha256
+  2623a2953f6ff3d2c1e61740c6cdb7168133479b267dfef114a4a3cc5bdd788f),
+  copied verbatim to `public/vad/silero_vad_v5.onnx` and fetched
+  same-origin at take start — no CDN fetch, no CSP change. The ONNX
+  file itself carries no licence text (binary); byte-identity against
+  the upstream Silero release could NOT be verified (GitHub serves
+  the upstream file through LFS, so a raw download returns a pointer
+  page) — the pin is the wrapper-distributed file, whose licence is
+  covered by the two MIT texts above.
 - Model weights (Silero VAD, v5): MIT Licence.
   Permission is hereby granted, free of charge, to any person
   obtaining a copy of this software and associated documentation

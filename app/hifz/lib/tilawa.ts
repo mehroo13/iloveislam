@@ -672,6 +672,15 @@ interface TapBufferController {
    * unaffected.
    */
   stopTakeRecording(): TakeRecording | null;
+  /**
+   * Subscribe to the take's 16 kHz Int16 PCM blocks as they arrive
+   * (Phase 3, mic upgrade): the SAME audio Tilawa hears, fanned out
+   * to the Silero VAD hint (lib/silero-vad.ts) — a copy, never a
+   * second capture, and never a gate on the recognition stream.
+   * Returns an unsubscribe function. Listeners must not mutate the
+   * samples. Safe to call when there is no tap (no-op unsubscribe).
+   */
+  subscribePcm16(cb: (samples: Int16Array) => void): () => void;
   /** Abandon the tap (take never started / capture released). */
   discard(): void;
 }
@@ -717,6 +726,14 @@ function startTapBuffer(handle: PreparedMicrophone, context: AudioContext): TapB
   let recordedSamples = 0;
   let recordTruncated = false;
   const maxRecordedSamples = Math.floor((TAKE_RECORD_MAX_MS / 1000) * TAKE_SAMPLE_RATE);
+  /** Phase 3 VAD listeners: same 16 kHz PCM Tilawa hears (see subscribePcm16). */
+  const pcm16Listeners = new Set<(samples: Int16Array) => void>();
+  const subscribePcm16 = (cb: (samples: Int16Array) => void): (() => void) => {
+    pcm16Listeners.add(cb);
+    return () => {
+      pcm16Listeners.delete(cb);
+    };
+  };
   const disconnect = () => {
     if (node) {
       try { node.port.onmessage = null; } catch { /* ignore */ }
@@ -759,6 +776,18 @@ function startTapBuffer(handle: PreparedMicrophone, context: AudioContext): TapB
               recordedBlocks.push(Int16Array.from(takeRec));
               recordedSamples += takeRec.length;
               if (takeRec.length < rec.length) recordTruncated = true;
+              // Phase 3: the same 16 kHz PCM, fanned out to the Silero
+              // VAD hint. A listener throwing must never break the
+              // take recorder or the engine feed — each is guarded.
+              if (pcm16Listeners.size > 0) {
+                for (const cb of pcm16Listeners) {
+                  try {
+                    cb(rec);
+                  } catch {
+                    /* a hint listener never breaks the take */
+                  }
+                }
+              }
             }
           } else {
             recordTruncated = true;
@@ -831,8 +860,25 @@ function startTapBuffer(handle: PreparedMicrophone, context: AudioContext): TapB
     totalSamples = 0;
     recordedBlocks.length = 0;
     recordedSamples = 0;
+    pcm16Listeners.clear();
   };
-  return { elapsedMs, snapshot, stopTakeRecording, discard };
+  return { elapsedMs, snapshot, stopTakeRecording, subscribePcm16, discard };
+}
+
+/**
+ * Subscribe to a prepared capture's 16 kHz take PCM (Phase 3, mic
+ * upgrade) — the same audio Tilawa hears, for the Silero VAD hint
+ * only. Returns an unsubscribe function; a no-op when the capture
+ * has no tap buffer (file-driven session / unsupported worklet).
+ * The subscription ends with the take: the tap is discarded when
+ * the capture is released or the take stops, so callers must still
+ * unsubscribe on stop/abort to drop their VAD instance promptly.
+ */
+export function subscribeTakePcm16(
+  capture: PreparedMicCapture,
+  cb: (samples: Int16Array) => void,
+): () => void {
+  return tapBuffers.get(capture)?.subscribePcm16(cb) ?? (() => undefined);
 }
 
 /**

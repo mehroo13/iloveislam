@@ -70,6 +70,7 @@ import { saveSessionAudio } from '../lib/store';
 import { recordCoachSession } from '../lib/session-records';
 import { recordingFileName, type SharedRecording } from './ShareAudio';
 import MicLiveFeedback from './MicLiveFeedback';
+import SileroVadIndicator, { useSileroVadTake } from './SileroVadIndicator';
 import TakeReplay, { regionsForWords } from './TakeReplay';
 import {
   engineSupport,
@@ -398,6 +399,26 @@ export default function RecitationCoach({
   const [takePaused, setTakePaused] = useState(false);
   /** Live monitor for this take (null when no take is live). */
   const [monitor, setMonitor] = useState<MicMonitor | null>(null);
+  /**
+   * Silero VAD silence hint for this take (Phase 3): the
+   * "listening / paused" indicator + pause markers, fed the same
+   * 16 kHz PCM Tilawa hears. Hint only — it never stops a take.
+   */
+  const silero = useSileroVadTake();
+  /** Ref mirror of silero.detach, so clearLiveMonitor (deps []) can
+   * end the hint with the take (same pattern as stopMicRef in the
+   * reader). */
+  const sileroDetachRef = useRef<() => void>(() => undefined);
+  /** Ref mirror of silero.attach, so startRecording can start the
+   * hint without taking the per-render hook object into its deps. */
+  const sileroAttachRef = useRef<(capture: PreparedMicCapture) => void>(() => undefined);
+  // Ref mirrors are assigned in an effect, not during render (the
+  // react-hooks ref rule): the effect runs after every render, so
+  // the mirrors are fresh before any tap can use them.
+  useEffect(() => {
+    sileroDetachRef.current = silero.detach;
+    sileroAttachRef.current = silero.attach;
+  });
   /** This take's recording as a replayable WAV blob (Phase 2), or
    * null when there is none — see takeAudioNote for why. */
   const [takeAudio, setTakeAudio] = useState<SharedRecording | null>(null);
@@ -819,6 +840,8 @@ export default function RecitationCoach({
     }
     monitorRef.current = null;
     setMonitor(null);
+    // The silence hint ends with the take (stop / abort / retry).
+    sileroDetachRef.current();
   }, []);
 
   const abortLiveSession = useCallback(async () => {
@@ -1043,6 +1066,10 @@ export default function RecitationCoach({
       monitorRef.current = null;
       setMonitor(null);
     }
+    // Silence hint (Phase 3): same 16 kHz PCM Tilawa hears, via the
+    // worklet tap — no second capture, and a VAD failure can never
+    // break this take (the hint just hides itself).
+    sileroAttachRef.current(prepared);
     recordingStartRef.current = Date.now();
     setRecordingSecs(0);
     timerRef.current = setInterval(() => {
@@ -1912,6 +1939,10 @@ export default function RecitationCoach({
               floorDbRef={floorDbRef}
               voiceDetectedRef={voiceDetectedRef}
             />
+            {/* Silence hint (Phase 3): "listening / paused" from
+                Silero VAD on the same audio Tilawa hears. Hint only —
+                it never stops the take; Stop is still the user's. */}
+            <SileroVadIndicator state={silero.uiState} pauseCount={silero.pauseCount} />
             <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
               <button
                 type="button"

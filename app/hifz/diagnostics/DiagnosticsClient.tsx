@@ -43,6 +43,15 @@ import {
   type SessionResult,
 } from '../lib/tilawa';
 import { AdaptiveVad } from '../lib/vad';
+import {
+  LEVEL_WARNING_COPY,
+  LevelWarnings,
+  type LevelWarning,
+} from '../lib/mic-monitor';
+import {
+  qualityChecks,
+  type QualityCheck,
+} from '../lib/recording-quality';
 import { READER_POS_KEY } from '../lib/reader-position';
 import { useT } from '../lib/i18n';
 
@@ -196,13 +205,26 @@ export default function DiagnosticsClient() {
   // user gesture. The analyser then delivers nothing, whatever the mic
   // does, and the test must say so instead of reporting flat levels.
   const [ctxSuspended, setCtxSuspended] = useState(false);
+  /* ---- recording quality test (Phase 3, mic upgrade §4.4 row 5) ----
+     The capture test below already measures level / peak / VAD; the
+     quality checklist turns those measurements into pass / check
+     rows (lib/recording-quality.ts — pure, tested in Node). Live
+     warnings reuse the SAME LevelWarnings logic the coach and reader
+     show mid-take, so this page and the coach agree on what "too
+     loud" means. Nothing here is a score — see recording-quality.ts. */
+  const [clipFrames, setClipFrames] = useState(0);
+  const [noiseFloorDb, setNoiseFloorDb] = useState<number | null>(null);
+  const [trackSampleRate, setTrackSampleRate] = useState<number | null>(null);
+  const [liveWarnings, setLiveWarnings] = useState<LevelWarning[]>([]);
+  const warningsRef = useRef(new LevelWarnings());
+  const warningsKeyRef = useRef('');
 
   const streamRef = useRef<MediaStream | null>(null);
   const ctxRef = useRef<AudioContext | null>(null);
   const rafRef = useRef<number | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const vadRef = useRef<AdaptiveVad | null>(null);
-  const statsRef = useRef({ min: Infinity, max: -Infinity, peak: -120, frames: 0, lastUiAt: 0 });
+  const statsRef = useRef({ min: Infinity, max: -Infinity, peak: -120, frames: 0, lastUiAt: 0, clipFrames: 0, floorDb: null as number | null });
 
   /* ---- recognition engine test ---- */
   const [engineState, setEngineState] = useState<EngineState>('idle');
@@ -233,6 +255,10 @@ export default function DiagnosticsClient() {
     setTrackMuted(false);
     setTrackEnded(false);
     setCtxSuspended(false);
+    // The live warnings belong to the running test — a stopped test
+    // shows none (same as the coach's panel unmounting on stop).
+    setLiveWarnings([]);
+    warningsKeyRef.current = '';
   }, []);
 
   const stopEngineTest = useCallback(async () => {
@@ -300,7 +326,13 @@ export default function DiagnosticsClient() {
     setPeakDb(-120);
     setSpreadDb(0);
     setFramesSeen(0);
-    statsRef.current = { min: Infinity, max: -Infinity, peak: -120, frames: 0, lastUiAt: 0 };
+    setClipFrames(0);
+    setNoiseFloorDb(null);
+    setTrackSampleRate(null);
+    setLiveWarnings([]);
+    warningsRef.current = new LevelWarnings();
+    warningsKeyRef.current = '';
+    statsRef.current = { min: Infinity, max: -Infinity, peak: -120, frames: 0, lastUiAt: 0, clipFrames: 0, floorDb: null };
     vadRef.current = new AdaptiveVad();
 
     // 0. Create the AudioContext SYNCHRONOUSLY in this tap, BEFORE any
@@ -355,6 +387,7 @@ export default function DiagnosticsClient() {
     const track = stream.getAudioTracks()[0];
     if (track) {
       const settings = track.getSettings();
+      setTrackSampleRate(typeof settings.sampleRate === 'number' ? settings.sampleRate : null);
       setTrackInfo(
         `readyState=${track.readyState} · muted=${track.muted ? 'yes' : 'no'} · enabled=${track.enabled ? 'yes' : 'no'}` +
           (settings.deviceId ? ` · device=${settings.deviceId.slice(0, 8)}…` : '') +
@@ -406,16 +439,41 @@ export default function DiagnosticsClient() {
       lastAt = now;
       analyser.getFloatTimeDomainData(buf);
       let sum = 0;
-      for (let i = 0; i < buf.length; i++) sum += buf[i] * buf[i];
+      let framePeak = 0;
+      for (let i = 0; i < buf.length; i++) {
+        sum += buf[i] * buf[i];
+        const a = Math.abs(buf[i]);
+        if (a > framePeak) framePeak = a;
+      }
       const rms = Math.sqrt(sum / buf.length);
       const db = dbfs(rms);
+      // Peak of THIS frame, dBFS — the clipping check (Phase 3):
+      // a frame at/above -1 dBFS is clipping (same line as the live
+      // meter in the coach/reader, lib/mic-monitor.ts).
+      const framePeakDb = framePeak <= 0 ? -120 : Math.max(-120, 20 * Math.log10(framePeak));
       const s = statsRef.current;
       s.frames++;
       if (db > s.peak) s.peak = db;
       if (db < s.min) s.min = db;
       if (db > s.max) s.max = db;
-      const speaking = vadRef.current?.push(db, dtMs).speaking ?? false;
+      if (framePeakDb >= -1) s.clipFrames++;
+      const vadReading = vadRef.current?.push(db, dtMs);
+      const speaking = vadReading?.speaking ?? false;
+      if (vadReading) s.floorDb = vadReading.floorDb;
       if (speaking) setVoiceDetected(true);
+      // Live warnings — the SAME LevelWarnings logic the coach and
+      // reader show mid-take, fed the same way (MicLiveFeedback).
+      const live = warningsRef.current.update({
+        rmsDb: db,
+        peakDb: framePeakDb,
+        floorDb: vadReading?.floorDb ?? -60,
+        voiceDetected: vadReading?.voiceDetected ?? false,
+      });
+      const warningsKey = live.join(',');
+      if (warningsKey !== warningsKeyRef.current) {
+        warningsKeyRef.current = warningsKey;
+        setLiveWarnings(live);
+      }
       // Draw the real waveform.
       const canvas = canvasRef.current;
       const c2d = canvas?.getContext('2d');
@@ -442,6 +500,8 @@ export default function DiagnosticsClient() {
         setPeakDb(s.peak);
         setSpreadDb(s.max === -Infinity ? 0 : s.max - s.min);
         setFramesSeen(s.frames);
+        setClipFrames(s.clipFrames);
+        setNoiseFloorDb(s.floorDb);
         setVadSpeaking(speaking);
         setCtxState(ctx.state);
       }
@@ -620,6 +680,24 @@ export default function DiagnosticsClient() {
         ? 'Unsupported'
         : 'Not tested yet';
 
+  /* Recording quality test (Phase 3, mic upgrade §4.4 row 5): the
+     capture measurements above + the engine lock test, as one pass /
+     check list — no score, no grade (lib/recording-quality.ts). */
+  const quality: QualityCheck[] = qualityChecks({
+    framesSeen,
+    peakDb,
+    clipFrames,
+    floorDb: noiseFloorDb,
+    sampleRate,
+    trackSampleRate,
+    engineTested: engineResult !== null,
+    engineLocked: engineResult?.audioHealth.everLocked ?? false,
+    engineWordsFollowed: engineResult?.reachedCount ?? 0,
+  });
+  const qualityPassed = quality.filter((q) => q.status === 'pass').length;
+  const qualityToCheck = quality.filter((q) => q.status === 'check').length;
+  const qualityNotTested = quality.filter((q) => q.status === 'not-tested').length;
+
   return (
     <div className="space-y-6">
       {/* ---------- summary ---------- */}
@@ -775,10 +853,30 @@ export default function DiagnosticsClient() {
           aria-label={t('diag.waveformAria')}
           className="mt-4 h-24 w-full rounded-lg bg-[#FFFBF2] border border-[#E5E7EB]"
         />
+        {/* Live level meter (Phase 3): the same RMS bar the coach
+            shows mid-take, driven by the real mic level — never an
+            animation. Red at the clipping line, amber when loud. */}
+        <div className="mt-2 h-2 overflow-hidden rounded-full bg-[#E5E7EB]" aria-hidden="true">
+          <div
+            className="h-full rounded-full"
+            style={{
+              width: `${levelDb === null ? 0 : Math.max(0, Math.min(100, ((levelDb + 60) / 60) * 100))}%`,
+              backgroundColor: peakDb >= -1 ? '#DC2626' : (levelDb ?? -120) > -12 ? '#D97706' : '#1C2420',
+            }}
+          />
+        </div>
+        {liveWarnings.map((w) => (
+          <p key={w} role="alert" className="mt-1 text-center text-sm font-semibold text-[#1C2420]">
+            {LEVEL_WARNING_COPY[w]}
+          </p>
+        ))}
         <dl className="mt-3 space-y-1 text-sm">
           <div className="flex flex-wrap justify-between gap-2"><dt className="font-semibold">{t('diag.levelLive')}</dt><dd className="font-mono font-bold">{fmtDb(levelDb)}</dd></div>
           <div className="flex flex-wrap justify-between gap-2"><dt className="font-semibold">{t('diag.peakLevel')}</dt><dd className="font-mono">{fmtDb(peakDb === -120 ? null : peakDb)}</dd></div>
           <div className="flex flex-wrap justify-between gap-2"><dt className="font-semibold">{t('diag.levelRange')}</dt><dd className="font-mono">{spreadDb > 0 ? `${spreadDb.toFixed(1)} dB — ${spreadDb > 10 ? t('diag.levelsChangingSpeech') : t('diag.levelsBarely')}` : '—'}</dd></div>
+          <div className="flex flex-wrap justify-between gap-2"><dt className="font-semibold">{t('diag.clipping')}</dt><dd className="font-mono">{framesSeen === 0 ? '—' : clipFrames === 0 ? t('diag.noClipping') : t('diag.clippedFrames').replace('{n}', String(clipFrames))}</dd></div>
+          <div className="flex flex-wrap justify-between gap-2"><dt className="font-semibold">{t('diag.noiseFloor')}</dt><dd className="font-mono">{fmtDb(noiseFloorDb)}</dd></div>
+          <div className="flex flex-wrap justify-between gap-2"><dt className="font-semibold">{t('diag.sampleRate')}</dt><dd className="font-mono">{sampleRate === null ? '—' : `${sampleRate} Hz${trackSampleRate !== null && trackSampleRate !== sampleRate ? ` (mic: ${trackSampleRate} Hz)` : ''}`}</dd></div>
           <div className="flex flex-wrap justify-between gap-2"><dt className="font-semibold">{t('diag.vad')}</dt><dd>{vadSpeaking ? <Pill ok>{t('diag.speakingNow')}</Pill> : voiceDetected ? <Pill ok>{t('diag.heardSpeech')}</Pill> : <Pill warn>{t('diag.notDetected')}</Pill>}</dd></div>
           <div className="flex flex-wrap justify-between gap-2"><dt className="font-semibold">{t('diag.audioContext')}</dt><dd className="font-mono">{ctxState}{sampleRate ? ` · ${sampleRate} Hz` : ''}</dd></div>
           <div className="flex flex-wrap justify-between gap-2"><dt className="font-semibold">{t('diag.micTrack')}</dt><dd className="font-mono">{trackInfo}</dd></div>
@@ -860,6 +958,34 @@ export default function DiagnosticsClient() {
             )}
           </div>
         )}
+      </section>
+
+      {/* ---------- recording quality test ---------- */}
+      <section aria-label={t('diag.qualityTitle')} className="rounded-2xl bg-white border border-[#E5E7EB] p-4 sm:p-6 shadow-sm">
+        <h2 className="text-lg font-bold text-[#102E26]">{t('diag.qualityTitle')}</h2>
+        <p className="mt-1 text-sm text-[#5b6b62]">
+          {t('diag.qualityIntro')}
+        </p>
+        <p role="status" className="mt-3 text-sm font-semibold text-[#102E26]">
+          {t('diag.qualitySummary')
+            .replace('{passed}', String(qualityPassed))
+            .replace('{total}', String(quality.length))
+            .replace('{check}', String(qualityToCheck))
+            .replace('{untested}', String(qualityNotTested))}
+        </p>
+        <ul className="mt-3 space-y-3">
+          {quality.map((q) => (
+            <li key={q.id} className="flex flex-wrap items-start justify-between gap-2 border-t border-[#E5E7EB] pt-3 first:border-t-0 first:pt-0">
+              <div>
+                <p className="text-sm font-semibold text-[#102E26]">{q.label}</p>
+                <p className="mt-0.5 text-sm text-[#5b6b62]">{q.detail}</p>
+              </div>
+              {q.status === 'pass' ? <Pill ok>{t('diag.checkPass')}</Pill>
+                : q.status === 'check' ? <Pill warn>{t('diag.checkNeeded')}</Pill>
+                : <Pill warn>{t('diag.checkNotTested')}</Pill>}
+            </li>
+          ))}
+        </ul>
       </section>
 
       <p className="text-xs text-[#5b6b62]">
