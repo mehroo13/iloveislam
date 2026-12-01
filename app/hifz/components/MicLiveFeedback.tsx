@@ -160,16 +160,16 @@ export default function MicLiveFeedback({
       <canvas
         ref={canvasRef}
         aria-label={paused ? 'Paused waveform' : 'Live microphone waveform'}
-        className="h-16 w-full rounded-lg border border-[#E5E7EB] bg-white"
+        className="h-9 w-full rounded-lg border border-[#E5E7EB] bg-white"
       />
-      <div ref={barRef} className="mt-2 h-2 overflow-hidden rounded-full bg-[#E5E7EB]" aria-hidden="true">
+      <div ref={barRef} className="mt-1 h-1 overflow-hidden rounded-full bg-[#E5E7EB]" aria-hidden="true">
         <div ref={barFillRef} className="h-full rounded-full bg-[#1C2420]" style={{ width: '0%' }} />
       </div>
-      <p role="status" className="mt-1 text-center text-xs text-[#5b6b62]">
+      <p role="status" className="mt-0.5 text-center text-xs text-[#5b6b62]">
         {paused ? 'Paused — tap Resume to continue' : 'Live mic level'}
       </p>
       {warnings.map((w) => (
-        <p key={w} role="alert" className="mt-1 text-center text-sm font-semibold text-[#1C2420]">
+        <p key={w} role="alert" className="mt-0.5 text-center text-xs font-semibold text-[#1C2420]">
           {LEVEL_WARNING_COPY[w]}
         </p>
       ))}

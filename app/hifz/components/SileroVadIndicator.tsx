@@ -113,7 +113,7 @@ export default function SileroVadIndicator({
           ? 'Checking pauses…'
           : 'Listening…';
   return (
-    <p role="status" className="mt-2 flex items-center justify-center gap-2 text-center text-xs text-[#5b6b62]">
+    <p role="status" className="mt-1 flex items-center justify-center gap-2 text-center text-xs text-[#5b6b62]">
       <span aria-hidden="true" className={`inline-block h-2 w-2 rounded-full ${dot} ${state === 'speaking' ? 'animate-pulse' : ''}`} />
       <span>
         {label}

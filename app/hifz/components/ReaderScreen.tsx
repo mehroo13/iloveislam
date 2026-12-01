@@ -2743,15 +2743,43 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       return;
     }
     micWordsRef.current = new Map();
+    // The ayah he is actually on (visible/topmost ayah; Book mode:
+    // the page's first ayah, i.e. the passage head). The adapter
+    // floors the start anchor at the ayah BEFORE this one, so a lock
+    // onto the passage head can never become the anchor (H1).
+    const startAyah = (() => {
+      const vt = visibleTextRef.current;
+      if (vt?.ayah) {
+        const [s, a] = vt.ayah.split(':').map(Number);
+        if (Number.isFinite(s) && Number.isFinite(a)) return { surah: s, ayah: a };
+      }
+      return { surah: expected.surah, ayah: expected.fromAyah };
+    })();
+    // MID-PAGE FIX (2026-12-01): declare the session passage from the
+    // floor ayah — the ayah before the start ayah — not the page head.
+    // Tilawa is a sequential tracker: on a mid-page start it spent
+    // acquisition emitting positions for wrong (earlier) passages, and
+    // those off-passage spans were dropped, so the take never locked
+    // and scored `unclear`. Starting the declared passage at the floor
+    // ayah makes the tracker expect the words he is actually reciting.
+    // From the top the truncated passage IS the full passage (no
+    // change); a start ayah outside the passage (second surah on a
+    // two-surah page, stale topmost) keeps the full passage.
+    // `activeExpected` itself is untouched — Listen also uses it.
+    const startPos = expected.ayahs.findIndex(
+      (a) => a.surah === startAyah.surah && a.ayah === startAyah.ayah,
+    );
+    const sessionAyahs = startPos > 0 ? expected.ayahs.slice(startPos - 1) : expected.ayahs;
+    const sessionFromAyah = sessionAyahs[0].ayah;
     // TOKEN lists for this take's ayahs (see sessionExpectedTokensRef):
     // the engine speaks REF, the spans are TOKEN-numbered.
     sessionExpectedTokensRef.current = new Map(
-      expected.ayahs.map((a) => [`${a.surah}:${a.ayah}`, splitWords(a.text)]),
+      sessionAyahs.map((a) => [`${a.surah}:${a.ayah}`, splitWords(a.text)]),
     );
     micLevelRef.current = 0;
     micSessionMetaRef.current = {
       surah: expected.surah,
-      fromAyah: expected.fromAyah,
+      fromAyah: sessionFromAyah,
       toAyah: expected.toAyah,
     };
     setSpokenText('');
@@ -2777,21 +2805,14 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     try {
       session = engine.startSession({
       surah: expected.surah,
-      fromAyah: expected.fromAyah,
+      fromAyah: sessionFromAyah,
       toAyah: expected.toAyah,
-      expected: expected.ayahs,
-      // The ayah he is actually on (visible/topmost ayah; Book mode:
-      // the page's first ayah, i.e. the passage head). The adapter
+      expected: sessionAyahs,
+      // The ayah he is actually on (computed above); the adapter
       // floors the start anchor at the ayah BEFORE this one, so a lock
       // onto the passage head can never become the anchor (H1).
-      startAyah: (() => {
-        const vt = visibleTextRef.current;
-        if (vt?.ayah) {
-          const [s, a] = vt.ayah.split(':').map(Number);
-          if (Number.isFinite(s) && Number.isFinite(a)) return { surah: s, ayah: a };
-        }
-        return { surah: expected.surah, ayah: expected.fromAyah };
-      })(),
+      // With the truncated passage the floor ayah IS the passage head.
+      startAyah,
       onWord: (e: WordEvent) => {
         // Display key (TOKEN) for the span; `e.word` stays the REF
         // number everywhere else in this handler (word-numbering
@@ -5144,7 +5165,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
               take's AnalyserNode copy — never an animation. Pause /
               Resume keep the same take; Retry starts again. */}
           {micState === 'recording' && (
-            <div className="mb-3 w-[min(360px,calc(100vw-2rem))] rounded-2xl border border-[#E5E7EB] bg-white px-3 py-3 shadow-lg">
+            <div className="mb-3 w-[min(360px,calc(100vw-2rem))] rounded-2xl border border-[#E5E7EB] bg-white px-3 py-2 shadow-lg">
               <MicLiveFeedback
                 monitor={monitor}
                 paused={micPaused}
@@ -5156,12 +5177,12 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
                   Silero VAD on the same audio Tilawa hears. Hint
                   only — it never stops the take. */}
               <SileroVadIndicator state={silero.uiState} pauseCount={silero.pauseCount} />
-              <div className="mt-2 flex gap-2">
+              <div className="mt-1.5 flex gap-2">
                 <button
                   type="button"
                   onClick={() => void (micPaused ? resumeTake() : pauseTake())}
                   aria-label={micPaused ? 'Resume reciting' : 'Pause reciting'}
-                  className="h-10 flex-1 rounded-full border border-[#D1D5DB] bg-white text-[14px] font-bold"
+                  className="h-9 flex-1 rounded-full border border-[#D1D5DB] bg-white text-[13px] font-bold"
                   style={{ color: INK }}
                 >
                   {micPaused ? 'Resume' : 'Pause'}
@@ -5170,7 +5191,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
                   type="button"
                   onClick={() => void retryMic()}
                   aria-label="Retry this take"
-                  className="h-10 flex-1 rounded-full border border-[#D1D5DB] bg-white text-[14px] font-bold"
+                  className="h-9 flex-1 rounded-full border border-[#D1D5DB] bg-white text-[13px] font-bold"
                   style={{ color: INK }}
                 >
                   Retry

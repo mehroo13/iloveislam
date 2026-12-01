@@ -1907,7 +1907,7 @@ export default function RecitationCoach({
               from the take's AnalyserNode copy — never an animation.
               Pause/Resume keep the same take; Retry starts the ayah
               again without leaving the screen. */}
-          <div className="mt-3 flex flex-col items-center">
+          <div className="mt-2 flex flex-col items-center">
             <MicLiveFeedback
               monitor={monitor}
               paused={takePaused}
@@ -1919,12 +1919,12 @@ export default function RecitationCoach({
                 Silero VAD on the same audio Tilawa hears. Hint only —
                 it never stops the take; Stop is still the user's. */}
             <SileroVadIndicator state={silero.uiState} pauseCount={silero.pauseCount} />
-            <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+            <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
               <button
                 type="button"
                 onClick={() => void (takePaused ? resumeTake() : pauseTake())}
                 aria-label={takePaused ? 'Resume reciting' : 'Pause reciting'}
-                className="min-h-11 rounded-full border border-[#E5E7EB] bg-white px-5 py-2.5 text-sm font-semibold text-[#1C2420] hover:border-[#1C2420] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
+                className="min-h-10 rounded-full border border-[#E5E7EB] bg-white px-4 py-2 text-sm font-semibold text-[#1C2420] hover:border-[#1C2420] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
               >
                 {takePaused ? 'Resume' : 'Pause'}
               </button>
@@ -1932,7 +1932,7 @@ export default function RecitationCoach({
                 type="button"
                 onClick={() => void retryTake()}
                 aria-label="Retry this ayah"
-                className="min-h-11 rounded-full border border-[#E5E7EB] bg-white px-5 py-2.5 text-sm font-semibold text-[#1C2420] hover:border-[#1C2420] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
+                className="min-h-10 rounded-full border border-[#E5E7EB] bg-white px-4 py-2 text-sm font-semibold text-[#1C2420] hover:border-[#1C2420] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
               >
                 Retry
               </button>

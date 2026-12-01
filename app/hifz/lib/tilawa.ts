@@ -1607,7 +1607,10 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
         flushPendingCheckerEvents();
       }
       if (ev.state === 'locked') {
-        everLocked = true;
+        // ON-PASSAGE locks only (2026-12-01): a wrong-passage lock
+        // during acquisition (idx undefined — the word is not in the
+        // declared passage) must not disable the short-ayah fallback.
+        if (idx !== undefined) everLocked = true;
         if (!firstLockLogged) {
           firstLockLogged = true;
           // `span` is the tracker's committed match ("words covered by
