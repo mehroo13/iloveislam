@@ -700,6 +700,14 @@ export default function MyProgressClient() {
   // 5-tab progress hub (Dashboard / Goals / Memorization / Activity /
   // Community), in the style of the Tarteel app screenshots.
   const [tab, setTab] = useState<ProgressTab>('dashboard');
+  // D4 (Memorize audit): "See my revision queue" must land ON the
+  // Revision due section, not the top of the Memorization tab. A plain
+  // #revision anchor cannot work on its own — the section only renders
+  // once the Memorization tab is active, so the browser's native
+  // anchor scroll fires before the section exists. Instead the
+  // request is held here and scrolled to in the effect below, after
+  // the tab switch has rendered the section.
+  const [scrollToId, setScrollToId] = useState<string | null>(null);
   // Signal from the Dashboard's START A NEW GOAL button: opens the
   // Goals tab's create form (GoalsClient watches this prop).
   const [goalsCreateSignal, setGoalsCreateSignal] = useState(0);
@@ -730,6 +738,13 @@ export default function MyProgressClient() {
         requested === 'goals' || requested === 'memorization' ||
         requested === 'activity' || requested === 'community' || requested === 'dashboard'
       ) setTab(requested);
+      // D4: a link to #revision (e.g. from the test summary) opens
+      // the Memorization tab AND scrolls to the Revision due section
+      // (id="revision"), even without ?tab= in the URL.
+      if (window.location.hash === '#revision') {
+        setTab('memorization');
+        setScrollToId('revision');
+      }
     } catch {
       /* ignore */
     }
@@ -745,6 +760,21 @@ export default function MyProgressClient() {
       setSwReady(false);
     }
   }, [reload]);
+
+  // D4: scroll to a requested section once its tab has rendered it.
+  // The Revision due section (id="revision") only exists while the
+  // Memorization tab is active, so the scroll waits for that tab.
+  // Instant (not smooth) so a link landing is already in place when
+  // the page settles. The request is cleared once the tab is active,
+  // whether or not the element was found — a stale id must not
+  // yank the page on a later, unrelated tab switch.
+  useEffect(() => {
+    if (!scrollToId) return;
+    if (tab !== 'memorization') return;
+    const el = document.getElementById(scrollToId);
+    if (el) el.scrollIntoView({ block: 'start' });
+    setScrollToId(null);
+  }, [tab, scrollToId]);
 
   // Badges (free achievements, §23): derived from stored progress. The
   // snapshot is computed BEFORE the loading branch so the badges render
@@ -1356,7 +1386,7 @@ export default function MyProgressClient() {
                 {peeked.length > 0 ? t('rb.dash.peekedDue').replace('{n}', String(peeked.length)) + ' ' : ''}
                 {due.length > 0 ? t('rb.dash.dueBySchedule').replace('{n}', String(due.length)) : ''}
               </p>
-              <button type="button" onClick={() => setTab('memorization')} className="mt-3 inline-block font-semibold text-[#1FA36B] underline">{t('rb.dash.seeRevision')} →</button>
+              <button type="button" onClick={() => { setTab('memorization'); setScrollToId('revision'); }} className="mt-3 inline-block font-semibold text-[#1FA36B] underline">{t('rb.dash.seeRevision')} →</button>
             </>
           ) : (
             <p className="mt-2 text-sm text-[#6B7280]">{t('rb.dash.nothingDue')}</p>

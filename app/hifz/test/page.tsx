@@ -7,7 +7,7 @@ import { SITE_URL } from '../lib/fetch';
 export const metadata: Metadata = {
   title: 'Test Mode — Exam-Style Recall Test | I Love Islam',
   description:
-    'Test your hifz like a teacher would: random ayahs from what you have memorised, Arabic hidden, no cue. Recite from memory and mark yourself honestly.',
+    'Test your hifz like a teacher would: random ayahs starting from what you have memorised, filled from the whole Quran when you have fewer memorised than the question count. Arabic hidden, no cue. Recite from memory and mark yourself honestly.',
   alternates: { canonical: `${SITE_URL}/hifz/test` },
   robots: { index: false, follow: true },
 };

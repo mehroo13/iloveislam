@@ -640,16 +640,19 @@ export default function TestClient() {
           // A clean recall fixes this ayah's earlier mistakes: history
           // is kept, flagged corrected, and it stops counting as a weak
           // spot (same rule as the coach's clean recitation).
+          // D3 (Memorize audit): only the ANCHOR ayah's mistakes are
+          // cleared. Test mistakes are logged against the anchor ayah
+          // only (see the miss branch above), but this used to clear
+          // every ayah in the question's span — so a correct 1:6–7
+          // wiped the 1:7 miss logged two questions earlier in the
+          // same test, and the done screen then said "Nothing missed
+          // on record" on the very screen that scored 4/5 with
+          // 1 mistake. A miss is fixed by reciting that ayah clean
+          // with the coach (as the summary itself says), not by a
+          // spanning question that merely includes it.
           let log = loadMistakes();
-          let changed = false;
-          for (let k = 0; k < q.span; k++) {
-            const nextLog = markMistakesCorrected(log, q.surah, q.ayah + k);
-            if (nextLog !== log) {
-              log = nextLog;
-              changed = true;
-            }
-          }
-          if (changed) saveMistakes(log);
+          const nextLog = markMistakesCorrected(log, q.surah, q.ayah);
+          if (nextLog !== log) saveMistakes(nextLog);
         }
       }
       if (!ok) setMistakesTotal((m) => m + 1);
@@ -773,7 +776,7 @@ export default function TestClient() {
               {t('test.takeAnother')}
             </button>
             <Link
-              href="/hifz/my-progress"
+              href="/hifz/my-progress?tab=memorization#revision"
               className="inline-flex min-h-11 items-center justify-center rounded-full border border-white/40 px-6 py-2.5 text-sm font-semibold text-white hover:bg-white/10"
             >
               {t('test.seeQueue')}
@@ -808,63 +811,46 @@ export default function TestClient() {
             })}
           </ul>
         </section>
-        {questions.some((_, i) => !results[i]) && (
-          <section aria-label={t('test.reviewMissedLabel')} className="rounded-2xl border border-[#DC2626]/40 bg-white p-5 shadow-sm sm:p-6">
-            <h2 className="text-lg font-bold text-[#102E26]">{t('test.reviewMissed')}</h2>
+        {/* One review list, one row per question (D3, Memorize audit):
+            the old screen had TWO lists — "Review the ones you missed"
+            plus the full per-question list — so a missed ayah appeared
+            twice and a 5-question test showed 6 rows. Missed rows are
+            still marked ✗ in red here, and the note below the heading
+            (shown when anything was missed) keeps the "recite it with
+            the coach" guidance. */}
+        <section aria-label={t('test.reviewMissedLabel')} className="rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-sm sm:p-6">
+          <h2 className="text-lg font-bold text-[#102E26]">{t('test.reviewAll')}</h2>
+          {questions.some((_, i) => !results[i]) && (
             <p className="mt-1 text-sm text-[#5b6b62]">
               {t('test.reviewMissedNote')}
             </p>
-            <ul className="mt-3 space-y-2">
-              {questions.map((q, i) => {
-                if (results[i]) return null;
-                const surah = getSurahById(q.surah);
-                return (
-                  <li
-                    key={`missed-${q.surah}:${q.ayah}`}
-                    className="flex flex-wrap items-center gap-2 rounded-xl border border-[#E5E7EB] px-4 py-3 text-sm"
-                  >
-                    <span className="font-bold text-[#DC2626]">{t('test.missed')}</span>
-                    <span>
-                      {surah ? surah.name : `Surah ${q.surah}`} {q.surah}:{q.ayah}
-                      {q.span > 1 ? `–${q.ayah + q.span - 1}` : ''}
-                    </span>
-                    <Link
-                      href={surah ? `/hifz/recite?surah=${surah.slug}&ayah=${q.ayah}&from=test` : '/hifz'}
-                      className="ml-auto font-semibold text-[#1FA36B] underline"
-                    >
-                      {t('test.reciteCoach')}
-                    </Link>
-                  </li>
-                );
-              })}
-            </ul>
-          </section>
-        )}
-        <ul className="space-y-2">
-          {questions.map((q, i) => {
-            const surah = getSurahById(q.surah);
-            return (
-              <li
-                key={`${q.surah}:${q.ayah}`}
-                className="flex flex-wrap items-center gap-2 rounded-xl border border-[#E5E7EB] bg-white px-4 py-3 text-sm shadow-sm"
-              >
-                <span className={results[i] ? 'font-bold text-[#16A34A]' : 'font-bold text-[#DC2626]'}>
-                  {results[i] ? t('test.correct') : t('test.missed')}
-                </span>
-                <span>
-                  {surah ? surah.name : `Surah ${q.surah}`} {q.surah}:{q.ayah}
-                  {q.span > 1 ? `–${q.ayah + q.span - 1}` : ''}
-                </span>
-                <Link
-                  href={surah ? `/hifz/recite?surah=${surah.slug}&ayah=${q.ayah}&from=test` : '/hifz'}
-                  className="ml-auto font-semibold text-[#1FA36B] underline"
+          )}
+          <ul className="mt-3 space-y-2">
+            {questions.map((q, i) => {
+              const surah = getSurahById(q.surah);
+              return (
+                <li
+                  key={`${q.surah}:${q.ayah}-${i}`}
+                  className="flex flex-wrap items-center gap-2 rounded-xl border border-[#E5E7EB] px-4 py-3 text-sm"
                 >
-                  {t('test.reciteCoach')}
-                </Link>
-              </li>
-            );
-          })}
-        </ul>
+                  <span className={results[i] ? 'font-bold text-[#16A34A]' : 'font-bold text-[#DC2626]'}>
+                    {results[i] ? t('test.correct') : t('test.missed')}
+                  </span>
+                  <span>
+                    {surah ? surah.name : `Surah ${q.surah}`} {q.surah}:{q.ayah}
+                    {q.span > 1 ? `–${q.ayah + q.span - 1}` : ''}
+                  </span>
+                  <Link
+                    href={surah ? `/hifz/recite?surah=${surah.slug}&ayah=${q.ayah}&from=test` : '/hifz'}
+                    className="ml-auto font-semibold text-[#1FA36B] underline"
+                  >
+                    {t('test.reciteCoach')}
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
       </div>
     );
   }

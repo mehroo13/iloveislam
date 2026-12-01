@@ -124,6 +124,10 @@ export default function MushafPageView({
   // Memorisation mode (§22, screenshot 4): words hidden as thin grey rules,
   // revealed word-by-word by peeking. ?memorize=1 opens the page hidden.
   const [hideVerses, setHideVerses] = useState(hideInitial);
+  // Memorize audit (2026-12-01): entered from Memorize via ?memorize=1,
+  // so "Go back" returns to /hifz/memorize instead of the mushaf index.
+  // Every other entry keeps the old destination (/hifz/mushaf).
+  const [fromMemorize, setFromMemorize] = useState(false);
   const [revealedCount, setRevealedCount] = useState(0);
   const [peekCount, setPeekCount] = useState(0);
   // Mistake-history marking (Tarteel row 17, §5.1): words the user has
@@ -359,7 +363,13 @@ export default function MushafPageView({
   useEffect(() => {
     try {
       const q = new URLSearchParams(window.location.search);
-      if (q.get('memorize') === '1') setHideVerses(true);
+      // ?memorize=1 is only ever linked from Memorize (the practice
+      // picker and the per-page "Practise hidden" rows), so it is
+      // exactly "entered from Memorize" — no from= param needed.
+      if (q.get('memorize') === '1') {
+        setHideVerses(true);
+        setFromMemorize(true);
+      }
       const raw = localStorage.getItem('ili_hifz_settings_v1');
       if (raw) {
         const parsed = JSON.parse(raw) as { mushafLines?: number; tajweedColors?: boolean };
@@ -459,9 +469,12 @@ export default function MushafPageView({
           back button at all — it goes to the continuous reader
           (/hifz/mushaf), the home surface this page is a sub-screen
           of. Not sticky: it scrolls away with the page, like the
-          back button on every other feature screen. */}
+          back button on every other feature screen. Memorize audit
+          (2026-12-01): when the page was entered from Memorize
+          (?memorize=1), "Go back" returns to /hifz/memorize instead,
+          so a practise session leads back to where it started. */}
       <div className="pb-2 pt-3">
-        <BackToReader href="/hifz/mushaf" />
+        <BackToReader href={fromMemorize ? '/hifz/memorize' : '/hifz/mushaf'} />
       </div>
       {/* Tarteel-clean top bar (sticky): hamburger | centre location
           pill | bookmark / search / settings. No gift icon (Premium
@@ -659,6 +672,39 @@ export default function MushafPageView({
         </div>
       </div>
 
+      {/* Peek controls while words are hidden — in the normal flow
+          directly under the page (D6, Memorize audit). They used to
+          float fixed at bottom-[152px], sitting on top of the
+          hidden-word rules mid-page at landing. In flow they can never
+          cover a line: at fit zoom on a phone the page is short, so
+          they sit just below it, still in reach. Same pills, same
+          styling, same handlers — only the positioning changed. */}
+      {hideVerses && (
+        <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+          <button
+            type="button"
+            onClick={peekNext}
+            aria-label={t('mpv.revealNextWord')}
+            className="min-h-11 rounded-full bg-white px-4 py-2 text-sm font-semibold text-[#111827] shadow-md ring-1 ring-[#FFB800] hover:bg-[#F3F4F6]"
+          >
+            {t('mpv.nextWord')}
+          </button>
+          <button
+            type="button"
+            onClick={peekRest}
+            aria-label={t('mpv.revealRestPage')}
+            className="min-h-11 rounded-full bg-white px-4 py-2 text-sm font-semibold text-[#111827] shadow-md ring-1 ring-[#FFB800] hover:bg-[#F3F4F6]"
+          >
+            {t('mpv.revealRest')}
+          </button>
+          <span className="rounded-full bg-white px-3 py-1 text-xs font-semibold text-[#6B7280] shadow-md ring-1 ring-[#E8EAED]">
+            {peekCount === 1
+              ? t('mpv.peekOne').replace('{n}', String(peekCount)).replace('{r}', String(revealedCount))
+              : t('mpv.peekMany').replace('{n}', String(peekCount)).replace('{r}', String(revealedCount))}
+          </span>
+        </div>
+      )}
+
       {/* Page turning — the single-page view has no swipe and the chapter
           sheet no longer carries Prev/Next, so the turn controls live
           under the page (and on ← / → keys, see below). Audit m2: the
@@ -713,36 +759,6 @@ export default function MushafPageView({
           {t('mushaf.go')}
         </button>
       </form>
-
-      {/* Peek controls while words are hidden — floating above the
-          bottom bar so they are always in reach. */}
-      {hideVerses && (
-        <div className="pointer-events-none fixed inset-x-0 bottom-[152px] z-40">
-          <div className="mx-auto flex w-fit max-w-[calc(100vw-1.5rem)] flex-wrap items-center justify-center gap-2 px-3">
-            <button
-              type="button"
-              onClick={peekNext}
-              aria-label={t('mpv.revealNextWord')}
-              className="pointer-events-auto min-h-11 rounded-full bg-white px-4 py-2 text-sm font-semibold text-[#111827] shadow-md ring-1 ring-[#FFB800] hover:bg-[#F3F4F6]"
-            >
-              {t('mpv.nextWord')}
-            </button>
-            <button
-              type="button"
-              onClick={peekRest}
-              aria-label={t('mpv.revealRestPage')}
-              className="pointer-events-auto min-h-11 rounded-full bg-white px-4 py-2 text-sm font-semibold text-[#111827] shadow-md ring-1 ring-[#FFB800] hover:bg-[#F3F4F6]"
-            >
-              {t('mpv.revealRest')}
-            </button>
-            <span className="rounded-full bg-white px-3 py-1 text-xs font-semibold text-[#6B7280] shadow-md ring-1 ring-[#E8EAED]">
-              {peekCount === 1
-                ? t('mpv.peekOne').replace('{n}', String(peekCount)).replace('{r}', String(revealedCount))
-                : t('mpv.peekMany').replace('{n}', String(peekCount)).replace('{r}', String(revealedCount))}
-            </span>
-          </div>
-        </div>
-      )}
 
       {/* Bottom bar: Mistakes / bookmarks / hide / practice modes + the big mic orb. */}
       <MushafBottomBar
