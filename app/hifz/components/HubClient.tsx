@@ -17,7 +17,7 @@ const MORE_LINKS: { href: string; labelKey: string; noteKey: string }[] = [
 ];
 
 const SUGGESTIONS: { href: string; labelKey: string; noteKey: string }[] = [
-  { href: '/hifz/plans', labelKey: 'hub.completeQuran', noteKey: 'hub.completeQuranNote' },
+  { href: '/hifz/goals?preset=complete-quran', labelKey: 'hub.completeQuran', noteKey: 'hub.completeQuranNote' },
   { href: '/hifz/goals?preset=kahf', labelKey: 'hub.kahf', noteKey: 'hub.kahfNote' },
   { href: '/hifz/juz-amma', labelKey: 'hub.juzAmma', noteKey: 'hub.juzAmmaNote' },
   { href: '/hifz/memorize', labelKey: 'hub.pageADay', noteKey: 'hub.pageADayNote' },

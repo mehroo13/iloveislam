@@ -294,8 +294,8 @@ export default function ReciteClient({
    *  'juz:<n>' (a Juz page) → back goes to that Juz page;
    *  'mistakes' (the mistakes overview / drill) → back goes to
    *  /hifz/mistakes; 'memorize', 'my-progress', 'test',
-   *  'challenges', 'plans', 'juz-amma', 'ayat-al-kursi', 'hub'
-   *  → back goes to that feature page; anything else / absent →
+   *  'challenges', 'plans', 'juz-amma', 'ayat-al-kursi', 'hub',
+   *  'goals' → back goes to that feature page; anything else / absent →
    *  back goes to the Features menu. */
   initialFrom?: string;
   /** ?word= 0-based spoken word rank to practise, from the mistakes
@@ -369,7 +369,7 @@ export default function ReciteClient({
   // from a practise / drill entry, the search results from a search
   // entry (`from=search:<query>`, URL-encoded by UnifiedSearch),
   // the feature page from a feature entry (memorize, my-progress,
-  // test, challenges, plans, juz-amma, ayat-al-kursi, hub), the
+  // test, challenges, plans, juz-amma, ayat-al-kursi, hub, goals), the
   // Features menu otherwise. The `from` value comes from the URL, so
   // only these exact shapes are honoured; anything else falls back
   // to the Features menu. href and label travel together — deriving
@@ -386,6 +386,7 @@ export default function ReciteClient({
     if (from === 'juz-amma') return { href: '/hifz/juz-amma', label: 'Back to Juz Amma' };
     if (from === 'ayat-al-kursi') return { href: '/hifz/ayat-al-kursi', label: 'Back to Ayat al-Kursi' };
     if (from === 'hub') return { href: '/hifz', label: 'Back to Hifz' };
+    if (from === 'goals') return { href: '/hifz/goals', label: 'Back to Goals' };
     if (from?.startsWith('search:')) {
       const raw = from.slice('search:'.length);
       try {

@@ -22,7 +22,7 @@ import { loadProgress, ayahsPractisedOn, localDateString, type HifzProgress } fr
 import { useT } from '../lib/i18n';
 // The goal store lives in lib/goals.ts (Phase 4) so the reader
 // dashboard writes the same shape to the same key.
-import { loadGoals, saveGoals, newGoalId, type Goal, type GoalAction } from '../lib/goals';
+import { loadGoals, saveGoals, newGoalId, GOALS_KEY, type Goal, type GoalAction } from '../lib/goals';
 import { setPageBackHandler } from './HifzShared';
 
 /**
@@ -31,15 +31,21 @@ import { setPageBackHandler } from './HifzShared';
  * cannot be measured (an old free-text range): the card says so honestly.
  */
 function rangeAyahKeys(range: string): string[] | null {
-  if (range.startsWith('Surah ')) {
-    const s = ALL_SURAHS.find((x) => x.name === range.slice(6));
+  // Defensive: old saves carry a parenthetical suffix, e.g.
+  // "Juz 30 (Amma)" — strip it before matching.
+  const clean = range.replace(/\s*\([^)]*\)\s*$/, '').trim();
+  if (clean.startsWith('Surah ')) {
+    const s = ALL_SURAHS.find((x) => x.name === clean.slice(6));
     if (!s) return null;
     const out: string[] = [];
     for (let a = 1; a <= s.ayahCount; a++) out.push(`${s.id}:${a}`);
     return out;
   }
-  if (range === 'Juz 30' || range === 'Juz 29') {
-    const j = getJuz(range === 'Juz 30' ? 30 : 29);
+  const juzMatch = /^Juz (\d+)$/.exec(clean);
+  if (juzMatch) {
+    const n = Number(juzMatch[1]);
+    if (!Number.isInteger(n) || n < 1 || n > 30) return null;
+    const j = getJuz(n);
     if (!j) return null;
     const out: string[] = [];
     for (const seg of j.segments) {
@@ -47,7 +53,7 @@ function rangeAyahKeys(range: string): string[] | null {
     }
     return out;
   }
-  if (range.startsWith('Whole Quran')) {
+  if (clean.startsWith('Whole Quran')) {
     const out: string[] = [];
     for (const s of ALL_SURAHS) {
       for (let a = 1; a <= s.ayahCount; a++) out.push(`${s.id}:${a}`);
@@ -81,7 +87,7 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
     { label: t('hub.completeQuran'), note: t('hub.completeQuranNote'), action: 'Recite', range: 'Whole Quran (114 surahs)', portion: '1 page a day', schedule: 'Every day' },
     { label: t('hub.kahf'), note: t('hub.kahfNote'), action: 'Recite', range: 'Surah Al-Kahf', portion: 'Whole surah', schedule: 'Every Friday' },
     { label: t('goal.reviewJuz30'), note: t('goal.reviewJuz30Note'), action: 'Review', range: 'Juz 30', portion: '5 ayahs a day', schedule: 'Every day' },
-    { label: t('goal.memoriseAmma'), note: t('goal.memoriseAmmaNote'), action: 'Memorize', range: 'Juz 30 (Amma)', portion: '1 surah a day', schedule: 'Every day' },
+    { label: t('goal.memoriseAmma'), note: t('goal.memoriseAmmaNote'), action: 'Memorize', range: 'Juz 30', portion: '1 surah a day', schedule: 'Every day' },
   ];
   // Stage 6 (§17): the six goal kinds from the brief, one tap each.
   // 'month-end' resolves to the last day of the current month at creation.
@@ -116,11 +122,21 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
     'league-imran': { name: t('chal.tplImranName'), action: 'Memorize', range: "Surah Ali 'Imran", portion: '1 page a day', schedule: 'Every day' },
     'daily-time': { name: t('chal.dailyTime'), action: 'Recite', range: 'Whole Quran (114 surahs)', portion: '1 page a day', schedule: 'Every day' },
     'daily-pages': { name: t('chal.dailyPages'), action: 'Recite', range: 'Whole Quran (114 surahs)', portion: '1 page a day', schedule: 'Every day' },
+    'complete-quran': { name: t('hub.completeQuran'), action: 'Recite', range: 'Whole Quran (114 surahs)', portion: '1 page a day', schedule: 'Every day' },
   };
   // G3: editing a goal reuses the create form, prefilled — a visible
   // Edit button, not swipe-only.
   const [editingId, setEditingId] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
+  // F5: Plan shape, Deadline, Reverse and Recurring live behind a
+  // "More options" disclosure, collapsed by default.
+  const [showMore, setShowMore] = useState(false);
+  // F4: the form sits far below the fold — scroll it into view when
+  // it opens (START tap, ?preset= landing, Edit).
+  const formRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (showCreate) formRef.current?.scrollIntoView({ block: 'start' });
+  }, [showCreate, editingId]);
   const [showArchived, setShowArchived] = useState(false);
   // m9: Delete goal asks first (same two-step pattern as delete-all).
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -152,6 +168,14 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
   useEffect(() => {
     const loaded = loadGoals();
     setGoals(loaded);
+    // F2: loadGoals() heals corrupted stored actions — save the healed
+    // list back once, so the stored data heals without a migration.
+    try {
+      const raw = localStorage.getItem(GOALS_KEY);
+      if (raw && JSON.stringify(JSON.parse(raw)) !== JSON.stringify(loaded)) saveGoals(loaded);
+    } catch {
+      /* a corrupt store stays healed in memory only */
+    }
     // Deep-link only: the create form opens when a suggestion preset
     // asked for it. It stays closed otherwise — even with no goals yet,
     // so the Goals tab shows the START A NEW GOAL card like Tarteel.
@@ -239,14 +263,17 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
   };
 
   const deleteGoal = (id: string) => {
+    setSavedMsg(null);
     setConfirmDeleteId(null);
     persist(goals.filter((g) => g.id !== id));
   };
 
   // G2: an explicit Complete control — marks the goal done and
   // archives it; Archived shows a "Completed" badge for it.
-  const markComplete = (id: string) =>
+  const markComplete = (id: string) => {
+    setSavedMsg(null);
     persist(goals.map((g) => (g.id === id ? { ...g, completed: true, archived: true } : g)));
+  };
 
   // G3: open the form prefilled with this goal's values.
   const startEdit = (g: Goal) => {
@@ -260,11 +287,16 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
     setReverse(g.reverse);
     setRecurring(g.recurring);
     setDeadline(g.deadline ?? '');
+    // Reveal the advanced fields when the goal actually uses one,
+    // so an edit never hides a setting the goal already has.
+    setShowMore(!!(g.deadline || g.reverse || !g.recurring || g.shape === 'portion'));
     setShowCreate(true);
   };
 
-  const setArchived = (id: string, archived: boolean) =>
+  const setArchived = (id: string, archived: boolean) => {
+    setSavedMsg(null);
     persist(goals.map((g) => (g.id === id ? { ...g, archived } : g)));
+  };
 
   const setReminder = (id: string, remind: boolean, remindTime?: string) => {
     persist(
@@ -276,12 +308,20 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
     );
   };
 
-  /** Daily plan preview: portion text + how many days the range needs. */
+  /** Daily plan preview: a real computed plan, not a promise. Flexible
+   *  goals WITH a deadline show ayahs-per-day from the range size;
+   *  flexible WITHOUT a deadline says so honestly. */
   const planPreview = () => {
     if (shape === 'flexible') {
-      return deadline
-        ? `${t('goal.planFlexibleDeadline')} ${deadline}.`
-        : t('goal.planFlexibleNoDeadline');
+      if (!deadline) return t('goal.planFlexibleNoDeadline');
+      const keys = rangeAyahKeys(range);
+      if (!keys) return t('goal.planFlexibleDeadlineNoRange').replace('{date}', deadline);
+      const todayDate = new Date();
+      todayDate.setHours(0, 0, 0, 0);
+      const end = new Date(`${deadline}T00:00:00`);
+      const daysLeft = Math.max(1, Math.ceil((end.getTime() - todayDate.getTime()) / 86400000));
+      const perDay = Math.max(1, Math.ceil(keys.length / daysLeft));
+      return t('goal.planFlexibleDeadline').replace('{n}', String(perDay)).replace('{date}', deadline);
     }
     return `${t('goal.planPortionA')} ${portion.toLowerCase()} ${t('goal.planPortionB')} ${schedule.toLowerCase()}.`;
   };
@@ -303,13 +343,15 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
   );
 
   /** Real progress for one goal: memorised / learning counts in its range,
-   *  and which of the last 7 days saw practice in that range. */
+   *  how many ayahs in the range have ever been practised (for Review
+   *  goals), and which of the last 7 days saw practice in that range. */
   const goalProgress = (g: Goal) => {
     const keys = rangeAyahKeys(g.range);
     if (!keys || !progress) return null;
     const keySet = new Set(keys);
     let memorised = 0;
     let learning = 0;
+    let practised = 0;
     const days = lastSevenDays();
     const practisedDays = new Set<string>();
     for (const [key, a] of Object.entries(progress.ayahs)) {
@@ -317,6 +359,7 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
       if (a.status === 'memorised') memorised += 1;
       else if (a.status === 'learning') learning += 1;
       if (a.lastPractised) {
+        practised += 1;
         const day = a.lastPractised.slice(0, 10);
         if (days.includes(day)) practisedDays.add(day);
       }
@@ -325,6 +368,7 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
       total: keys.length,
       memorised,
       learning,
+      practised,
       days: days.map((d) => ({ date: d, practised: practisedDays.has(d) })),
       practisedToday: practisedDays.has(today),
     };
@@ -354,15 +398,23 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
   /** One compact row for the Today's / Upcoming lists. */
   const GoalRow = ({ g }: { g: Goal }) => {
     const p = goalProgress(g);
-    const pct = p && p.total > 0 ? Math.round((p.memorised / p.total) * 100) : null;
+    // Review goals report reviewed counts, not memorised ones.
+    const done = p ? (g.action === 'Review' ? p.practised : p.memorised) : null;
+    const pct = p && p.total > 0 && done !== null ? Math.round((done / p.total) * 100) : null;
     return (
       <li className="flex flex-wrap items-center gap-2 rounded-xl bg-[#F4F5F7] px-3 py-2 text-sm">
         <span className="font-semibold text-[#111827]">{g.name}</span>
         <span className="text-[#6B7280]">
           {g.range} · {g.portion} · {g.schedule}
         </span>
-        {pct !== null && <span className="font-bold text-[#1FA36B]">{pct}% memorised</span>}
-        <Link href="/hifz/recite" className="ml-auto font-semibold text-[#1FA36B] underline">
+        {pct !== null && (
+          <span className="font-bold text-[#1FA36B]">
+            {g.action === 'Review'
+              ? t('rb.goals.pctReviewed').replace('{n}', String(pct))
+              : t('rb.goals.pctMemorised').replace('{n}', String(pct))}
+          </span>
+        )}
+        <Link href="/hifz/recite?from=goals" className="ml-auto font-semibold text-[#1FA36B] underline">
           {t('goal.practiseNow')}
         </Link>
       </li>
@@ -390,7 +442,7 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
             ))}
           </ul>
           <Link
-            href="/hifz/recite"
+            href="/hifz/recite?from=goals"
             className="mt-3 inline-block rounded-full bg-[#57D798] px-4 py-2 text-sm font-bold text-[#102E26] hover:brightness-105"
           >
             {t('goal.practiseNow')}
@@ -406,7 +458,12 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
           type="button"
           aria-expanded={showCreate}
           onClick={() => {
-            if (showCreate) setEditingId(null);
+            if (showCreate) {
+              setEditingId(null);
+            } else {
+              // Fresh create: advanced fields start collapsed.
+              setShowMore(false);
+            }
             setShowCreate((v) => !v);
           }}
           className="flex min-h-14 w-full items-center justify-center gap-3 rounded-2xl border border-[#E8EAED] bg-white px-4 py-3 text-sm font-bold text-[#111827] shadow-sm hover:border-[#1FA36B]"
@@ -434,7 +491,9 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
           <>
           {activeGoals.map((g) => {
             const p = goalProgress(g);
-            const pct = p && p.total > 0 ? Math.round((p.memorised / p.total) * 100) : null;
+            // Review goals report reviewed counts, not memorised ones.
+            const done = p ? (g.action === 'Review' ? p.practised : p.memorised) : null;
+            const pct = p && p.total > 0 && done !== null ? Math.round((done / p.total) * 100) : null;
             return (
               <article key={g.id} className="rounded-2xl border border-[#E8EAED] bg-white p-5 shadow-sm">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -451,16 +510,19 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
                 </p>
                 {p === null ? (
                   <p className="mt-3 text-sm text-[#6B7280]">
-                    Progress can&apos;t be measured for this range — it was saved before ranges
-                    were measured. Delete it and recreate it from a template to track it.
+                    {t('goal.unmeasurableRange')}
                   </p>
                 ) : (
                   <>
                     <div className="mt-3 flex flex-wrap items-baseline justify-between gap-2 text-sm">
                       <span className="font-semibold text-[#111827]">
-                        {p.total === 1
-                          ? t('rb.goals.memorisedOfOne').replace('{a}', String(p.memorised))
-                          : t('rb.goals.memorisedOf').replace('{a}', String(p.memorised)).replace('{b}', String(p.total))}
+                        {g.action === 'Review'
+                          ? p.total === 1
+                            ? t('rb.goals.reviewedOfOne').replace('{a}', String(p.practised))
+                            : t('rb.goals.reviewedOf').replace('{a}', String(p.practised)).replace('{b}', String(p.total))
+                          : p.total === 1
+                            ? t('rb.goals.memorisedOfOne').replace('{a}', String(p.memorised))
+                            : t('rb.goals.memorisedOf').replace('{a}', String(p.memorised)).replace('{b}', String(p.total))}
                         {p.learning > 0 ? ` · ${t('rb.list.nLearning').replace('{n}', String(p.learning))}` : ''}
                       </span>
                       <span className="font-bold text-[#1FA36B]">{pct}%</span>
@@ -509,7 +571,7 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
                 </div>
                 <div className="mt-3 flex flex-wrap gap-2">
                   <Link
-                    href="/hifz/recite"
+                    href="/hifz/recite?from=goals"
                     className="inline-flex min-h-11 items-center justify-center rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1FA36B]"
                   >
                     {t('goal.practiseNow')}
@@ -521,14 +583,14 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
                     onClick={() => startEdit(g)}
                     className="min-h-11 rounded-full border border-[#E8EAED] px-4 py-2 text-sm font-semibold hover:border-[#1FA36B]"
                   >
-                    Edit
+                    {t('goal.edit')}
                   </button>
                   <button
                     type="button"
                     onClick={() => markComplete(g.id)}
                     className="min-h-11 rounded-full border border-[#1FA36B] px-4 py-2 text-sm font-semibold text-[#1FA36B] hover:bg-[#E4FFF2]"
                   >
-                    Mark complete
+                    {t('goal.markComplete')}
                   </button>
                   <button
                     type="button"
@@ -628,7 +690,7 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
                 <li key={g.id} className="flex flex-wrap items-center gap-2 rounded-xl bg-[#F4F5F7] px-3 py-2 text-sm">
                   <span className="font-semibold text-[#111827]">{g.name}</span>
                   {g.completed && (
-                    <span className="rounded-full bg-[#E4FFF2] px-2 py-0.5 text-xs font-bold text-[#1FA36B]">Completed ✓</span>
+                    <span className="rounded-full bg-[#E4FFF2] px-2 py-0.5 text-xs font-bold text-[#1FA36B]">{t('goal.completedBadge')}</span>
                   )}
                   <span className="text-[#6B7280]">{g.range} · {g.portion} · {g.schedule}</span>
                   <span className="ml-auto flex gap-3">
@@ -659,6 +721,10 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
           used to hide behind the START A NEW GOAL button, so a new
           user on a fresh load could never discover them. The custom
           new-goal form + suggestions stay behind the button. */}
+      {/* F3: while editing, the form is the focus — templates and
+          suggestions stay hidden so a tap cannot create a second goal
+          mid-edit. */}
+      {!editingId && (
       <section aria-labelledby="templates-heading">
         <h2 id="templates-heading" className="text-xl font-bold text-[#111827]">{t('rb.goals.fromTemplate')}</h2>
         <p className="text-sm text-[#6B7280]">{t('rb.goals.oneTap')}</p>
@@ -682,11 +748,12 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
           ))}
         </div>
       </section>
+      )}
 
       {showCreate && (
         <>
       {/* New goal */}
-      <section aria-labelledby="new-heading" className="rounded-2xl border border-[#E8EAED] bg-white p-5 shadow-sm sm:p-6">
+      <section ref={formRef} aria-labelledby="new-heading" className="rounded-2xl border border-[#E8EAED] bg-white p-5 shadow-sm sm:p-6">
         <h2 id="new-heading" className="text-xl font-bold text-[#111827]">{editingId ? 'Edit goal' : t('hub.goalCta')}</h2>
         <p className="mt-1 text-sm text-[#6B7280]">{t('rb.goals.intentionNote')}</p>
         <div className="mt-4 space-y-4">
@@ -710,7 +777,7 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
               >
                 <option value="Memorize">{t('goal.memorize')}</option>
                 <option value="Review">{t('common.review')}</option>
-                <option value={t('common.recite')}>{t('common.recite')}</option>
+                <option value="Recite">{t('common.recite')}</option>
               </select>
             </label>
             <label className="block text-sm font-semibold">
@@ -723,13 +790,14 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
                 {ALL_SURAHS.map((s) => (
                   <option key={s.id} value={`Surah ${s.name}`}>Surah {s.name}</option>
                 ))}
-                <option value="Juz 30">{t('goal.juz30')}</option>
-                <option value="Juz 29">{t('goal.juz29')}</option>
+                {Array.from({ length: 30 }, (_, i) => i + 1).map((n) => (
+                  <option key={n} value={`Juz ${n}`}>Juz {n}</option>
+                ))}
                 <option value="Whole Quran (114 surahs)">{t('goal.wholeQuran')}</option>
               </select>
             </label>
             <label className="block text-sm font-semibold">
-              {t('goal.portion')}
+              {t('goal.dailyPortion')}
               <select
                 value={portion}
                 onChange={(e) => setPortion(e.target.value)}
@@ -756,47 +824,64 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
               </select>
             </label>
           </div>
-          <fieldset>
-            <legend className="text-sm font-semibold">{t('goal.planShape')}</legend>
-            <div className="mt-2 flex flex-wrap gap-2">
-              <button
-                type="button"
-                aria-pressed={shape === 'flexible'}
-                onClick={() => setShape('flexible')}
-                className={`min-h-11 rounded-full px-4 py-2 text-sm font-semibold ${shape === 'flexible' ? 'bg-[#102E26] text-white' : 'border border-[#E8EAED]'}`}
-              >
-                {t('goal.flexible')}
-              </button>
-              <button
-                type="button"
-                aria-pressed={shape === 'portion'}
-                onClick={() => setShape('portion')}
-                className={`min-h-11 rounded-full px-4 py-2 text-sm font-semibold ${shape === 'portion' ? 'bg-[#102E26] text-white' : 'border border-[#E8EAED]'}`}
-              >
-                {t('goal.fixedPortion')}
-              </button>
-            </div>
-          </fieldset>
-          {shape === 'flexible' && (
-            <label className="block text-sm font-semibold">
-              {t('goal.deadline')}
-              <input
-                type="date"
-                value={deadline}
-                onChange={(e) => setDeadline(e.target.value)}
-                className="mt-1 block rounded-lg border border-[#E8EAED] bg-[#F4F5F7] px-3 py-2.5 text-sm"
-              />
-            </label>
-          )}
-          <div className="flex flex-wrap gap-4">
-            <label className="flex items-center gap-2 text-sm font-semibold">
-              <input type="checkbox" checked={reverse} onChange={(e) => setReverse(e.target.checked)} />
-              {t('goal.reverse')}
-            </label>
-            <label className="flex items-center gap-2 text-sm font-semibold">
-              <input type="checkbox" checked={recurring} onChange={(e) => setRecurring(e.target.checked)} />
-              {t('goal.recurring')}
-            </label>
+          {/* F5: Plan shape, Deadline, Reverse and Recurring are advanced
+              — behind a disclosure, collapsed by default. The five
+              fields above are all a new goal needs. */}
+          <div>
+            <button
+              type="button"
+              aria-expanded={showMore}
+              onClick={() => setShowMore((v) => !v)}
+              className="text-sm font-semibold text-[#1FA36B] underline"
+            >
+              {t('goal.moreOptions')} {showMore ? '▴' : '▾'}
+            </button>
+            {showMore && (
+              <div className="mt-4 space-y-4">
+                <fieldset>
+                  <legend className="text-sm font-semibold">{t('goal.planShape')}</legend>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      aria-pressed={shape === 'flexible'}
+                      onClick={() => setShape('flexible')}
+                      className={`min-h-11 rounded-full px-4 py-2 text-sm font-semibold ${shape === 'flexible' ? 'bg-[#102E26] text-white' : 'border border-[#E8EAED]'}`}
+                    >
+                      {t('goal.flexible')}
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={shape === 'portion'}
+                      onClick={() => setShape('portion')}
+                      className={`min-h-11 rounded-full px-4 py-2 text-sm font-semibold ${shape === 'portion' ? 'bg-[#102E26] text-white' : 'border border-[#E8EAED]'}`}
+                    >
+                      {t('goal.fixedPortion')}
+                    </button>
+                  </div>
+                </fieldset>
+                {shape === 'flexible' && (
+                  <label className="block text-sm font-semibold">
+                    {t('goal.deadline')}
+                    <input
+                      type="date"
+                      value={deadline}
+                      onChange={(e) => setDeadline(e.target.value)}
+                      className="mt-1 block rounded-lg border border-[#E8EAED] bg-[#F4F5F7] px-3 py-2.5 text-sm"
+                    />
+                  </label>
+                )}
+                <div className="flex flex-wrap gap-4">
+                  <label className="flex items-center gap-2 text-sm font-semibold">
+                    <input type="checkbox" checked={reverse} onChange={(e) => setReverse(e.target.checked)} />
+                    {t('goal.reverse')}
+                  </label>
+                  <label className="flex items-center gap-2 text-sm font-semibold">
+                    <input type="checkbox" checked={recurring} onChange={(e) => setRecurring(e.target.checked)} />
+                    {t('goal.recurring')}
+                  </label>
+                </div>
+              </div>
+            )}
           </div>
           <p className="rounded-xl bg-[#E4FFF2] px-4 py-3 text-sm text-[#111827]">{planPreview()}</p>
           <button
@@ -805,12 +890,16 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
             disabled={!name.trim()}
             className="rounded-full bg-[#57D798] px-6 py-3 text-sm font-bold text-[#102E26] disabled:opacity-50"
           >
-            {editingId ? 'Save changes' : t('goal.saveGoal')}
+            {editingId ? t('goal.saveChanges') : t('goal.saveGoal')}
           </button>
+          {!name.trim() && (
+            <p className="text-sm text-[#6B7280]">{t('goal.nameHint')}</p>
+          )}
         </div>
       </section>
 
-      {/* Suggestions */}
+      {/* Suggestions — hidden while editing (F3), same as templates. */}
+      {!editingId && (
       <section aria-labelledby="sugg-heading">
         <h2 id="sugg-heading" className="text-xl font-bold text-[#111827]">{t('hub.suggestions')}</h2>
         <p className="text-sm text-[#6B7280]">{t('hub.suggestionsHint')}</p>
@@ -833,6 +922,7 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
           ))}
         </div>
       </section>
+      )}
         </>
       )}
 

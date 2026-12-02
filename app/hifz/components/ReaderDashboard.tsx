@@ -748,13 +748,22 @@ function GoalsTab({
     <>
       <StartGoalButton onNewGoal={onNewGoal} />
 
-      {/* Active — Phase 4: the saved goals as white cards. */}
+      {/* Full Goals page — the tab is the cut-down view; the page has
+          templates, the custom form and suggestions. */}
+      <p className="mt-3 text-[13px] font-semibold">
+        <Link href="/hifz/goals" style={{ color: '#1FA36B' }}>
+          Open full Goals page →
+        </Link>
+      </p>
+
+      {/* Active — Phase 4: the saved goals as white cards. Copy matches
+          the /hifz/goals page (rb.dash.activeDesc). */}
       <section className="mt-5">
         <h2 className="text-[17px] font-bold" style={{ color: INK }}>
           Active
         </h2>
         <p className="mt-1 text-[13px] leading-snug" style={{ color: MUTED }}>
-          Goals you are trying to complete. Tap Archive on a goal to move it here, or Delete to remove it.
+          Goals you are trying to complete. Tap Edit on a goal to change it, Mark complete when it is done, or Archive or Delete it.
         </p>
         <div className="mt-3 border-t border-[#E5E7EB]" />
         {active.length > 0 && (
@@ -793,17 +802,6 @@ function GoalsTab({
             ))}
           </div>
         )}
-      </section>
-
-      {/* Upcoming goals — the goal model has no scheduled/future
-          goals, so this is honestly empty until that exists. */}
-      <section className="mt-4">
-        <h3 className="text-[11px] font-bold tracking-wide" style={{ color: INK }}>
-          UPCOMING GOALS
-        </h3>
-        <div className="mt-2 flex h-11 items-center justify-center rounded-xl border border-[#E5E7EB] bg-white text-[15px] shadow-[0_1px_3px_rgba(0,0,0,0.05)]" style={{ color: INK }}>
-          None
-        </div>
       </section>
 
       {/* Archived — only goals the user actually archived. */}

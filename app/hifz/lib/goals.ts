@@ -44,13 +44,38 @@ export interface Goal {
 
 export const GOALS_KEY = 'ili_goals_v1';
 
-/** All stored goals, newest first. Never throws. */
+/** Translations of "Recite" that were once stored as the goal action
+ *  (the old Action select used the translated word as the option
+ *  value — see GoalsClient F1). Any stored action matching one of
+ *  these heals to 'Recite' on load. */
+const RECITE_TRANSLATIONS = new Set([
+  'رتّل', // ar — common.recite
+  'تلاوت کریں', // ur
+  'Réciter', // fr
+  'Baca', // id + ms
+  'Читать', // ru
+  'पढ़ें', // hi
+]);
+
+/** Heal a stored action to a valid GoalAction. Anything that is not a
+ *  known action heals to 'Memorize' (the default) rather than leaking
+ *  a foreign string into badges, filters and the edit form. */
+export function normalizeGoalAction(value: unknown): GoalAction {
+  if (value === 'Memorize' || value === 'Review' || value === 'Recite') return value;
+  if (typeof value === 'string' && RECITE_TRANSLATIONS.has(value)) return 'Recite';
+  return 'Memorize';
+}
+
+/** All stored goals, newest first. Never throws. Stored actions are
+ *  healed on load (see normalizeGoalAction) — pure: callers that want
+ *  the healed list persisted must save it back themselves. */
 export function loadGoals(): Goal[] {
   try {
     const raw = localStorage.getItem(GOALS_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as Goal[];
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((g) => ({ ...g, action: normalizeGoalAction(g.action) }));
   } catch {
     return [];
   }
