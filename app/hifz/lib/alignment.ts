@@ -101,7 +101,7 @@ const FORMAT_CONTROLS_RE = /[\u200B-\u200F\uFEFF]/g;
  * True when a display token carries no spoken word: it normalises to
  * nothing — a standalone pause mark / Quranic mark (e.g. U+06D9 "ۙ",
  * U+06DA "ۚ", both inside DIACRITIC_RE's U+06D6–U+06ED range) or pure
- * punctuation. Tilawa's reference (ref-v2, the engine's own word list)
+ * punctuation. Tilawa's reference (ref-v3, the engine's own word list)
  * has no such token — 1:7 is 9 words there, 2:2 is 7, 18:56 is 18 —
  * so the engine never observes one. Keeping it in a word list shifts
  * every later word by one in every mapping that counts words (display
