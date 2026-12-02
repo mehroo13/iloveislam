@@ -34,8 +34,13 @@ import { API } from '../../quran/lib';
 import {
   AUDIBLE_DBFS,
   engineSupport,
+  engineWarmupState,
+  getSelectedMicDeviceId,
   loadEngine,
+  releaseEngine,
   SILENT_DBFS,
+  stageLabel,
+  warmupSession,
   warmWebModule,
   type EngineLoadProgress,
   type PreparedMicCapture,
@@ -43,6 +48,7 @@ import {
   type RecitationSession,
   type SessionResult,
 } from '../lib/tilawa';
+import MicDevicePicker from '../components/MicDevicePicker';
 import { AdaptiveVad } from '../lib/vad';
 import {
   CLIP_PEAK_DBFS,
@@ -53,7 +59,6 @@ import {
 import {
   MIC_LOAD_ERROR,
   MIC_START_ERROR,
-  MIC_UNAVAILABLE_ERROR,
   micProblemForError,
   micProblemMessage,
 } from '../lib/mic-permission';
@@ -131,9 +136,10 @@ function dbfs(rms: number): number {
  * "run the test again" next step.
  */
 function engineMicError(err: unknown): string {
+  // Mic round 2, capture job: always show the next step with the
+  // message — the old code showed it only for 'unknown'.
   const { problem, nextStep } = micProblemForError(err);
-  if (problem === 'unknown') return `${MIC_UNAVAILABLE_ERROR} ${nextStep}`;
-  return micProblemMessage(problem);
+  return `${micProblemMessage(problem)} ${nextStep}`;
 }
 
 function fmtDb(db: number | null): string {
@@ -255,9 +261,20 @@ export default function DiagnosticsClient() {
   const [engineInfo, setEngineInfo] = useState<string | null>(null);
   const [engineLive, setEngineLive] = useState<string | null>(null);
   const [engineResult, setEngineResult] = useState<SessionResult | null>(null);
+  /**
+   * fromCache per load stage (mic round 2, Job 0): the last reported
+   * fromCache value for each stage — the final one is the truthful
+   * one (during a download the engine reports fromCache: false).
+   */
+  const [engineFromCache, setEngineFromCache] = useState<Record<string, boolean>>({});
+  /** ONNX backend + provider fallbacks (mic round 2, Job 0). */
+  const [engineBackend, setEngineBackend] = useState<string | null>(null);
+  const [engineFallbacks, setEngineFallbacks] = useState<string[]>([]);
   const engineRef = useRef<RecitationEngine | null>(null);
   const engineSessionRef = useRef<RecitationSession | null>(null);
   const engineTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  /** Whether the tracker is holding (re-acquiring) right now. */
+  const engineHoldingRef = useRef(false);
 
   /* ---- stop everything (shared by Stop buttons + unmount) ---- */
   const stopMicTest = useCallback(() => {
@@ -308,6 +325,10 @@ export default function DiagnosticsClient() {
       if (engineTimerRef.current) clearInterval(engineTimerRef.current);
       engineSessionRef.current?.dispose();
       engineSessionRef.current = null;
+      // Mic round 2, Job 1: refcounted release, not unload — the
+      // shared engine lives until pagehide.
+      engineRef.current = null;
+      releaseEngine();
     },
     [stopMicTest],
   );
@@ -386,10 +407,23 @@ export default function DiagnosticsClient() {
       setPermission('unknown');
     }
 
-    // 2. Open the mic (same constraints as the coach).
+    // 2. Open the mic (same constraints as the coach — and the
+    //    selected device when the user picked one, capture job).
     let stream: MediaStream;
     try {
-      stream = await navigator.mediaDevices.getUserMedia(MIC_CONSTRAINTS);
+      const selectedDevice = getSelectedMicDeviceId();
+      const constraints: MediaStreamConstraints = selectedDevice
+        ? {
+            audio: {
+              channelCount: 1,
+              echoCancellation: false,
+              noiseSuppression: false,
+              autoGainControl: false,
+              deviceId: { exact: selectedDevice },
+            },
+          }
+        : MIC_CONSTRAINTS;
+      stream = await navigator.mediaDevices.getUserMedia(constraints);
     } catch (err) {
       // The context created above is no longer needed — close it so a
       // denied test does not leave a live AudioContext behind.
@@ -551,6 +585,7 @@ export default function DiagnosticsClient() {
     setEngineState('loading');
     setEngineError(null);
     setEngineProgress(null);
+    setEngineFromCache({});
     // Last load stage, for the failure log below (same pattern as the
     // coach, 2026-12-01; Phase 1: the old code discarded the error).
     let lastStage: string | null = null;
@@ -560,10 +595,18 @@ export default function DiagnosticsClient() {
         onProgress: (p) => {
           lastStage = p.stage;
           setEngineProgress(p);
+          setEngineFromCache((prev) => ({ ...prev, [p.stage]: p.fromCache }));
         },
       });
       engineRef.current = engine;
       setEngineInfo(t('diag.modelInfo').replace('{model}', engine.modelId).replace('{tier}', engine.tier));
+      setEngineBackend(engine.backend);
+      setEngineFallbacks(engine.fallbacks);
+      // Mic round 2, Job 1: warm the first session after load (the
+      // shared loadEngine() already warms before resolving, so this
+      // is an idempotent no-op — kept explicit so Diagnostics does
+      // not depend on that implicitly).
+      warmupSession(engine);
       setEngineState('ready');
     } catch (err) {
       const stage = lastStage ?? 'unknown';
@@ -633,6 +676,13 @@ export default function DiagnosticsClient() {
     // reject unhandled and leak the prepared capture — the exact crash
     // the coach was guarded against on 2026-12-01. Guard it the same
     // way (Phase 1).
+    //
+    // Mic round 2, Job 1: name the wait + yield a paint first, so
+    // "Preparing recognition engine…" actually shows before the main
+    // thread blocks. Job 0: log which warm-up path this test used.
+    console.log('[Diagnostics] test-start:', JSON.stringify({ warmup: engineWarmupState() }));
+    setEngineLive('Preparing recognition engine…');
+    await new Promise((r) => setTimeout(r, 0));
     let session: RecitationSession;
     try {
       session = engine.startSession({
@@ -641,6 +691,9 @@ export default function DiagnosticsClient() {
         toAyah: 1,
         expected: [{ surah: 1, ayah: 1, text }],
         onTrackerState: (s) => setEngineLive((prev) => (prev?.startsWith('Tracker:') ? prev : `Tracker: ${s}`)),
+        onTrackerHold: (holding) => {
+          engineHoldingRef.current = holding;
+        },
       });
     } catch (err) {
       // listen() was never called, so this test still owns the capture
@@ -670,7 +723,10 @@ export default function DiagnosticsClient() {
           .replace('{db}', h.maxLevelDb.toFixed(0))
           .replace('{ev}', String(h.positionEvents))
           .replace('{locked}', h.everLocked ? t('diag.locked') : t('diag.notLockedYet'))
-          .replace('{heard}', h.everAudible ? t('diag.voiceHeard') : t('diag.noVoiceYet')),
+          .replace('{heard}', h.everAudible ? t('diag.voiceHeard') : t('diag.noVoiceYet'))
+          // Mic round 2, Job 0: surface a tracker hold ("Finding your
+          // place…", not an error) instead of a frozen "Listening".
+          + (engineHoldingRef.current ? ' · Finding your place…' : ''),
       );
     }, 500);
   }, []);
@@ -914,12 +970,30 @@ export default function DiagnosticsClient() {
         )}
         {engineState === 'loading' && engineProgress && (
           <p role="status" className="mt-4 text-sm font-semibold">
-            {t('diag.loadingEngine')} {engineProgress.stage} {Math.round(engineProgress.fraction * 100)}%
+            {stageLabel(engineProgress.stage)}… {Math.round(engineProgress.fraction * 100)}%
             {engineProgress.fromCache ? ` ${t('diag.fromCache')}` : ''}
           </p>
         )}
         {engineError && <p role="alert" className="mt-3 rounded-lg bg-[#FFFBF2] border border-[#E5E7EB] px-3 py-2 text-sm">{engineError}</p>}
         {engineInfo && <p className="mt-3 text-sm text-[#5b6b62]">{engineInfo}</p>}
+        {/* Mic round 2, Job 0: backend + fallbacks were never displayed
+            anywhere; fromCache per stage is the honest load record. */}
+        {engineBackend && (
+          <p className="mt-1 text-sm text-[#5b6b62]">
+            Backend: {engineBackend}
+            {engineFallbacks.length > 0 ? ` · fallbacks: ${engineFallbacks.join('; ')}` : ' · no fallbacks'}
+            {Object.keys(engineFromCache).length > 0
+              ? ` · from this device: ${Object.entries(engineFromCache).filter(([, v]) => v).map(([k]) => k).join(', ') || 'none'}`
+              : ''}
+          </p>
+        )}
+        {engineState === 'ready' && (
+          <p className="mt-1 text-sm font-semibold text-[#102E26]">Ready to recite</p>
+        )}
+        {/* Mic round 2, capture job: optional mic picker — the
+            capture test below opens the picked device, so the test
+            measures the mic the user actually recites with. */}
+        <MicDevicePicker className="mt-3 flex flex-col items-start gap-1 text-xs text-[#5b6b62]" />
         {(engineState === 'ready' || engineState === 'listening') && (
           <div className="mt-4 flex flex-wrap gap-2">
             {engineState === 'ready' ? (
@@ -951,6 +1025,17 @@ export default function DiagnosticsClient() {
               {t('diag.micHeardAudio').replace('{v}', engineResult.micHeardAudio ? t('diag.yes') : t('diag.no'))} ·{' '}
               {t('diag.loudestLevel').replace('{db}', engineResult.audioHealth.maxLevelDb.toFixed(0))} ·{' '}
               {(engineResult.durationMs / 1000).toFixed(1)}s
+            </p>
+            {/* Mic round 2, Jobs 0/3: first-lock detail + latency splits
+                + anchor, in the UI instead of console-only. */}
+            <p className="mt-1 font-mono text-xs">
+              First lock: {engineResult.firstLock
+                ? `${engineResult.firstLock.span ?? '—'} · per ${engineResult.firstLock.spanPer ?? '—'} · conf ${engineResult.firstLock.spanConf ?? '—'} · ${engineResult.firstLock.wordsBefore ?? '—'} words before`
+                : 'never locked'}
+              {' · '}Anchor: {engineResult.anchorKey ?? '—'} (index {engineResult.anchorIndex ?? '—'})
+              {' · '}Tap → first sample: {engineResult.latency?.tapToFirstSampleMs ?? '—'} ms
+              {' · '}First sample → first lock: {engineResult.latency?.firstSampleToFirstLockMs ?? '—'} ms
+              {' · '}Tap → listen: {engineResult.latency?.tapToListenMs ?? '—'} ms
             </p>
             {engineResult.noSpeech && engineResult.micHeardAudio ? (
               <p role="alert" className="mt-2 font-semibold">

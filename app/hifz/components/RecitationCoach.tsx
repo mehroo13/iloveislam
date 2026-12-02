@@ -11,8 +11,9 @@
  *
  * ENGINE: Tilawa (`@tilawa/core`, MIT, on-device) via
  * app/hifz/lib/tilawa.ts — reused exactly as-is. Audio is processed
- * on-device and never uploaded. The model download is user-initiated:
- * `loadEngine()` runs only after the mic is tapped.
+ * on-device and never uploaded. The engine pre-warms in the background
+ * after mount (mic round 2, Job 1 — it used to load only after the mic
+ * was tapped); the model still downloads on first use.
  *
  * FEEDBACK HONESTY: word accuracy only, never tajweed, never a
  * percentage grade — the result is a count ("17 of 19 words right").
@@ -70,14 +71,17 @@ import { saveSessionAudio } from '../lib/store';
 import { recordCoachSession } from '../lib/session-records';
 import { recordingFileName, type SharedRecording } from './ShareAudio';
 import MicLiveFeedback from './MicLiveFeedback';
+import MicDevicePicker from './MicDevicePicker';
 import SileroVadIndicator, { useSileroVadTake } from './SileroVadIndicator';
 import TakeReplay, { regionsForWords } from './TakeReplay';
 import {
   engineSupport,
+  engineWarmupState,
   loadEngine,
   prepareMicrophoneStandalone,
+  releaseEngine,
   SILENT_DBFS,
-  warmupSession,
+  stageLabel,
   warmWebModule,
   type EngineLoadProgress,
   type PreparedMicCapture,
@@ -368,6 +372,15 @@ export default function RecitationCoach({
   // verbatim in small text under it (2026-12-01).
   const [loadErrorDetail, setLoadErrorDetail] = useState<string | null>(null);
   const [micState, setMicState] = useState<MicState>('idle');
+  /**
+   * True while startRecording is building the session (mic round 2,
+   * Job 1): the synchronous ~6 s first-session construction on a
+   * cold engine used to show as "Asking for the microphone…" — a
+   * wait for permission that was not happening. Now the status reads
+   * "Preparing recognition engine…" and a paint yield runs first so
+   * it actually paints before the main thread blocks.
+   */
+  const [preparingSession, setPreparingSession] = useState(false);
   const [micError, setMicError] = useState<string | null>(null);
   /** What to do next about the mic error (Phase 2 state machine). */
   const [micErrorNext, setMicErrorNext] = useState<string | null>(null);
@@ -441,6 +454,14 @@ export default function RecitationCoach({
   const engineRef = useRef<RecitationEngine | null>(null);
   const sessionRef = useRef<RecitationSession | null>(null);
   const loadAbortRef = useRef<AbortController | null>(null);
+  /** Synchronous loading guard (loadEngineNow's engineState closure
+   * can go stale between a background kick and a tap — the shared
+   * loadEngine() is idempotent, but this keeps one AbortController
+   * and one 'loading' transition). */
+  const engineLoadingRef = useRef(false);
+  /** Ref mirror of loadEngineNow, so the mount pre-warm kick can call
+   * the latest callback (same pattern as the silero mirrors). */
+  const loadEngineNowRef = useRef<() => Promise<void>>(async () => undefined);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   /** A mic tap that arrived while the engine was still loading: start
    *  the take as soon as the engine is ready. */
@@ -649,8 +670,34 @@ export default function RecitationCoach({
   // The old order awaited the engine first, so a cold first tap
   // prepared outside the gesture and the AudioContext stayed
   // suspended with zero frames reaching the model.
+  //
+  // Mic round 2, Job 1: pre-warm the ENGINE on mount too, mirroring
+  // the reader (first interaction, else idle callback, else 3 s) —
+  // the coach used to load only after a mic tap, so every cold coach
+  // tap paid the full download + ONNX init + session construction.
+  // loadEngine() now warms the first session before resolving, so
+  // 'ready' here means a take starts in ~0.16 s.
   useEffect(() => {
     void warmWebModule();
+    let started = false;
+    const kick = () => {
+      if (started) return;
+      started = true;
+      void loadEngineNowRef.current();
+    };
+    window.addEventListener('pointerdown', kick, { once: true });
+    let idleId: number | undefined;
+    let timer: number | undefined;
+    if (typeof window.requestIdleCallback === 'function') {
+      idleId = window.requestIdleCallback(() => kick(), { timeout: 8000 });
+    } else {
+      timer = window.setTimeout(kick, 3000);
+    }
+    return () => {
+      window.removeEventListener('pointerdown', kick);
+      if (idleId !== undefined) window.cancelIdleCallback(idleId);
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
   }, []);
 
   /** Take the tap-prepared capture out of its ref; the caller owns it. */
@@ -667,12 +714,13 @@ export default function RecitationCoach({
   }, []);
 
   const loadEngineNow = useCallback(async () => {
-    if (engineRef.current || engineState === 'loading') return;
+    if (engineRef.current || engineLoadingRef.current) return;
     const support = engineSupport();
     if (!support.supported) {
       setEngineState('unsupported');
       return;
     }
+    engineLoadingRef.current = true;
     const abort = new AbortController();
     loadAbortRef.current = abort;
     setEngineState('loading');
@@ -695,12 +743,22 @@ export default function RecitationCoach({
           setEngineLoadProgress(p);
         },
       });
+      // Cancelled while loading (the Cancel button): the shared
+      // engine may still have loaded for another screen — this
+      // screen simply does not adopt it.
+      if (abort.signal.aborted) {
+        engineLoadingRef.current = false;
+        setEngineState('idle');
+        setEngineLoadProgress(null);
+        return;
+      }
       engineRef.current = engine;
+      // Mic round 2, Job 1: the warm-up race is gone — loadEngine()
+      // chains warmupSession() BEFORE resolving, so 'ready' means
+      // the first real session starts fast. No setTimeout race here
+      // any more (the old code raced the throwaway warm-up against
+      // the pending-tap effect).
       setEngineState('ready');
-      // Mic-lag (2026-11-27): warm a throwaway session in the
-      // background — the first startSession of the page takes ~6 s,
-      // the second ~0.16 s. Deferred a tick so the tap paints first.
-      window.setTimeout(() => warmupSession(engine), 0);
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') {
         setEngineState('idle');
@@ -724,8 +782,17 @@ export default function RecitationCoach({
       // prepares fresh, in its own gesture).
       pendingStartRef.current = false;
       releasePreparedCapture();
+    } finally {
+      engineLoadingRef.current = false;
     }
-  }, [engineState, releasePreparedCapture]);
+  }, [releasePreparedCapture]);
+
+  // Ref mirror of loadEngineNow for the mount pre-warm kick (the
+  // effect runs after every render, so the mirror is fresh before
+  // any kick can use it — same pattern as the silero mirrors).
+  useEffect(() => {
+    loadEngineNowRef.current = loadEngineNow;
+  });
 
   const cancelLoad = useCallback(() => {
     loadAbortRef.current?.abort();
@@ -998,10 +1065,19 @@ export default function RecitationCoach({
     // in-flight flag and the still-owned capture, and say so honestly
     // (a session-construction failure is not a missing microphone,
     // so micErrorFor's copy would be wrong here).
+    //
+    // Mic round 2, Job 1: name the wait honestly — this is session
+    // construction, not microphone permission — and yield a paint
+    // first so the status actually shows before the main thread
+    // blocks. Job 0: log which warm-up path this take used.
+    console.log('[RecitationCoach] take-start:', JSON.stringify({ warmup: engineWarmupState() }));
+    setPreparingSession(true);
+    await new Promise((r) => setTimeout(r, 0));
     let session: RecitationSession;
     try {
       session = engine.startSession(sessionOpts);
     } catch (err) {
+      setPreparingSession(false);
       startInFlightRef.current = false;
       // listen() was never called, so this take still owns the
       // capture — release it rather than leaking a live mic stream.
@@ -1011,6 +1087,7 @@ export default function RecitationCoach({
       setMicError(MIC_START_ERROR);
       return;
     }
+    setPreparingSession(false);
     sessionRef.current = session;
     try {
       // listen() takes ownership of `prepared` — on failure it releases
@@ -1428,6 +1505,9 @@ export default function RecitationCoach({
   }, [engineState, startRecording, takePreparedCapture]);
 
   // Cleanup on unmount: stop any live session; the engine stays cached.
+  // Mic round 2, Job 1: the shared engine is refcounted, not unloaded
+  // — releaseEngine() drops this screen's ref; the engine itself
+  // lives until pagehide so the next screen starts warm.
   useEffect(() => {
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
@@ -1444,6 +1524,8 @@ export default function RecitationCoach({
       monitorRef.current = null;
       sessionRef.current?.dispose();
       sessionRef.current = null;
+      engineRef.current = null;
+      releaseEngine();
       stopAudio();
     };
   }, [stopAudio]);
@@ -1717,7 +1799,9 @@ export default function RecitationCoach({
             ? `Mic connected · ${timer}`
             : `Listening — recite the ayah · ${timer}`
     : micState === 'requesting'
-      ? 'Asking for the microphone…'
+      ? preparingSession
+        ? 'Preparing recognition engine…'
+        : 'Asking for the microphone…'
       : micState === 'checking'
         ? 'Checking what you said…'
         : null;
@@ -1945,7 +2029,8 @@ export default function RecitationCoach({
       {engineState === 'loading' && engineLoadProgress && !recording && (
         <div className="mt-4">
           <p role="status" className="text-sm font-semibold text-[#1C2420]">
-            Loading the checker… {Math.round(engineLoadProgress.fraction * 100)}%
+            {stageLabel(engineLoadProgress.stage)}… {Math.round(engineLoadProgress.fraction * 100)}%
+            {engineLoadProgress.fromCache ? ' — loaded from this device' : ''}
           </p>
           <div className="mt-2 h-1 overflow-hidden rounded-full bg-[#E5E7EB]" aria-hidden="true">
             <div className="h-full bg-[#1C2420]" style={{ width: `${Math.round(engineLoadProgress.fraction * 100)}%` }} />
@@ -2038,6 +2123,22 @@ export default function RecitationCoach({
           <p className="mt-2 text-sm font-semibold text-[#1C2420]">
             {recording ? 'Tap to stop' : engineState === 'loading' ? 'Loading…' : 'Tap the mic to recite'}
           </p>
+          {engineState === 'ready' && !recording && micState === 'idle' && (
+            <p className="mt-1 text-center text-xs text-[#5b6b62]">Ready to recite</p>
+          )}
+          {/* Mic round 2, capture job: optional mic picker (renders
+              nothing on a single-mic phone) + a link to the existing
+              Diagnostics quality test (volume / clipping / noise) —
+              the test itself is not duplicated here. */}
+          {!recording && <MicDevicePicker />}
+          {!recording && (
+            <p className="mt-1 text-center text-xs text-[#5b6b62]">
+              <Link href="/hifz/diagnostics" className="font-semibold underline">
+                Microphone check
+              </Link>{' '}
+              · volume, clipping and background noise
+            </p>
+          )}
           <p className="mt-1 text-center text-xs text-[#5b6b62]">
             Word accuracy only — this does not judge tajweed.
           </p>

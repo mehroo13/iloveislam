@@ -67,10 +67,11 @@ import { newCoachSessionId } from '../lib/session-records';
 import { AdaptiveVad } from '../lib/vad';
 import { MicMonitor } from '../lib/mic-monitor';
 import { encodeWavPcm16 } from '../lib/pcm-wav';
-import { micProblemForError, MIC_LOAD_ERROR, MIC_START_ERROR, MIC_UNAVAILABLE_ERROR, micProblemMessage } from '../lib/mic-permission';
+import { micProblemForError, MIC_LOAD_ERROR, MIC_START_ERROR, micProblemMessage } from '../lib/mic-permission';
 import { saveSessionAudio } from '../lib/store';
 import { recordingFileName, type SharedRecording } from './ShareAudio';
 import MicLiveFeedback from './MicLiveFeedback';
+import MicDevicePicker from './MicDevicePicker';
 import SileroVadIndicator, { useSileroVadTake } from './SileroVadIndicator';
 import TakeReplay, { regionsForWords } from './TakeReplay';
 import { useSyncUiPrefs, useT } from '../lib/i18n';
@@ -86,14 +87,19 @@ import { TAFSIR_KEY } from './AyahClient';
 import {
   loadEngine,
   engineSupport,
+  engineWarmupState,
+  mergeSessionResults,
   prepareMicrophoneStandalone,
+  releaseEngine,
+  stageLabel,
   warmWebModule,
-  warmupSession,
+  type EngineLoadProgress,
   type ExpectedAyah,
   type PreparedMicCapture,
   type RecitationEngine,
   type RecitationSession,
   type SessionResult,
+  type StartSessionOptions,
   type WordEvent,
 } from '../lib/tilawa';
 import type { MushafVerse } from '../lib/fetch';
@@ -2027,6 +2033,13 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
    * model stays in the Cache API. */
   const [micState, setMicState] = useState<MicState>('idle');
   const [micSupported, setMicSupported] = useState(true);
+  /** True once the shared engine is loaded AND warmed (mic round 2,
+   * Job 1 — 'ready' means a take starts fast). Drives the quiet
+   * "Ready to recite" line under the mic button. */
+  const [engineReady, setEngineReady] = useState(false);
+  /** Last engine-load progress (stage / % / fromCache) for the
+   * staged loading toast (mic round 2, Job 1). */
+  const [engineLoadProgress, setEngineLoadProgress] = useState<EngineLoadProgress | null>(null);
   const [spokenText, setSpokenText] = useState('');
   const [interimText, setInterimText] = useState('');
   /** Words spoken correctly this take (Phase 3): engine keys
@@ -2194,6 +2207,186 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
   /** The take's passage (first surah on the page + ayah range), for
    *  the Phase 4 session record saved when the take ends. */
   const micSessionMetaRef = useRef<{ surah: number; fromAyah: number; toAyah: number } | null>(null);
+  /**
+   * Job 2 (mic round 2) — re-anchor state. The prepared capture for
+   * the live take (a restart reuses it: same mic, same tap, new
+   * session); per-segment results for the stop-time merge; the last
+   * LOCKED ayah (from onLockedPosition) + when it locked; whether
+   * the tracker is holding (from onTrackerHold); the restart guard
+   * + 5 s cooldown; and the watcher interval handle.
+   */
+  const preparedCaptureRef = useRef<PreparedMicCapture | null>(null);
+  const segmentResultsRef = useRef<SessionResult[]>([]);
+  const lastLockedAyahRef = useRef<{ surah: number; ayah: number } | null>(null);
+  const lastLockedWallRef = useRef<number>(0);
+  const trackerHoldingRef = useRef(false);
+  const restartInFlightRef = useRef(false);
+  const lastRestartWallRef = useRef(0);
+  const reanchorIntervalRef = useRef<number | null>(null);
+
+  /**
+   * Build the session options for one segment of a take (mic round 2,
+   * Job 2): shared by the tap-time start and by a mid-take re-anchor
+   * restart, so both segments get identical live handlers. Only refs
+   * and stable setters are closed over — no stale-closure risk.
+   */
+  const buildReaderSessionOpts = useCallback(
+    (
+      sessionAyahs: ExpectedAyah[],
+      startAyah: { surah: number; ayah: number },
+      expected: { surah: number; fromAyah: number; toAyah: number; ayahs: ExpectedAyah[] },
+    ): StartSessionOptions => {
+      const sessionFromAyah = sessionAyahs[0].ayah;
+      return {
+      surah: expected.surah,
+      fromAyah: sessionFromAyah,
+      toAyah: expected.toAyah,
+      expected: sessionAyahs,
+      // The ayah he is actually on (computed above); the adapter
+      // floors the start anchor at the ayah BEFORE this one, so a lock
+      // onto the passage head can never become the anchor (H1).
+      // With the truncated passage the floor ayah IS the passage head.
+      startAyah,
+      onWord: (e: WordEvent) => {
+        // Display key (TOKEN) for the span; `e.word` stays the REF
+        // number everywhere else in this handler (word-numbering
+        // fix, 2026-11-30).
+        const key = displayKeyForRef(e.surah, e.ayah, e.word);
+        if (e.status === 'correct') {
+          // Light the word up green (Phase 3). The tracker re-emits a
+          // word on every locked position event, so dedupe by key.
+          // Also the follow-the-word scroll's latest lit word.
+          latestLitKeyRef.current = key;
+          setHighlightedWords((prev) => {
+            if (prev.has(key)) return prev;
+            const next = new Set(prev);
+            next.add(key);
+            return next;
+          });
+          // A self-correction: the checker resolved its flag, so the
+          // word is no longer a mistake (Phase 5). Phase 1: an
+          // 'uncertain' word is NOT cleared back to green — the
+          // adapter keeps it uncertain at stop, so the live lights
+          // must agree (the adapter no longer emits 'correct' for
+          // such a word; this guard is the second half of that rule).
+          setMistakeMap((prev) => {
+            if (!prev.has(key) || prev.get(key)?.type === 'uncertain') return prev;
+            const next = new Map(prev);
+            next.delete(key);
+            return next;
+          });
+          const seen = micWordsRef.current;
+          if (seen.has(key)) return;
+          seen.set(key, e.display);
+          const text = [...seen.values()].join(' ');
+          // The recognised Arabic, in the console for debugging.
+          console.log('[reader-mic] recognised:', e.display);
+          setSpokenText(text);
+          setInterimText(text);
+        } else if ((e.status === 'wrong' || e.status === 'missed') && detectMistakesRef.current) {
+          // Narrowed to 'wrong' | 'missed' by the branch — captured
+          // here, because property narrowing does not survive into
+          // the setState closure below.
+          // Settings → Recitation → "Detect mistakes" off: this whole
+          // branch is skipped — the word keeps whatever green it had
+          // (follow-along only), no red flag, no mistake entry.
+          const mistakeType: 'wrong' | 'missed' = e.status;
+          // The checker flagged this word — it was not said correctly,
+          // so drop any green it had and paint it red (Phase 5). The
+          // Mistakes button count updates live from this map.
+          setHighlightedWords((prev) => {
+            if (!prev.has(key)) return prev;
+            const next = new Set(prev);
+            next.delete(key);
+            return next;
+          });
+          setMistakeMap((prev) => {
+            const next = new Map(prev);
+            next.set(key, {
+              key,
+              surah: e.surah,
+              ayah: e.ayah,
+              word: e.word,
+              display: e.display,
+              type: mistakeType,
+            });
+            return next;
+          });
+          // Mistake Feedback (Settings → Mistake Feedback): one sound
+          // + vibration per newly flagged word, not per re-emitted
+          // event — the checker can re-emit a word, so the per-take
+          // set dedupes. (The helper honours the sound/vibrate
+          // toggles; detection-off never reaches this branch.)
+          if (!mistakeSoundKeysRef.current.has(key)) {
+            mistakeSoundKeysRef.current.add(key);
+            playMistakeFeedback();
+          }
+        } else if (e.status === 'uncertain' && detectMistakesRef.current) {
+          // Phase 1 (mic upgrade): the checker flagged this word and
+          // then doubted it — neutral, never a definite mistake. Drop
+          // any green it had and paint it AMBER (highlight-amber), so
+          // the live lights agree with the final result; no mistake
+          // sound, no entry in the saved mistake log (see stopMic).
+          // Detection-off skips this branch like the red one above.
+          setHighlightedWords((prev) => {
+            if (!prev.has(key)) return prev;
+            const next = new Set(prev);
+            next.delete(key);
+            return next;
+          });
+          setMistakeMap((prev) => {
+            const next = new Map(prev);
+            next.set(key, {
+              key,
+              surah: e.surah,
+              ayah: e.ayah,
+              word: e.word,
+              display: e.display,
+              type: 'uncertain',
+            });
+            return next;
+          });
+        }
+        // 'not-reached' is never emitted live — ignore.
+      },
+      onLevel: (db: number) => {
+        micLevelRef.current += 1;
+        // AdaptiveVad (lib/vad.ts) — the same display-only VAD the
+        // coach uses: its noise floor drives the live meter's "noisy
+        // background" warning, and its latch feeds the "too quiet"
+        // warning (MicLiveFeedback reads these refs).
+        const reading = vadRef.current?.push(db, 20);
+        if (reading) {
+          floorDbRef.current = reading.floorDb;
+          if (reading.voiceDetected) voiceDetectedRef.current = true;
+        }
+      },
+      onTrackerHold: (holding: boolean, timeMs: number) => {
+        // Mic round 2, Job 2: the tracker is re-acquiring ("Finding
+        // your place…", not an error). The toast flips back when the
+        // hold ends; the hold flag itself drives the re-anchor
+        // trigger (see checkReanchor).
+        trackerHoldingRef.current = holding;
+        if (micStateRef.current !== 'recording') return;
+        setMicToast(holding ? 'Finding your place…' : 'Listening... Recite now.');
+      },
+      onLockedPosition: (key: string) => {
+        // Mic round 2, Job 2: the re-anchor trigger's "last locked
+        // ayah" signal, in passage order.
+        const [s, a] = key.split(':').map(Number);
+        if (Number.isFinite(s) && Number.isFinite(a)) {
+          lastLockedAyahRef.current = { surah: s, ayah: a };
+          lastLockedWallRef.current = Date.now();
+        }
+      },
+      onTrackerState: (s: string) => {
+        console.log('[reader-mic] tracker:', s);
+      },
+      };
+    },
+    [displayKeyForRef],
+  );
+
   /** onLevel callbacks this take (capture-health watchdog). */
   const micLevelRef = useRef(0);
   const micTimerRef = useRef<number | null>(null);
@@ -2212,12 +2405,12 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
    * reader's own two-part form (message + next step).
    */
   const micToastFor = useCallback((err: unknown) => {
+    // Mic round 2, capture job: always show the next step with the
+    // message — the old code showed the next step only for 'unknown',
+    // so a denied / not-found / in-use failure left the user with a
+    // bare failure and no way forward.
     const { problem, nextStep } = micProblemForError(err);
-    if (problem === 'unknown') {
-      setMicToast(`${MIC_UNAVAILABLE_ERROR} ${nextStep}`);
-    } else {
-      setMicToast(micProblemMessage(problem));
-    }
+    setMicToast(`${micProblemMessage(problem)} ${nextStep}`);
   }, []);
 
   /** Load the engine on demand (lite 25 MB tier, as the coach uses —
@@ -2240,11 +2433,21 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       tier: 'lite',
       onProgress: (prog) => {
         lastStage = prog.stage;
+        setEngineLoadProgress(prog);
+        // Honest staged status (mic round 2, Job 1): while a tap is
+        // waiting on the load, the toast names the stage + % + cache
+        // source instead of a generic "loading the model".
+        if (micStateRef.current === 'loading') {
+          setMicToast(
+            `${stageLabel(prog.stage)}… ${Math.round(prog.fraction * 100)}%${prog.fromCache ? ' — loaded from this device' : ''}`,
+          );
+        }
       },
     })
       .then((eng) => {
         engineRef.current = eng;
         engineStateRef.current = 'ready';
+        setEngineReady(true);
         engineLoadErrorRef.current = null;
         return eng;
       })
@@ -2260,6 +2463,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         console.error('[ReaderScreen] engine load failed', { stage, error: err });
         engineLoadErrorRef.current = `Load failed at stage "${stage}": ${detail}`;
         engineStateRef.current = 'failed';
+        setEngineReady(false);
         enginePromiseRef.current = null;
         return null;
       });
@@ -2282,18 +2486,17 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
    * session too — the first startSession of the page takes ~6 s
    * (tracker/checker construction + JIT), the second ~0.16 s, and
    * nothing buffers between the tap's prepare and listen(), so the
-   * first tap's opening audio would otherwise be lost. */
+   * first tap's opening audio would otherwise be lost. Mic round 2,
+   * Job 1: that warm-up now runs inside loadEngine() before it
+   * resolves, so no throwaway session is scheduled here any more —
+   * 'ready' already means warmed. */
   useEffect(() => {
     void warmWebModule();
     let started = false;
     const kick = () => {
       if (started) return;
       started = true;
-      void ensureEngine().then((eng) => {
-        // Defer a tick so the render paints before the synchronous
-        // session construction runs in the background.
-        if (eng) window.setTimeout(() => warmupSession(eng), 0);
-      });
+      void ensureEngine();
     };
     window.addEventListener('pointerdown', kick, { once: true });
     let idleId: number | undefined;
@@ -2310,18 +2513,20 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     };
   }, [ensureEngine]);
 
-  /* Unmount: stop any live take, release the engine. The model stays
-   * in the Cache API for the next visit. */
+  /* Unmount: stop any live take, release the engine refcount. The
+   * model stays in the Cache API for the next visit, and the shared
+   * engine itself lives until pagehide (mic round 2, Job 1) so the
+   * next screen starts warm — releaseEngine() only drops the ref. */
   useEffect(() => {
     return () => {
       if (micTimerRef.current !== null) window.clearTimeout(micTimerRef.current);
       if (micWatchdogRef.current !== null) window.clearTimeout(micWatchdogRef.current);
+      if (reanchorIntervalRef.current !== null) window.clearInterval(reanchorIntervalRef.current);
       const s = sessionRef.current;
       sessionRef.current = null;
       if (s) void s.abort();
-      const eng = engineRef.current;
       engineRef.current = null;
-      if (eng) void eng.unload();
+      releaseEngine();
     };
   }, []);
 
@@ -2333,6 +2538,12 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         window.clearTimeout(micWatchdogRef.current);
         micWatchdogRef.current = null;
       }
+      // Mic round 2, Job 2: the re-anchor watcher stops with the take.
+      if (reanchorIntervalRef.current !== null) {
+        window.clearInterval(reanchorIntervalRef.current);
+        reanchorIntervalRef.current = null;
+      }
+      preparedCaptureRef.current = null;
       setMic('processing');
       setMicToast('Processing recitation...');
       // The live panel ends with the take; the adapter's stop() drains
@@ -2349,6 +2560,26 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         result = null;
       }
       sessionRef.current = null;
+      // Mic round 2, Job 2: merge this take's segments (a take that
+      // re-anchored mid-page) into one result before anything reads
+      // it — transcript, mistake list, session record, test score.
+      if (result && segmentResultsRef.current.length > 0) {
+        const segments = segmentResultsRef.current;
+        segmentResultsRef.current = [];
+        result = mergeSessionResults([...segments, result]);
+        console.log('[reader-mic] take-merged:', JSON.stringify({
+          segments: segments.length + 1,
+          correct: result.correctCount,
+          reached: result.reachedCount,
+          missed: result.missedCount,
+          unclear: result.unclear,
+          anchorKey: result.anchorKey,
+        }));
+      } else {
+        segmentResultsRef.current = [];
+      }
+      lastLockedAyahRef.current = null;
+      trackerHoldingRef.current = false;
       if (result) {
         // Final transcript, in passage order: the words the tracker
         // confirmed as correctly recited.
@@ -2621,6 +2852,128 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     [setMic, displayKeyForRef, t, clearLiveMonitor],
   );
 
+  /**
+   * RE-ANCHOR (mic round 2, Job 2): restart the session mid-take when
+   * the reciter has moved to another ayah on the page and the tracker
+   * is stuck there. The engine has no setPassage/re-anchor API, so
+   * the restart is the mechanism: the new segment listens FIRST
+   * (same prepared capture — same mic, same tap — so no audio gap),
+   * then the old segment is ended and its result kept for the
+   * stop-time merge. The new passage is truncated from the new
+   * topmost ayah exactly as the tap-time fix does (50da882). The
+   * take recording is untouched by the restart — the tap runs
+   * continuously and the final stop drains the whole take once.
+   * Words recited in the ~0.5 s between the new listen and the old
+   * end are heard by BOTH segments; the merge dedupes by key.
+   */
+  const restartTake = useCallback(
+    async (reason: 'moved' | 'surah-boundary') => {
+      if (restartInFlightRef.current) return;
+      if (micStateRef.current !== 'recording') return;
+      const session = sessionRef.current;
+      const prepared = preparedCaptureRef.current;
+      const engine = engineRef.current;
+      if (!session || !prepared || !engine) return;
+      if (session.paused || session.segmentEnded) return;
+      restartInFlightRef.current = true;
+      try {
+        const expected = activeExpected;
+        if (!expected) return;
+        const vt = visibleTextRef.current;
+        const startAyah = (() => {
+          if (vt?.ayah) {
+            const [s, a] = vt.ayah.split(':').map(Number);
+            if (Number.isFinite(s) && Number.isFinite(a)) return { surah: s, ayah: a };
+          }
+          return { surah: expected.surah, ayah: expected.fromAyah };
+        })();
+        const startPos = expected.ayahs.findIndex(
+          (a) => a.surah === startAyah.surah && a.ayah === startAyah.ayah,
+        );
+        const sessionAyahs = startPos > 0 ? expected.ayahs.slice(startPos - 1) : expected.ayahs;
+        // Token map: MERGE, never replace — the stop-time mistake
+        // list reads this map for every segment's ayahs, and the
+        // first segment's ayahs leave the new passage.
+        const mergedTokens = new Map(sessionExpectedTokensRef.current);
+        for (const a of sessionAyahs) mergedTokens.set(`${a.surah}:${a.ayah}`, splitWords(a.text));
+        sessionExpectedTokensRef.current = mergedTokens;
+        // Session record spans the whole take: keep the first
+        // segment's head, extend the tail. A cross-surah take keeps
+        // the first surah in the record (per-take, not per-surah).
+        const prevMeta = micSessionMetaRef.current;
+        micSessionMetaRef.current = {
+          surah: prevMeta?.surah ?? expected.surah,
+          fromAyah: prevMeta?.fromAyah ?? sessionAyahs[0].ayah,
+          toAyah: expected.toAyah,
+        };
+        // New segment listens first (no audio gap), then the old one
+        // ends. skipTapBufferFeed: the tap already fed this audio to
+        // the previous segment — re-feeding would double-hear it.
+        const newSession = engine.startSession(buildReaderSessionOpts(sessionAyahs, startAyah, expected));
+        sessionRef.current = newSession;
+        await newSession.startMic(prepared, { skipTapBufferFeed: true });
+        const segResult = await session.endSegment();
+        segmentResultsRef.current.push(segResult);
+        lastLockedAyahRef.current = null;
+        lastLockedWallRef.current = Date.now();
+        trackerHoldingRef.current = false;
+        lastRestartWallRef.current = Date.now();
+        setMicToast('Listening... Recite now.');
+        console.log('[reader-mic] re-anchored:', JSON.stringify({
+          reason,
+          surah: startAyah.surah,
+          ayah: startAyah.ayah,
+          segments: segmentResultsRef.current.length + 1,
+        }));
+      } catch (err) {
+        // The take is unrecoverable mid-restart: end it cleanly with
+        // whatever the segments heard, instead of leaving a dead
+        // 'recording' state the user cannot stop.
+        console.error('[reader-mic] re-anchor failed', err);
+        await stopMic('user');
+      } finally {
+        restartInFlightRef.current = false;
+      }
+    },
+    [activeExpected, buildReaderSessionOpts, stopMic],
+  );
+
+  /**
+   * Re-anchor trigger (mic round 2, Job 2): polled once a second
+   * while recording. Ordinary scrolling must NOT restart the take —
+   * the trigger needs BOTH halves: the topmost ayah moved ≥ 2 ayahs
+   * from the last locked ayah (2 mirrors the engine's NEAR_AYAHS)
+   * AND the tracker is holding or has emitted no on-passage locked
+   * event for ~3 s. A topmost surah different from the session
+   * surah restarts on its own (the second surah was never in the
+   * passage). A brief re-acquisition after a stumble never reaches
+   * the threshold, so it never restarts the take.
+   */
+  const checkReanchor = useCallback(() => {
+    if (micStateRef.current !== 'recording') return;
+    if (restartInFlightRef.current) return;
+    const session = sessionRef.current;
+    if (!session || session.paused || session.segmentEnded) return;
+    if (Date.now() - lastRestartWallRef.current < 5000) return;
+    const vt = visibleTextRef.current;
+    if (!vt?.ayah) return;
+    const [s, a] = vt.ayah.split(':').map(Number);
+    if (!Number.isFinite(s) || !Number.isFinite(a)) return;
+    const meta = micSessionMetaRef.current;
+    if (!meta) return;
+    if (s !== meta.surah) {
+      void restartTake('surah-boundary');
+      return;
+    }
+    const lastLocked = lastLockedAyahRef.current;
+    if (!lastLocked || lastLocked.surah !== s) return;
+    const moved = Math.abs(a - lastLocked.ayah);
+    const sinceLockMs = Date.now() - lastLockedWallRef.current;
+    if (moved >= 2 && (trackerHoldingRef.current || sinceLockMs >= 3000)) {
+      void restartTake('moved');
+    }
+  }, [restartTake]);
+
   const startMic = useCallback(async () => {
     // Listen and the mic exclude each other: stop the audio first.
     // A PAUSED player is not sounding, so stop it and proceed: the
@@ -2717,7 +3070,13 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       }
     }
     setMic('loading');
-    setMicToast('Waiting for microphone permission…');
+    // Mic round 2, Job 1: stop calling the session-construction wait
+    // "Waiting for microphone permission…" — permission was already
+    // granted when the mic was prepared in the tap. The wait from
+    // here is the synchronous startSession construction (fast when
+    // warmed, ~6 s on a cold engine); the toast says so, and a paint
+    // yield runs before the call so it actually shows.
+    setMicToast('Preparing recognition engine…');
     // A previous take that never reached stop() is still live: abort
     // it first, so two live captures never overlap. The new session
     // only starts once the old one is fully stopped. Its live panel
@@ -2801,140 +3160,21 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     // reject unhandled, stick the mic state, and leak the prepared
     // capture (mic stream left live) — the exact crash the coach was
     // guarded against on 2026-12-01. Guard it the same way (Phase 1).
+    // Mic round 2, Job 1: a paint yield first, so the "Preparing
+    // recognition engine…" toast above actually paints before the
+    // main thread blocks. Job 0: log which warm-up path this take used.
+    console.log('[reader-mic] take-start:', JSON.stringify({ warmup: engineWarmupState() }));
+    preparedCaptureRef.current = prepared;
+    setMicToast('Preparing recognition engine…');
+    await new Promise((r) => setTimeout(r, 0));
     let session: RecitationSession;
     try {
-      session = engine.startSession({
-      surah: expected.surah,
-      fromAyah: sessionFromAyah,
-      toAyah: expected.toAyah,
-      expected: sessionAyahs,
-      // The ayah he is actually on (computed above); the adapter
-      // floors the start anchor at the ayah BEFORE this one, so a lock
-      // onto the passage head can never become the anchor (H1).
-      // With the truncated passage the floor ayah IS the passage head.
-      startAyah,
-      onWord: (e: WordEvent) => {
-        // Display key (TOKEN) for the span; `e.word` stays the REF
-        // number everywhere else in this handler (word-numbering
-        // fix, 2026-11-30).
-        const key = displayKeyForRef(e.surah, e.ayah, e.word);
-        if (e.status === 'correct') {
-          // Light the word up green (Phase 3). The tracker re-emits a
-          // word on every locked position event, so dedupe by key.
-          // Also the follow-the-word scroll's latest lit word.
-          latestLitKeyRef.current = key;
-          setHighlightedWords((prev) => {
-            if (prev.has(key)) return prev;
-            const next = new Set(prev);
-            next.add(key);
-            return next;
-          });
-          // A self-correction: the checker resolved its flag, so the
-          // word is no longer a mistake (Phase 5). Phase 1: an
-          // 'uncertain' word is NOT cleared back to green — the
-          // adapter keeps it uncertain at stop, so the live lights
-          // must agree (the adapter no longer emits 'correct' for
-          // such a word; this guard is the second half of that rule).
-          setMistakeMap((prev) => {
-            if (!prev.has(key) || prev.get(key)?.type === 'uncertain') return prev;
-            const next = new Map(prev);
-            next.delete(key);
-            return next;
-          });
-          const seen = micWordsRef.current;
-          if (seen.has(key)) return;
-          seen.set(key, e.display);
-          const text = [...seen.values()].join(' ');
-          // The recognised Arabic, in the console for debugging.
-          console.log('[reader-mic] recognised:', e.display);
-          setSpokenText(text);
-          setInterimText(text);
-        } else if ((e.status === 'wrong' || e.status === 'missed') && detectMistakesRef.current) {
-          // Narrowed to 'wrong' | 'missed' by the branch — captured
-          // here, because property narrowing does not survive into
-          // the setState closure below.
-          // Settings → Recitation → "Detect mistakes" off: this whole
-          // branch is skipped — the word keeps whatever green it had
-          // (follow-along only), no red flag, no mistake entry.
-          const mistakeType: 'wrong' | 'missed' = e.status;
-          // The checker flagged this word — it was not said correctly,
-          // so drop any green it had and paint it red (Phase 5). The
-          // Mistakes button count updates live from this map.
-          setHighlightedWords((prev) => {
-            if (!prev.has(key)) return prev;
-            const next = new Set(prev);
-            next.delete(key);
-            return next;
-          });
-          setMistakeMap((prev) => {
-            const next = new Map(prev);
-            next.set(key, {
-              key,
-              surah: e.surah,
-              ayah: e.ayah,
-              word: e.word,
-              display: e.display,
-              type: mistakeType,
-            });
-            return next;
-          });
-          // Mistake Feedback (Settings → Mistake Feedback): one sound
-          // + vibration per newly flagged word, not per re-emitted
-          // event — the checker can re-emit a word, so the per-take
-          // set dedupes. (The helper honours the sound/vibrate
-          // toggles; detection-off never reaches this branch.)
-          if (!mistakeSoundKeysRef.current.has(key)) {
-            mistakeSoundKeysRef.current.add(key);
-            playMistakeFeedback();
-          }
-        } else if (e.status === 'uncertain' && detectMistakesRef.current) {
-          // Phase 1 (mic upgrade): the checker flagged this word and
-          // then doubted it — neutral, never a definite mistake. Drop
-          // any green it had and paint it AMBER (highlight-amber), so
-          // the live lights agree with the final result; no mistake
-          // sound, no entry in the saved mistake log (see stopMic).
-          // Detection-off skips this branch like the red one above.
-          setHighlightedWords((prev) => {
-            if (!prev.has(key)) return prev;
-            const next = new Set(prev);
-            next.delete(key);
-            return next;
-          });
-          setMistakeMap((prev) => {
-            const next = new Map(prev);
-            next.set(key, {
-              key,
-              surah: e.surah,
-              ayah: e.ayah,
-              word: e.word,
-              display: e.display,
-              type: 'uncertain',
-            });
-            return next;
-          });
-        }
-        // 'not-reached' is never emitted live — ignore.
-      },
-      onLevel: (db: number) => {
-        micLevelRef.current += 1;
-        // AdaptiveVad (lib/vad.ts) — the same display-only VAD the
-        // coach uses: its noise floor drives the live meter's "noisy
-        // background" warning, and its latch feeds the "too quiet"
-        // warning (MicLiveFeedback reads these refs).
-        const reading = vadRef.current?.push(db, 20);
-        if (reading) {
-          floorDbRef.current = reading.floorDb;
-          if (reading.voiceDetected) voiceDetectedRef.current = true;
-        }
-      },
-      onTrackerState: (s: string) => {
-        console.log('[reader-mic] tracker:', s);
-      },
-      });
+      session = engine.startSession(buildReaderSessionOpts(sessionAyahs, startAyah, expected));
     } catch (err) {
       // listen() was never called, so this take still owns the capture
       // — release it rather than leaking a live mic stream.
       prepared.release();
+      preparedCaptureRef.current = null;
       testTakeRef.current = false;
       micSessionMetaRef.current = null;
       console.error('[ReaderScreen] startSession failed', err);
@@ -2948,6 +3188,10 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       // releases the capture itself, so do NOT release it here.
       await session.startMic(prepared);
     } catch (err) {
+      // Mic round 2, capture job: listen() released the capture
+      // itself on failure, so the ref must be cleared too — otherwise
+      // a later stop/unmount path would act on a released capture.
+      preparedCaptureRef.current = null;
       sessionRef.current = null;
       session.dispose();
       setMic('idle');
@@ -2968,6 +3212,15 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     setMic('recording');
     setMicToast('Listening... Recite now.');
     setHasRecited(true);
+    // Mic round 2, Job 2: watch for the reciter moving around the
+    // page while recording (see checkReanchor — ordinary scrolling
+    // never restarts the take on its own).
+    lastLockedAyahRef.current = null;
+    lastLockedWallRef.current = Date.now();
+    trackerHoldingRef.current = false;
+    lastRestartWallRef.current = 0;
+    if (reanchorIntervalRef.current !== null) window.clearInterval(reanchorIntervalRef.current);
+    reanchorIntervalRef.current = window.setInterval(checkReanchor, 1000);
     // Live level + waveform (Phase 2): an AnalyserNode on a COPY of
     // the same stream Tilawa is listening to — the recognition stream
     // is untouched. Best effort: if the monitor cannot be built, the
@@ -3001,7 +3254,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       }
     }, 4000);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ensureEngine, setMic, stopMic, activeExpected, displayKeyForRef]);
+  }, [ensureEngine, setMic, stopMic, activeExpected, displayKeyForRef, buildReaderSessionOpts, checkReanchor]);
 
   const toggleMic = useCallback(() => {
     if (micStateRef.current === 'recording') {
@@ -5214,6 +5467,29 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
                 </p>
               )}
             </div>
+          )}
+          {/* Mic round 2, Job 1: quiet "Ready to recite" state once
+              the engine is warmed — the mic button alone used to be
+              the only signal. Silent: no toast, just this line. */}
+          {!micToast && micState === 'idle' && engineReady && (
+            <div className="mb-3 rounded-2xl border border-[#E5E7EB] bg-white px-3.5 py-2 text-[13px] font-semibold shadow-lg" style={{ color: MUTED }}>
+              Ready to recite
+            </div>
+          )}
+          {/* Mic round 2, capture job: optional mic picker (renders
+              nothing on a single-mic phone) + a link to the existing
+              Diagnostics quality test — the test itself is not
+              duplicated here. Idle only, so a take is never disturbed. */}
+          {micState === 'idle' && (
+            <MicDevicePicker className="mb-3 flex flex-col items-center gap-1 text-xs" />
+          )}
+          {micState === 'idle' && (
+            <p className="mb-3 text-center text-xs" style={{ color: MUTED }}>
+              <a href="/hifz/diagnostics" className="font-semibold underline">
+                Microphone check
+              </a>{' '}
+              · volume, clipping and background noise
+            </p>
           )}
           {/* Replay the just-finished take (Phase 4 parity): the coach
               shows replay in its feedback panel for every take; the
