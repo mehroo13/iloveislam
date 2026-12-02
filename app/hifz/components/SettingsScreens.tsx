@@ -40,6 +40,7 @@ import {
   TEST_TIME_LIMITS,
 } from '../lib/test-settings';
 import { deleteAllSessionAudio, listSessionAudios } from '../lib/store';
+import MicDevicePicker from './MicDevicePicker';
 import type { ReaderLayoutMode } from '../lib/layout-mode';
 import type { MushafVerse } from '../lib/fetch';
 import type { QuranScript } from '../lib/script';
@@ -281,6 +282,28 @@ export function RecitationScreen({
           {detectMistakes
             ? 'With detection off, the coach only follows along — it highlights the words as you recite them but never flags a mistake and never saves one.'
             : 'Mistake detection is off. The coach follows along only, and Mistake Feedback has nothing to react to — turn detection back on to flag mistakes again.'}
+        </Note>
+      </div>
+      <div className="mt-4">
+        <Card>
+          <div className="flex w-full flex-col gap-1 px-4 py-[14px]">
+            <span className="text-[15px] font-semibold" style={{ color: INK }}>
+              Microphone
+            </span>
+            <span className="text-[13px] leading-snug" style={{ color: MUTED }}>
+              Recitation uses your device&rsquo;s microphone — the one your system has selected,
+              including a connected headset. When more than one microphone is available, pick
+              one here; the next recitation uses it.
+            </span>
+            <MicDevicePicker showSingleNotice className="mt-2 flex flex-col items-start gap-1 text-xs" />
+          </div>
+        </Card>
+        <Note>
+          To test volume, clipping and background noise, open{' '}
+          <a href="/hifz/diagnostics" className="font-semibold underline">
+            Diagnostics
+          </a>{' '}
+          and run the microphone test.
         </Note>
       </div>
     </SubScreen>

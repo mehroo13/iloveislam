@@ -985,6 +985,54 @@ export function subscribeTakePcm16(
 }
 
 /**
+ * MICROPHONE SELECTION (mic round 2, capture job).
+ *
+ * The operating system's default microphone is used unless the user
+ * picked one: Tilawa's `prepareMicrophone()` takes no device argument
+ * and its constraints carry no deviceId, so the OS default is what a
+ * plain prepare gets (a connected headset the user selected in the OS
+ * is the default — verified by grep: no deviceId is hardcoded
+ * anywhere in app code or in Tilawa's CONSTRAINTS). A user-picked
+ * device is prepared here instead, with the SAME constraints
+ * (mono, no echo cancellation / noise suppression / AGC) and the
+ * same sync-in-tap shape (AudioContext created + getUserMedia
+ * started synchronously; the promise resolves after the grant) —
+ * so the AudioWorklet pipeline and the 16 kHz conversion are
+ * untouched. The selection is module-level so `engine.prepareMicrophone()`
+ * (which delegates here) respects it too; screens set it from the
+ * stored setting on mount and when the user picks (see
+ * components/MicDevicePicker).
+ */
+let selectedMicDeviceId: string | null = null;
+
+/** The deviceId the next tap will prepare with, or null for the OS default. */
+export function getSelectedMicDeviceId(): string | null {
+  return selectedMicDeviceId;
+}
+
+/** Set the device the next tap prepares with (null = OS default). Never throws. */
+export function setSelectedMicDeviceId(deviceId: string | null): void {
+  selectedMicDeviceId = deviceId;
+  console.log('[tilawa] mic-device-selected:', JSON.stringify({ deviceId: deviceId ? `${deviceId.slice(0, 8)}…` : null }));
+}
+
+/**
+ * List audio-input devices (enumerateDevices, audioinput only).
+ * Never throws; [] when the API is absent. Labels are empty until
+ * microphone permission has been granted once — callers must not
+ * show a picker they cannot label (see MicDevicePicker).
+ */
+export async function listMicrophones(): Promise<MediaDeviceInfo[]> {
+  try {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) return [];
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    return devices.filter((d) => d.kind === 'audioinput');
+  } catch {
+    return [];
+  }
+}
+
+/**
  * Prepare the microphone synchronously inside the user's tap, WITHOUT
  * waiting for the model: needs only the web module (warmed by
  * `warmWebModule()` or by an earlier `loadEngine()`). Throws when the
@@ -1008,7 +1056,48 @@ export function prepareMicrophoneStandalone(): PreparedMicCapture {
   // first-lock latency splits (see SessionResult.latency).
   const tapWallMs = Math.round(performance.now());
   console.log('[tilawa] tap:', JSON.stringify({ wallMs: tapWallMs }));
-  const handle = webModule.prepareMicrophone();
+  // A user-picked device (capture job): prepare it here with
+  // Tilawa's exact constraints + deviceId — Tilawa's own
+  // prepareMicrophone() takes no device argument. A device that was
+  // unplugged since it was picked fails the stream promise with
+  // OverconstrainedError/NotFoundError; listen() then surfaces it
+  // as 'not-found' (with its next step) instead of silently falling
+  // back to another mic the user did not choose.
+  let handle: PreparedMicrophone;
+  const deviceId = selectedMicDeviceId;
+  if (deviceId && typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
+    try {
+      const context = new AudioContext();
+      void context.resume().catch(() => undefined);
+      const stream = navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          echoCancellation: false,
+          noiseSuppression: false,
+          autoGainControl: false,
+          deviceId: { exact: deviceId },
+        },
+      });
+      stream.catch(() => undefined);
+      let released = false;
+      handle = {
+        context,
+        stream,
+        release() {
+          if (released) return;
+          released = true;
+          void stream.then((s) => s.getTracks().forEach((t) => t.stop()), () => undefined);
+          void context.close().catch(() => undefined);
+        },
+      };
+      console.log('[tilawa] tap-device:', JSON.stringify({ deviceId: `${deviceId.slice(0, 8)}…` }));
+    } catch (err) {
+      console.log('[tilawa] tap-device-failed:', JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+      handle = webModule.prepareMicrophone();
+    }
+  } else {
+    handle = webModule.prepareMicrophone();
+  }
   const capture: PreparedMicCapture = {
     handle,
     stream: handle.stream,

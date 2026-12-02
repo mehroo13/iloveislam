@@ -18,7 +18,7 @@ export const SITE_URL = 'https://www.iloveislam.life';
  *  Saheeh while every page showed Khattab). Use attributionFor() below
  *  when the reader picked a different translation/tafsir. */
 export const ATTRIBUTION =
-  'Quran text, translation (Dr. Mustafa Khattab, The Clear Quran) and tafsir (Ibn Kathir Abridged) via Quran.com.';
+  'Quran text, translation (Dr. Mustafa Khattab, The Clear Quran) and tafsir (Ibn Kathir Abridged) via Quran.com. Recitation recognition by Tilawa (tilawa.dev), CC BY 4.0.';
 
 /** Attribution naming the translation/tafsir actually selected, so the
  *  credit always matches what is on screen. Quran text, translations and
@@ -27,7 +27,7 @@ export const ATTRIBUTION =
 export function attributionFor(translationId = KHATTAB_TRANSLATION_ID, tafsirId: number = TAFSIR_ID): string {
   const tName = TRANSLATIONS.find((t) => t.id === translationId)?.name ?? 'Dr. Mustafa Khattab, The Clear Quran';
   const fName = TAFSIRS.find((t) => t.id === tafsirId)?.name ?? TAFSIR_NAME;
-  return `Quran text, translation (${tName}) and tafsir (${fName}) via Quran.com.`;
+  return `Quran text, translation (${tName}) and tafsir (${fName}) via Quran.com. Recitation recognition by Tilawa (tilawa.dev), CC BY 4.0.`;
 }
 
 export interface WordInfo {

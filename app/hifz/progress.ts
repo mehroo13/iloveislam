@@ -209,6 +209,13 @@ export interface HifzSettings {
   hideVerses?: boolean;
   /** Save session audio data (on-device only) so recordings can play back. */
   saveAudio?: boolean;
+  /**
+   * Selected microphone deviceId (mic round 2, capture job — the mic
+   * picker in the coach / reader / Settings → Recitation). null (or
+   * absent) = the operating system's default microphone. Optional
+   * for old saves.
+   */
+  micDeviceId?: string | null;
   /** Sound + vibration on test-question completion. */
   testSound?: boolean;
   /** Mushaf text size: 15 = large type, 16 = compact type. Stored as 15|16
@@ -356,6 +363,7 @@ export function createDefaultSettings(now: Date = new Date()): HifzSettings {
     hideAyahMarkers: false,
     hideVerses: false,
     saveAudio: true,
+    micDeviceId: null,
     testSound: true,
     tafsirId: TAFSIR_ID,
     playSpeed: 1,
