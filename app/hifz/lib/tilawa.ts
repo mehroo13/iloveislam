@@ -12,18 +12,18 @@
  *    page: the coach itself is loaded with `next/dynamic(..., { ssr: false })`
  *    and only calls `loadEngine()` after the user taps "Recite".
  *  - `onnxruntime-web` is therefore never in the first-paint bundle.
- *  - Model tiers: `full` (68 MB, `spliced-clean@1-int8`, default) and `lite`
- *    (25 MB, `spliced-clean-lite@1-int8`). `tier: 'auto'` (default) lets
+ *  - Model tiers: `full` (68 MB, `tilawa-v2-full-c16-l128-int8@1`, default) and `lite`
+ *    (25 MB, `tilawa-v2-lite-c16-l128-int8@1`). `tier: 'auto'` (default) lets
  *    Tilawa pick lite on devices reporting < 4 GB RAM or mobile without
  *    WebGPU. `onnxruntime-web` is pinned to 1.30.0 because that is the
  *    version Tilawa hosts its WASM runtime for at tilawa.dev (see its
- *    v1/manifest.json); a newer ORT would fail to load its WASM files.
+ *    v2/manifest.json); a newer ORT would fail to load its WASM files.
  *  - Downloads report progress (`onProgress`) and are cancellable via
  *    `AbortSignal`. Files are cached by the Cache API after the first
  *    download, so repeat visits are near-instant and the coach can work
  *    offline once cached.
  *
- * WHAT THE ENGINE GIVES US (Tilawa 1.0.0-rc.0, `@tilawa/core/web`):
+ * WHAT THE ENGINE GIVES US (Tilawa 2.0.1, `@tilawa/core/web`):
  *  - `createTilawa({ tier, onProgress, signal })` → `Tilawa`
  *  - `startMemorization({ surah, fromAyah, toAyah })` — a declared-passage
  *    session: the tracker stays inside the passage and `position` events
@@ -69,9 +69,9 @@
  *    a definite error, never in the mistake log, never touching the streak.
  *  - The adapter NEVER emits tajweed labels, scores or rule names. Tilawa's
  *    pronunciation error classes exist in the engine but are unsupported in
- *    v1 (`capabilities.unsupported`) and are never surfaced. Measured
- *    2026-11-23: both shipped model manifests (`spliced-clean-lite` and
- *    `spliced-clean`, `models-v1.json`) list ONLY the four memorization
+ *    v2 (`capabilities.unsupported`) and are never surfaced. Measured
+ *    2026-12-02: both shipped model manifests (`tilawa-v2-lite-c16-l128-int8` and
+ *    `tilawa-v2-full-c16-l128-int8`, `models-v2.json`) list ONLY the four memorization
  *    classes as `supported`, so `short_vowel` — the class a pure
  *    vowel-only (tashkeel) error would need — cannot fire on this model
  *    version, and the adapter never populates a heard word for the
@@ -1202,6 +1202,23 @@ export async function loadEngine(opts: LoadEngineOptions = {}): Promise<Recitati
     // Dynamic import — the only place the engine enters the bundle.
     const web = await import('@tilawa/core/web');
     webModule = web;
+    // One-time v1 → v2 cache migration (Tilawa 2.0.1 migration guide):
+    // the SDK downloads v2 model files into the same `tilawa-models`
+    // Cache API cache but never deletes the cached 1.0 files, so clear
+    // it once per device before the first v2 download. A failure here
+    // must never break the load — log it and retry on the next load
+    // (the flag is only set after a successful delete, or when the
+    // Cache API is unavailable).
+    if (typeof localStorage !== 'undefined' && !localStorage.getItem('ili_tilawa_v2_migrated')) {
+      try {
+        if (typeof caches !== 'undefined') {
+          await caches.delete('tilawa-models');
+        }
+        localStorage.setItem('ili_tilawa_v2_migrated', '1');
+      } catch (err) {
+        console.warn('[tilawa] v1 cache clear failed, will retry next load:', err);
+      }
+    }
     const { createTilawa } = web;
     const tilawa: Tilawa = await createTilawa({
       tier,
@@ -1218,6 +1235,16 @@ export async function loadEngine(opts: LoadEngineOptions = {}): Promise<Recitati
             })
         : undefined,
     });
+    // Permanent diagnostic: the adapter never reads backend/fallbacks —
+    // log them once per load so live verification can report the actual
+    // backend selected and any failed backend fallbacks. Console only.
+    console.log('[tilawa] model-info:', JSON.stringify({
+      id: tilawa.model.id,
+      version: tilawa.model.version,
+      tier: tilawa.model.tier,
+      backend: tilawa.model.backend,
+      fallbacks: tilawa.model.fallbacks,
+    }));
 
     const engine: RecitationEngine = {
       tier: tilawa.model.tier ?? tier,
