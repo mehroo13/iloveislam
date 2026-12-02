@@ -1117,6 +1117,51 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     }
     return pageExpected(data.verses);
   }, [layoutMode, visibleText, textPages, data]);
+  /**
+   * Mic round 2, Job 2 (114:1 fix): the passage for a GIVEN surah on
+   * the visible page. `activeExpected` above is memoised from
+   * `visibleText` STATE, which can lag the live topmost ayah — and a
+   * session covers one surah, so on a two-surah page (604: 113 +
+   * 114) a tap whose topmost ayah is the SECOND surah built a
+   * first-surah-only passage and the recited surah could never be
+   * scored (the engine locked 114:1:1–4 at confidence 1.00 on both
+   * Tilawa versions, but the declared passage didn't contain it).
+   * The tap-time and restart paths call this with the topmost ayah's
+   * surah from `visibleTextRef` (live — the scroll check writes the
+   * ref synchronously, state follows on re-render), so the passage
+   * always covers the ayah being recited. Null when the loaded
+   * range has no verses of that surah — callers then keep
+   * `activeExpected` (today's behaviour) rather than failing.
+   */
+  const expectedForSurah = useCallback(
+    (surah: number) => {
+      const vt = visibleTextRef.current ?? visibleText;
+      const verses: MushafVerse[] = [];
+      if (isContinuous) {
+        const pages =
+          vt != null ? textPages.filter((pg) => pg.page === vt.page) : textPages.slice(0, 1);
+        for (const pg of pages) {
+          for (const v of pg.verses) {
+            if (v.verse_key.startsWith(`${surah}:`)) verses.push(v);
+          }
+        }
+        if (verses.length === 0) {
+          for (const pg of textPages) {
+            for (const v of pg.verses) {
+              if (v.verse_key.startsWith(`${surah}:`)) verses.push(v);
+            }
+          }
+        }
+      } else {
+        for (const v of data.verses) {
+          if (v.verse_key.startsWith(`${surah}:`)) verses.push(v);
+        }
+      }
+      if (verses.length === 0) return null;
+      return pageExpected(verses);
+    },
+    [isContinuous, visibleText, textPages, data],
+  );
   /* IndexedDB mirror (2026-11-25 final pass): migrateToIdb() used to
    * run only in the /hifz/* AppShell, so the landing page `/` never
    * created the `ili-hifz` database until the first write — a reader
@@ -2230,6 +2275,14 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
   const holdSinceWallRef = useRef<number>(0);
   const restartInFlightRef = useRef(false);
   const lastRestartWallRef = useRef(0);
+  /** Surah of the CURRENT segment's passage. The session record
+   * (micSessionMetaRef) deliberately keeps the FIRST segment's surah
+   * for the whole take, so the boundary check must NOT read it:
+   * after one cross-surah restart the topmost surah would differ
+   * from the first surah forever and the take would restart every
+   * 5 s (cooldown) for its remaining duration. Set at tap time and
+   * on every restart; cleared at stop. */
+  const currentSegmentSurahRef = useRef<number | null>(null);
   const reanchorIntervalRef = useRef<number | null>(null);
 
   /**
@@ -2591,6 +2644,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       lastLockedAyahRef.current = null;
       trackerHoldingRef.current = false;
       holdSinceWallRef.current = 0;
+      currentSegmentSurahRef.current = null;
       if (result) {
         // Final transcript, in passage order: the words the tracker
         // confirmed as correctly recited.
@@ -2864,6 +2918,87 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
   );
 
   /**
+   * Mic round 2, Job 2 (114:1 fix): the ayah the user is about to
+   * recite, read LIVE from the DOM at tap/restart time. `visibleText`
+   * (state + ref) is only as fresh as the rAF scroll check, and the
+   * topmost ayah alone cannot identify the recited ayah on a short
+   * multi-surah page: Mushaf page 604 is 886 px tall in a 655 px
+   * viewport (max scroll 231 px), so 114:1 sits at 396–441 px and can
+   * NEVER be the topmost ayah — the topmost is 113:1 at max scroll,
+   * 112:1 at landing — yet the user scrolled there to recite 114:1.
+   * Priority:
+   *  (a) the last jump/restore target ayah (search, sheet, deep
+   *      link), when its element is still visible in the viewport —
+   *      the user's own stated target. TAP-TIME ONLY
+   *      (includeJumpTarget): mid-take the target is where the take
+   *      STARTED, not where the user is — restartTake and the
+   *      re-anchor trigger pass false;
+   *  (b) at max scroll, the first visible ayah of the LAST visible
+   *      surah, when it differs from the topmost surah — the user
+   *      deliberately scrolled to the page tail to read it (on a
+   *      single-surah page this is a no-op by construction);
+   *  (c) the live DOM topmost ayah (topmostAyahIn), falling back to
+   *      visibleTextRef when the DOM read is unavailable (or outside
+   *      a continuous mode).
+   * The caller builds the passage from the returned ayah's surah
+   * (expectedForSurah) and truncates from its floor ayah, so the
+   * passage always covers the recited ayah. Null when nothing can
+   * be determined — callers then fall back to the passage head.
+   */
+  const micStartAyah = useCallback((includeJumpTarget: boolean) => {
+    const mainEl = isContinuous ? containerRef.current : null;
+    if (mainEl) {
+      const mainRect = mainEl.getBoundingClientRect();
+      const vhTop = mainRect.top;
+      const vhBottom = mainRect.bottom;
+      const visible = (el: Element) => {
+        const r = (el as HTMLElement).getBoundingClientRect();
+        return r.bottom > vhTop && r.top < vhBottom;
+      };
+      // (a) Last jump/restore target, if still visible (tap only).
+      const target = includeJumpTarget ? lastRestoreRef.current?.ayah : undefined;
+      if (target) {
+        const el = mainEl.querySelector(`[data-verse-key="${target}"]`);
+        if (el && visible(el)) {
+          const [s, a] = target.split(':').map(Number);
+          if (Number.isFinite(s) && Number.isFinite(a)) return { surah: s, ayah: a };
+        }
+      }
+      // (b) Max scroll + a later surah visible below the topmost.
+      const maxScroll = Math.max(0, mainEl.scrollHeight - mainEl.clientHeight);
+      if (mainEl.scrollTop >= maxScroll - 4) {
+        const els = mainEl.querySelectorAll('[data-text-ayah], [data-translation-ayah]');
+        const seen: { surah: number; firstAyah: number }[] = [];
+        for (const e of els) {
+          if (!visible(e)) continue;
+          const key = (e as HTMLElement).dataset.verseKey;
+          if (!key) continue;
+          const [s, a] = key.split(':').map(Number);
+          if (!Number.isFinite(s) || !Number.isFinite(a)) continue;
+          if (!seen.some((x) => x.surah === s)) seen.push({ surah: s, firstAyah: a });
+        }
+        if (seen.length > 1) {
+          const lastSeen = seen[seen.length - 1];
+          return { surah: lastSeen.surah, ayah: lastSeen.firstAyah };
+        }
+      }
+      // (c) Live DOM topmost.
+      const topmost = topmostAyahIn(mainEl);
+      const key = topmost?.dataset?.verseKey;
+      if (key) {
+        const [s, a] = key.split(':').map(Number);
+        if (Number.isFinite(s) && Number.isFinite(a)) return { surah: s, ayah: a };
+      }
+    }
+    const vt = visibleTextRef.current;
+    if (vt?.ayah) {
+      const [s, a] = vt.ayah.split(':').map(Number);
+      if (Number.isFinite(s) && Number.isFinite(a)) return { surah: s, ayah: a };
+    }
+    return null;
+  }, [isContinuous]);
+
+  /**
    * RE-ANCHOR (mic round 2, Job 2): restart the session mid-take when
    * the reciter has moved to another ayah on the page and the tracker
    * is stuck there. The engine has no setPassage/re-anchor API, so
@@ -2888,16 +3023,27 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       if (session.paused || session.segmentEnded) return;
       restartInFlightRef.current = true;
       try {
-        const expected = activeExpected;
+        // Mic round 2, Job 2 (114:1 fix): the restart passage is
+        // built from the topmost ayah's surah AT RESTART TIME, not
+        // from memoised `activeExpected` — a cross-surah move (113 →
+        // 114 on page 604) used to restart with the old surah's
+        // passage (findIndex -1 silently kept it whole) and the new
+        // surah could never be scored.
+        let expected = activeExpected;
         if (!expected) return;
-        const vt = visibleTextRef.current;
-        const startAyah = (() => {
-          if (vt?.ayah) {
-            const [s, a] = vt.ayah.split(':').map(Number);
-            if (Number.isFinite(s) && Number.isFinite(a)) return { surah: s, ayah: a };
+        const startAyah = micStartAyah(false) ?? { surah: expected.surah, ayah: expected.fromAyah };
+        if (startAyah.surah !== expected.surah) {
+          const rebased = expectedForSurah(startAyah.surah);
+          if (rebased) {
+            console.log('[reader-mic] passage-rebased:', JSON.stringify({
+              from: expected.surah,
+              to: rebased.surah,
+              fromAyah: rebased.fromAyah,
+              toAyah: rebased.toAyah,
+            }));
+            expected = rebased;
           }
-          return { surah: expected.surah, ayah: expected.fromAyah };
-        })();
+        }
         const startPos = expected.ayahs.findIndex(
           (a) => a.surah === startAyah.surah && a.ayah === startAyah.ayah,
         );
@@ -2917,6 +3063,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
           fromAyah: prevMeta?.fromAyah ?? sessionAyahs[0].ayah,
           toAyah: expected.toAyah,
         };
+        currentSegmentSurahRef.current = expected.surah;
         // New segment listens first (no audio gap), then the old one
         // ends. skipTapBufferFeed: the tap already fed this audio to
         // the previous segment — re-feeding would double-hear it.
@@ -2947,16 +3094,17 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         restartInFlightRef.current = false;
       }
     },
-    [activeExpected, buildReaderSessionOpts, stopMic],
+    [activeExpected, buildReaderSessionOpts, expectedForSurah, micStartAyah, stopMic],
   );
 
   /**
    * Re-anchor trigger (mic round 2, Job 2): polled once a second
    * while recording. Ordinary scrolling must NOT restart the take —
-   * the trigger needs BOTH halves: the topmost ayah moved ≥ 2 ayahs
+   * the trigger needs BOTH halves: the recitation position
+   * (micStartAyah, jump target excluded mid-take) moved ≥ 2 ayahs
    * from the last locked ayah (2 mirrors the engine's NEAR_AYAHS)
    * AND the tracker is holding or has emitted no on-passage locked
-   * event for ~3 s. A topmost surah different from the session
+   * event for ~3 s. A recitation surah different from the segment
    * surah restarts on its own (the second surah was never in the
    * passage). A brief re-acquisition after a stumble never reaches
    * the threshold, so it never restarts the take.
@@ -2967,13 +3115,21 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     const session = sessionRef.current;
     if (!session || session.paused || session.segmentEnded) return;
     if (Date.now() - lastRestartWallRef.current < 5000) return;
-    const vt = visibleTextRef.current;
-    if (!vt?.ayah) return;
-    const [s, a] = vt.ayah.split(':').map(Number);
-    if (!Number.isFinite(s) || !Number.isFinite(a)) return;
+    // The recitation position is micStartAyah (jump target excluded
+    // mid-take — it is where the take STARTED), NOT the raw topmost
+    // ayah: on page 604 at max scroll the topmost is 113:1 while
+    // the user recites 114:1, so a topmost-vs-segment comparison
+    // restarts the take every 5 s and each restart kills the
+    // segment before it can lock (proven live 2026-12-02: G1b
+    // churned 4 segments, 0 words scored, the last segment starting
+    // after the 6 s speech had already played).
+    const start = micStartAyah(false);
+    if (!start) return;
+    const { surah: s, ayah: a } = start;
     const meta = micSessionMetaRef.current;
     if (!meta) return;
-    if (s !== meta.surah) {
+    if (currentSegmentSurahRef.current === null) return;
+    if (s !== currentSegmentSurahRef.current) {
       void restartTake('surah-boundary');
       return;
     }
@@ -2997,7 +3153,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     if (moved >= 2 && holdingMs >= 3000) {
       void restartTake('moved');
     }
-  }, [restartTake]);
+  }, [restartTake, micStartAyah]);
 
   const startMic = useCallback(async () => {
     // Listen and the mic exclude each other: stop the audio first.
@@ -3119,7 +3275,12 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     // Reference text: the passage the reader is on — the visible
     // surah in a continuous mode, else the current page's ayahs
     // (first surah on the page — a session covers one surah).
-    const expected = activeExpected;
+    // Mic round 2, Job 2 (114:1 fix): `activeExpected` is memoised
+    // from visibleText state and can name the WRONG surah when the
+    // topmost ayah is the second surah on a two-surah page, so the
+    // passage is re-based below on the LIVE topmost ayah's surah
+    // before the session is declared.
+    let expected = activeExpected;
     if (!expected) {
       prepared.release();
       setMic('idle');
@@ -3127,18 +3288,12 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       return;
     }
     micWordsRef.current = new Map();
-    // The ayah he is actually on (visible/topmost ayah; Book mode:
-    // the page's first ayah, i.e. the passage head). The adapter
-    // floors the start anchor at the ayah BEFORE this one, so a lock
-    // onto the passage head can never become the anchor (H1).
-    const startAyah = (() => {
-      const vt = visibleTextRef.current;
-      if (vt?.ayah) {
-        const [s, a] = vt.ayah.split(':').map(Number);
-        if (Number.isFinite(s) && Number.isFinite(a)) return { surah: s, ayah: a };
-      }
-      return { surah: expected.surah, ayah: expected.fromAyah };
-    })();
+    // The ayah he is actually on (micStartAyah: visible jump target,
+    // then the max-scroll tail surah, then the live topmost ayah;
+    // Book mode: the page's first ayah, i.e. the passage head). The
+    // adapter floors the start anchor at the ayah BEFORE this one, so
+    // a lock onto the passage head can never become the anchor (H1).
+    const startAyah = micStartAyah(true) ?? { surah: expected.surah, ayah: expected.fromAyah };
     // MID-PAGE FIX (2026-12-01): declare the session passage from the
     // floor ayah — the ayah before the start ayah — not the page head.
     // Tilawa is a sequential tracker: on a mid-page start it spent
@@ -3147,9 +3302,26 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     // and scored `unclear`. Starting the declared passage at the floor
     // ayah makes the tracker expect the words he is actually reciting.
     // From the top the truncated passage IS the full passage (no
-    // change); a start ayah outside the passage (second surah on a
-    // two-surah page, stale topmost) keeps the full passage.
+    // change). Mic round 2, Job 2 (114:1 fix): when the start ayah
+    // (micStartAyah) belongs to a different surah than
+    // `activeExpected` — the second surah on a two-surah page — the
+    // passage is rebuilt from THAT surah (page 604: a tap on 114:1
+    // used to declare 113:1–5 and 114:1 could never be scored); only
+    // when the page has no verses of that surah does the take keep
+    // the memoised passage.
     // `activeExpected` itself is untouched — Listen also uses it.
+    if (startAyah.surah !== expected.surah) {
+      const rebased = expectedForSurah(startAyah.surah);
+      if (rebased) {
+        console.log('[reader-mic] passage-rebased:', JSON.stringify({
+          from: expected.surah,
+          to: rebased.surah,
+          fromAyah: rebased.fromAyah,
+          toAyah: rebased.toAyah,
+        }));
+        expected = rebased;
+      }
+    }
     const startPos = expected.ayahs.findIndex(
       (a) => a.surah === startAyah.surah && a.ayah === startAyah.ayah,
     );
@@ -3166,6 +3338,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       fromAyah: sessionFromAyah,
       toAyah: expected.toAyah,
     };
+    currentSegmentSurahRef.current = expected.surah;
     setSpokenText('');
     setInterimText('');
     setHighlightedWords(new Set());
@@ -3280,7 +3453,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       }
     }, 4000);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ensureEngine, setMic, stopMic, activeExpected, displayKeyForRef, buildReaderSessionOpts, checkReanchor]);
+  }, [ensureEngine, setMic, stopMic, activeExpected, displayKeyForRef, buildReaderSessionOpts, checkReanchor, expectedForSurah, micStartAyah]);
 
   const toggleMic = useCallback(() => {
     if (micStateRef.current === 'recording') {
