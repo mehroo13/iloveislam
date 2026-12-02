@@ -2212,14 +2212,22 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
    * the live take (a restart reuses it: same mic, same tap, new
    * session); per-segment results for the stop-time merge; the last
    * LOCKED ayah (from onLockedPosition) + when it locked; whether
-   * the tracker is holding (from onTrackerHold); the restart guard
-   * + 5 s cooldown; and the watcher interval handle.
+   * the tracker is holding (from onTrackerHold) + when the hold
+   * started — a restart needs a hold PERSISTING ~3 s, never mere
+   * lock-quiet (a lagging tracker emits no lock for minutes; proven
+   * live 2026-12-02: the old lock-quiet arm restarted a plain
+   * Fatihah take twice); the restart guard + 5 s cooldown; and the
+   * watcher interval handle.
    */
   const preparedCaptureRef = useRef<PreparedMicCapture | null>(null);
   const segmentResultsRef = useRef<SessionResult[]>([]);
   const lastLockedAyahRef = useRef<{ surah: number; ayah: number } | null>(null);
   const lastLockedWallRef = useRef<number>(0);
   const trackerHoldingRef = useRef(false);
+  /** Wall time the current hold started (0 = not holding). The
+   * restart requires the hold to PERSIST ~3 s — a brief
+   * re-acquisition after a stumble must not restart the take. */
+  const holdSinceWallRef = useRef<number>(0);
   const restartInFlightRef = useRef(false);
   const lastRestartWallRef = useRef(0);
   const reanchorIntervalRef = useRef<number | null>(null);
@@ -2365,8 +2373,10 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         // Mic round 2, Job 2: the tracker is re-acquiring ("Finding
         // your place…", not an error). The toast flips back when the
         // hold ends; the hold flag itself drives the re-anchor
-        // trigger (see checkReanchor).
+        // trigger (see checkReanchor) — with a start timestamp, so
+        // only a PERSISTING hold restarts the take.
         trackerHoldingRef.current = holding;
+        holdSinceWallRef.current = holding ? Date.now() : 0;
         if (micStateRef.current !== 'recording') return;
         setMicToast(holding ? 'Finding your place…' : 'Listening... Recite now.');
       },
@@ -2580,6 +2590,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       }
       lastLockedAyahRef.current = null;
       trackerHoldingRef.current = false;
+      holdSinceWallRef.current = 0;
       if (result) {
         // Final transcript, in passage order: the words the tracker
         // confirmed as correctly recited.
@@ -2917,6 +2928,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         lastLockedAyahRef.current = null;
         lastLockedWallRef.current = Date.now();
         trackerHoldingRef.current = false;
+        holdSinceWallRef.current = 0;
         lastRestartWallRef.current = Date.now();
         setMicToast('Listening... Recite now.');
         console.log('[reader-mic] re-anchored:', JSON.stringify({
@@ -2968,8 +2980,21 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     const lastLocked = lastLockedAyahRef.current;
     if (!lastLocked || lastLocked.surah !== s) return;
     const moved = Math.abs(a - lastLocked.ayah);
-    const sinceLockMs = Date.now() - lastLockedWallRef.current;
-    if (moved >= 2 && (trackerHoldingRef.current || sinceLockMs >= 3000)) {
+    // FIX (2026-12-02, proven live): the restart used to fire on
+    // `moved >= 2 AND (holding OR no lock for 3 s)` — but a tracker
+    // that is merely BEHIND (inference lagging real time; lastLagMs
+    // reached 61 s on the VM) emits no lock for minutes, and the
+    // reader auto-scrolls with the recitation, so the topmost ayah
+    // runs ahead of the last locked ayah on EVERY normal take. The
+    // old arm restarted a plain Fatihah take twice and the restarts
+    // dropped 6 words (23/29). The hold is the only genuine
+    // distress signal: restart only when the tracker is holding AND
+    // the hold has persisted ~3 s (a brief re-acquisition after a
+    // stumble still does not restart the take).
+    const holdingMs = trackerHoldingRef.current && holdSinceWallRef.current > 0
+      ? Date.now() - holdSinceWallRef.current
+      : 0;
+    if (moved >= 2 && holdingMs >= 3000) {
       void restartTake('moved');
     }
   }, [restartTake]);
@@ -3218,6 +3243,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     lastLockedAyahRef.current = null;
     lastLockedWallRef.current = Date.now();
     trackerHoldingRef.current = false;
+    holdSinceWallRef.current = 0;
     lastRestartWallRef.current = 0;
     if (reanchorIntervalRef.current !== null) window.clearInterval(reanchorIntervalRef.current);
     reanchorIntervalRef.current = window.setInterval(checkReanchor, 1000);
