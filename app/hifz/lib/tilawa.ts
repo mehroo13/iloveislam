@@ -245,6 +245,34 @@ export interface SessionResult {
   /** Session audio clock at stop, ms. */
   durationMs: number;
   /**
+   * First-lock detail (mic round 2, Job 0/Job 3): the take's first
+   * lock, with its committed span's per/confidence and how many
+   * passage words sat before the first locked word (the acquisition
+   * context). Null when the take never locked.
+   */
+  firstLock?: {
+    timeMs: number;
+    wallMs: number;
+    spanPer: number | null;
+    spanConf: number | null;
+    span: string | null;
+    wordsBefore: number | null;
+  } | null;
+  /**
+   * Tap → capture → first-event → first-lock latency splits, ms
+   * (mic round 2, Job 3), all on the same performance.now() clock.
+   * firstSample is approximated by the first mic level callback
+   * (the first audio the worklet delivered). Null fields mean the
+   * event never happened on this take.
+   */
+  latency?: {
+    tapToFirstSampleMs: number | null;
+    firstSampleToFirstPositionMs: number | null;
+    firstSampleToFirstLockMs: number | null;
+    tapToFirstLockMs: number | null;
+    tapToListenMs: number | null;
+  } | null;
+  /**
    * The take itself, as 16 kHz mono 16-bit PCM (Phase 2, mic
    * upgrade) — the audio the engine heard, recorded via the
    * worklet tap from the moment the mic was prepared, so cold first
@@ -380,9 +408,10 @@ export const SHORT_AYAH_AMBIGUOUS_MAX_COST = 0.05;
  * audio kept from the tap, ms. A cold tap pays ~7 s engine load +
  * ~7 s first-session construction before listen() starts, and the
  * reciter's opening words play into nothing in that window — the
- * buffer covers it. 15 s bounds the queued backlog (a longer gap
- * means the user has not started reciting yet — the UI still shows
- * "loading" — so only the opening 15 s can contain speech).
+ * buffer covers it. 15 s bounds the queued backlog. Sliding window
+ * since mic round 2 (2026-12-02): the buffer keeps the LAST 15 s,
+ * so a start longer than 15 s loses the oldest audio, never the
+ * audio just before listen().
  */
 export const TAP_BUFFER_MAX_MS = 15000;
 /**
@@ -438,6 +467,13 @@ export interface PreparedMicCapture {
   readonly stream: Promise<MediaStream>;
   /** The AudioContext Tilawa will listen on (created in the tap). */
   readonly context: AudioContext;
+  /**
+   * performance.now() wall ms of the tap that prepared this capture
+   * (mic round 2, Job 0): the origin for tap → first-sample →
+   * first-lock latency splits. 0 when unknown (a capture built
+   * without prepareMicrophoneStandalone — none in app code).
+   */
+  readonly tapWallMs: number;
   /** Release the context + tracks if `listen()` is never called. */
   release(): void;
 }
@@ -462,6 +498,22 @@ export interface StartSessionOptions {
   onLevel?: (db: number) => void;
   /** Fired when the tracker state changes (acquiring/locked/lost). */
   onTrackerState?: (state: string) => void;
+  /**
+   * Fired when the tracker starts / ends a misfit hold (mic round 2,
+   * Job 0): the engine re-emits the old locked anchor with
+   * `hold: 'start'` while it re-acquires, which used to look exactly
+   * like following. `holding === true` means "finding your place",
+   * not an error. Also emitted as onTrackerState('holding') /
+   * onTrackerState('locked') so existing state consumers see it.
+   */
+  onTrackerHold?: (holding: boolean, timeMs: number) => void;
+  /**
+   * Fired on every LOCKED position event with the observed word's
+   * passage key ("surah:ayah:word") and session-audio ms — the
+   * re-anchor trigger's "last locked ayah" signal (mic round 2,
+   * Job 2). Fires even when the word was already observed.
+   */
+  onLockedPosition?: (key: string, timeMs: number) => void;
 }
 
 export interface RecitationSession {
@@ -473,7 +525,7 @@ export interface RecitationSession {
    * prompt, outside the gesture, and the context can stay suspended.
    * Rejects with MicrophoneError.
    */
-  startMic(prepared?: PreparedMicCapture): Promise<void>;
+  startMic(prepared?: PreparedMicCapture, opts?: { skipTapBufferFeed?: boolean }): Promise<void>;
   /** Feed audio directly (file-driven scoring / tests). Any sample rate. */
   pushAudio(samples: Float32Array, sampleRate: number): Promise<void>;
   /** Live capture/tracker health for this take (see AudioHealth). */
@@ -499,6 +551,21 @@ export interface RecitationSession {
   /** True while the take is paused. */
   readonly paused: boolean;
   /**
+   * End this segment WITHOUT stopping the mic or draining the take
+   * recording (mic round 2, Job 2 — session restart / re-anchor):
+   * ends the engine session, returns this segment's result, and
+   * leaves the prepared capture + tap buffer alive so the caller can
+   * start a new segment on the same capture (same mic, same tap).
+   * The old mic tap keeps posting to the ended session; its pushes
+   * reject with SessionEndedError, which the engine swallows. After
+   * this, stop() returns the same segment result and abort() /
+   * dispose() only release the engine session — the capture is owned
+   * by the new segment (or by the caller, via release()).
+   */
+  endSegment(): Promise<SessionResult>;
+  /** True once endSegment() has run (this segment is closed). */
+  readonly segmentEnded: boolean;
+  /**
    * Abandon the take WITHOUT producing a result: stop the mic, close
    * the AudioContext, dispose the session. Used when the user leaves
    * mid-take ("Back to listening", mode switch) or when a new take must
@@ -515,6 +582,10 @@ export interface RecitationEngine {
   readonly tier: string;
   readonly modelId: string;
   readonly modelVersion: string | null;
+  /** ONNX backend actually running, e.g. 'onnxruntime-web/wasm' (mic round 2, Job 0 — previously never surfaced). */
+  readonly backend: string;
+  /** Why each earlier execution provider was skipped. */
+  readonly fallbacks: string[];
   /**
    * Prepare the microphone SYNCHRONOUSLY inside the user's tap handler,
    * before any await. Must be called before `startMic()` on the session;
@@ -534,6 +605,25 @@ const TIER_LABELS: Record<EngineTier, string> = {
   full: 'about 68 MB',
   lite: 'about 25 MB',
 };
+
+/**
+ * Honest human label for an engine load stage (mic round 2, Job 1):
+ * the Diagnostics rendering used to be the only place showing the
+ * stage at all, and it showed the raw id. All three screens reuse
+ * this so the wait reads the same everywhere.
+ */
+export function stageLabel(stage: string): string {
+  switch (stage) {
+    case 'model':
+      return 'Loading model';
+    case 'reference':
+      return 'Loading Quran reference';
+    case 'warmup':
+      return 'Preparing recognition engine';
+    default:
+      return stage;
+  }
+}
 
 /**
  * Feature-detect the engine's hard requirements. Returns a plain reason when
@@ -649,7 +739,7 @@ export interface TapBufferDrain {
   sampleRate: number;
   /** Buffered audio length, ms. */
   durationMs: number;
-  /** True when the tap ran longer than TAP_BUFFER_MAX_MS and the tail was dropped. */
+  /** True when the tap ran longer than TAP_BUFFER_MAX_MS and the head was dropped (sliding window, mic round 2). */
   truncated: boolean;
 }
 
@@ -792,15 +882,28 @@ function startTapBuffer(handle: PreparedMicrophone, context: AudioContext): TapB
           } else {
             recordTruncated = true;
           }
-          if (totalSamples >= maxSamples) {
+          // SLIDING WINDOW (mic round 2, Job 1): keep the LAST
+          // TAP_BUFFER_MAX_MS of audio, not the first. The old code
+          // dropped everything past 15 s — exactly the window a
+          // >15 s cold start needs the buffer for. Oldest blocks are
+          // discarded as new ones arrive; `truncated` still records
+          // that audio was dropped (now the head, not the tail).
+          while (totalSamples + data.length > maxSamples && blocks.length > 0) {
+            const oldest = blocks.shift()!;
+            totalSamples -= oldest.length;
             truncated = true;
-            return;
           }
-          const room = maxSamples - totalSamples;
-          const take = data.length > room ? data.subarray(0, room) : data;
-          blocks.push(Float32Array.from(take));
-          totalSamples += take.length;
-          if (take.length < data.length) truncated = true;
+          if (data.length > maxSamples) {
+            // One block larger than the whole window (cannot happen
+            // at 128 frames, but stay total): keep only its tail.
+            const tail = data.subarray(data.length - maxSamples);
+            blocks.push(Float32Array.from(tail));
+            totalSamples = tail.length;
+            truncated = true;
+          } else {
+            blocks.push(Float32Array.from(data));
+            totalSamples += data.length;
+          }
         };
         // Some browsers only pull a worklet that reaches the
         // destination; a muted gain keeps it silent.
@@ -901,62 +1004,183 @@ export function prepareMicrophoneStandalone(): PreparedMicCapture {
   if (!webModule) {
     throw new Error('Recitation engine module is not loaded yet.');
   }
+  // Job 0: tap wall-time is the origin for the tap → first-sample →
+  // first-lock latency splits (see SessionResult.latency).
+  const tapWallMs = Math.round(performance.now());
+  console.log('[tilawa] tap:', JSON.stringify({ wallMs: tapWallMs }));
   const handle = webModule.prepareMicrophone();
   const capture: PreparedMicCapture = {
     handle,
     stream: handle.stream,
     context: handle.context,
+    tapWallMs,
     release: () => {
       tapBuffers.get(capture)?.discard();
       handle.release();
     },
   };
+  // Job 0: stream-grant time — the gap tap → grant is the permission
+  // prompt + getUserMedia, before any audio can be captured.
+  handle.stream.then(
+    () => {
+      console.log('[tilawa] tap-stream-granted:', JSON.stringify({ wallMs: Math.round(performance.now()), msSinceTap: Math.round(performance.now()) - tapWallMs }));
+    },
+    () => {
+      console.log('[tilawa] tap-stream-denied:', JSON.stringify({ wallMs: Math.round(performance.now()), msSinceTap: Math.round(performance.now()) - tapWallMs }));
+    },
+  );
   const buffer = startTapBuffer(handle, handle.context);
   if (buffer) tapBuffers.set(capture, buffer);
   return capture;
 }
 
 /**
+ * SHARED ENGINE (mic round 2, Job 1): ONE Tilawa instance per tier for
+ * the whole page, behind a cached promise — Coach, Reader and
+ * Diagnostics all point at the same engine. Before this, every screen
+ * created its own ONNX session, so navigating screens re-paid the
+ * model load + backend creation + first-session construction.
+ *
+ * UNLOAD SEMANTICS (decided explicitly): the shared engine is NEVER
+ * unloaded when an individual screen unmounts or a recording ends —
+ * releaseEngine() only drops a refcount. It is unloaded exactly once,
+ * on pagehide (the page going away). Keeping it alive across
+ * in-app navigation is the point: the next screen's first tap then
+ * starts in ~0.16 s instead of ~6.4 s. The cost is one ONNX session
+ * held for the page lifetime (the Coach/Diagnostics already leaked
+ * theirs; now the leak is shared, counted, and documented).
+ */
+const sharedEnginePromises = new Map<EngineTier, Promise<RecitationEngine>>();
+let sharedEngineRefCount = 0;
+/** 'idle' | 'warming' (a throwaway session is constructing) | 'warmed' | 'failed'. */
+let sharedWarmupState: 'idle' | 'warming' | 'warmed' | 'failed' = 'idle';
+/** True when the warm-up finished before any real session was created — i.e. the take used the warmed path. */
+let warmupBeatFirstSession = false;
+/** Real sessions created so far (createSession calls), for the race log. */
+let sessionsCreated = 0;
+/** Engines already warmed by warmupSession (idempotence per instance). */
+const warmedEngines = new WeakSet<RecitationEngine>();
+
+/** Job 0/Job 1 diagnostics: warm-up state + whether it beat the first real session. */
+export function engineWarmupState(): { state: typeof sharedWarmupState; warmupBeatFirstSession: boolean; sessionsCreated: number } {
+  return { state: sharedWarmupState, warmupBeatFirstSession, sessionsCreated };
+}
+
+/** Drop one refcount on the shared engine. Never unloads it (see above). */
+export function releaseEngine(): void {
+  if (sharedEngineRefCount > 0) sharedEngineRefCount--;
+  console.log('[tilawa] releaseEngine:', JSON.stringify({ refCount: sharedEngineRefCount }));
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => {
+    const engines = [...sharedEnginePromises.values()];
+    sharedEnginePromises.clear();
+    sharedEngineRefCount = 0;
+    sharedWarmupState = 'idle';
+    for (const p of engines) {
+      void p.then((eng) => eng.unload().catch(() => undefined)).catch(() => undefined);
+    }
+  });
+}
+
+/**
  * Load the engine on demand. Dynamic import: `@tilawa/core/web` (and with
  * it `onnxruntime-web`) is fetched only when this function runs — never in
  * the first-paint bundle.
+ *
+ * Returns the MODULE-LEVEL shared instance for the tier (Job 1): repeat
+ * calls — same screen, another screen, after navigation — resolve to
+ * the same engine, and the first-session warm-up runs exactly once,
+ * chained BEFORE the promise resolves, so "ready" always means
+ * "warmed": a tap can no longer race the throwaway warm-up session
+ * (the Coach race, 2026-12-02). Trade-off, accepted explicitly: the
+ * first load now waits for the ~6 s warm-up once, in the background,
+ * instead of the first take paying it mid-tap — but the take itself
+ * then starts in ~0.16 s. Progress reports the warm-up as a second
+ * 'warmup' stage (0 → 1) with a paint yield before the synchronous
+ * construction, so the status line actually paints.
  */
 export async function loadEngine(opts: LoadEngineOptions = {}): Promise<RecitationEngine> {
   const tier: EngineTier = opts.tier ?? 'auto';
-  // Dynamic import — the only place the engine enters the bundle.
-  const web = await import('@tilawa/core/web');
-  webModule = web;
-  const { createTilawa } = web;
-  const tilawa: Tilawa = await createTilawa({
-    tier,
-    signal: opts.signal,
-    onProgress: opts.onProgress
-      ? (p) =>
-          opts.onProgress!({
-            stage: p.stage,
-            fraction: p.fraction,
-            loaded: p.loaded,
-            total: p.total,
-            fromCache: p.fromCache,
-            tierLabel: TIER_LABELS[tier],
-          })
-      : undefined,
-  });
+  const cached = sharedEnginePromises.get(tier);
+  if (cached) {
+    sharedEngineRefCount++;
+    return cached;
+  }
+  sharedEngineRefCount++;
+  const p = (async (): Promise<RecitationEngine> => {
+    // Dynamic import — the only place the engine enters the bundle.
+    const web = await import('@tilawa/core/web');
+    webModule = web;
+    const { createTilawa } = web;
+    const tilawa: Tilawa = await createTilawa({
+      tier,
+      signal: opts.signal,
+      onProgress: opts.onProgress
+        ? (p) =>
+            opts.onProgress!({
+              stage: p.stage,
+              fraction: p.fraction,
+              loaded: p.loaded,
+              total: p.total,
+              fromCache: p.fromCache,
+              tierLabel: TIER_LABELS[tier],
+            })
+        : undefined,
+    });
 
-  return {
-    tier: tilawa.model.tier ?? tier,
-    modelId: tilawa.model.id,
-    modelVersion: tilawa.model.version,
-    prepareMicrophone(): PreparedMicCapture {
-      return prepareMicrophoneStandalone();
-    },
-    startSession(sessionOpts: StartSessionOptions): RecitationSession {
-      return createSession(tilawa, sessionOpts);
-    },
-    async unload() {
-      await tilawa.dispose();
-    },
-  };
+    const engine: RecitationEngine = {
+      tier: tilawa.model.tier ?? tier,
+      modelId: tilawa.model.id,
+      modelVersion: tilawa.model.version,
+      backend: tilawa.model.backend,
+      fallbacks: [...(tilawa.model.fallbacks ?? [])],
+      prepareMicrophone(): PreparedMicCapture {
+        return prepareMicrophoneStandalone();
+      },
+      startSession(sessionOpts: StartSessionOptions): RecitationSession {
+        return createSession(tilawa, sessionOpts);
+      },
+      async unload() {
+        await tilawa.dispose();
+      },
+    };
+    // Warm the first-session construction BEFORE resolving: the
+    // caller sees 'ready' only once a real session starts fast.
+    // A paint yield first, so the "Preparing recognition engine…"
+    // status the caller shows from the progress callback below
+    // actually paints before the main thread blocks.
+    if (!warmedEngines.has(engine)) {
+      sharedWarmupState = 'warming';
+      opts.onProgress?.({
+        stage: 'warmup',
+        fraction: 0,
+        loaded: 0,
+        total: 1,
+        fromCache: true,
+        tierLabel: TIER_LABELS[tier],
+      });
+      await new Promise((r) => setTimeout(r, 0));
+      warmupSession(engine);
+      opts.onProgress?.({
+        stage: 'warmup',
+        fraction: 1,
+        loaded: 1,
+        total: 1,
+        fromCache: true,
+        tierLabel: TIER_LABELS[tier],
+      });
+    }
+    return engine;
+  })();
+  // A failed load must not poison the cache: drop it so a retry
+  // re-runs the download instead of re-throwing the same rejection.
+  sharedEnginePromises.set(tier, p);
+  p.catch(() => {
+    if (sharedEnginePromises.get(tier) === p) sharedEnginePromises.delete(tier);
+  });
+  return p;
 }
 
 /**
@@ -977,6 +1201,11 @@ export async function loadEngine(opts: LoadEngineOptions = {}): Promise<Recitati
  * tap, which creates its own session and surfaces errors.
  */
 export function warmupSession(engine: RecitationEngine): void {
+  if (warmedEngines.has(engine)) return;
+  warmedEngines.add(engine);
+  sharedWarmupState = 'warming';
+  const startWallMs = Math.round(performance.now());
+  console.log('[tilawa] warmup-start:', JSON.stringify({ wallMs: startWallMs, sessionsCreated }));
   try {
     const session = engine.startSession({
       surah: 1,
@@ -985,7 +1214,19 @@ export function warmupSession(engine: RecitationEngine): void {
       expected: [{ surah: 1, ayah: 1, text: 'بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ' }],
     });
     session.dispose();
-  } catch {
+    sharedWarmupState = 'warmed';
+    // The race log (Job 0): did the warm-up beat the first real
+    // session, or did a tap win? sessionsCreated is still 0 only
+    // when no real session has been built yet.
+    warmupBeatFirstSession = sessionsCreated === 0;
+    console.log('[tilawa] warmup-done:', JSON.stringify({
+      wallMs: Math.round(performance.now()),
+      ms: Math.round(performance.now()) - startWallMs,
+      beatFirstSession: warmupBeatFirstSession,
+    }));
+  } catch (err) {
+    sharedWarmupState = 'failed';
+    console.log('[tilawa] warmup-failed:', JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
     // Best-effort warmup; the real tap creates its own session.
   }
 }
@@ -1002,12 +1243,15 @@ function wordKey(ref: WordRef): string {
  * (app code goes through loadEngine()).
  */
 export function createSession(tilawa: Tilawa, opts: StartSessionOptions): RecitationSession {
+  sessionsCreated++;
   // Mic-lag diagnostics (2026-11-27): session-creation wall time on
   // the same performance.now() clock as the first-event logs. The
   // session is created in the mic tap (after the engine-ready await),
   // so with the harness-side tap reading this brackets the tap →
-  // listen wait. One line per session; console only.
-  console.log('[tilawa] session-created:', JSON.stringify({ wallMs: Math.round(performance.now()) }));
+  // listen wait. One line per session; console only. Job 0: the
+  // warm-up state at creation says which ran first — the throwaway
+  // warm-up session or this real one.
+  console.log('[tilawa] session-created:', JSON.stringify({ wallMs: Math.round(performance.now()), warmup: sharedWarmupState, warmupBeatFirstSession }));
   const session: TilawaSession = tilawa.startMemorization(
     { surah: opts.surah, fromAyah: opts.fromAyah, toAyah: opts.toAyah },
     { confirm: { after: 'next-word' } },
@@ -1186,6 +1430,28 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
   let firstPositionLogged = false;
   let firstLockLogged = false;
   let firstLevelLogged = false;
+  /** Wall ms of the first position / first lock / first level events (Job 3 latency splits). */
+  let firstPositionWallMs: number | null = null;
+  let firstLockWallMs: number | null = null;
+  let firstLevelWallMs: number | null = null;
+  /** Wall ms of the tap that prepared this take's capture (0 = file-driven / unknown). */
+  let tapWallMsRef = 0;
+  /**
+   * First-lock detail for the result (Job 0/Job 3): span per/conf +
+   * words before the first locked word. Set once, at the first lock.
+   */
+  let firstLockDetail: SessionResult['firstLock'] = null;
+  /**
+   * Misfit-hold tracking (Job 0/Job 2): the tracker re-emits the old
+   * locked anchor with `hold: 'start'` while it re-acquires — the
+   * adapter used to discard that field entirely. `holding` is true
+   * from a hold-start until a later event without `hold` (a fresh
+   * lock elsewhere, or a lock that is not a hold).
+   */
+  let holding = false;
+  let holdStartTimeMs: number | null = null;
+  /** Last locked position event's wall ms (re-anchor trigger signal). */
+  let lastLockedWallMs: number | null = null;
   /**
    * Tracker-lag diagnostics (2026-11-27, mic perfection): wall ms of
    * listen-start + audio ms already delivered before it (the tap
@@ -1278,7 +1544,8 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
     levelCallbacks++;
     if (!firstLevelLogged) {
       firstLevelLogged = true;
-      console.log('[tilawa] first-level:', JSON.stringify({ wallMs: Math.round(performance.now()) }));
+      firstLevelWallMs = Math.round(performance.now());
+      console.log('[tilawa] first-level:', JSON.stringify({ wallMs: firstLevelWallMs }));
     }
     if (db > maxLevelDb) maxLevelDb = db;
     if (db > AUDIBLE_DBFS) audibleCallbacks++;
@@ -1304,6 +1571,9 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
   let stopped = false;
   let stopPromise: Promise<SessionResult> | null = null;
   let abortPromise: Promise<void> | null = null;
+  /** True once endSegment() has run (Job 2 restart). */
+  let segmentEnded = false;
+  let endSegmentPromise: Promise<SessionResult> | null = null;
 
   const emitWord = (ref: WordRef, status: CoachWordStatus, confidence?: number) => {
     const entry = expectedByKey.get(wordKey(ref));
@@ -1530,13 +1800,48 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
       }
       if (!firstPositionLogged) {
         firstPositionLogged = true;
+        firstPositionWallMs = Math.round(performance.now());
         console.log('[tilawa] first-position:', JSON.stringify({
-          wallMs: Math.round(performance.now()), timeMs: ev.timeMs, state: ev.state,
+          wallMs: firstPositionWallMs, timeMs: ev.timeMs, state: ev.state,
         }));
       }
-      if (ev.state !== trackerState) {
+      // MISFIT HOLD (Job 0/Job 2): the tracker re-emits the OLD
+      // locked anchor with hold === 'start' while it re-acquires —
+      // state stays 'locked', so without this the take looks alive
+      // while frozen. Surface it as a 'holding' tracker state AND
+      // via onTrackerHold, and log the transition with timeMs.
+      // `relocated` (a slot-differing span resolved to the other
+      // copy) is logged too — it used to be discarded at this
+      // boundary like `hold` was.
+      if (ev.hold === 'start' && !holding) {
+        holding = true;
+        holdStartTimeMs = ev.timeMs;
+        console.log('[tilawa] tracker-hold-start:', JSON.stringify({ wallMs: Math.round(performance.now()), timeMs: ev.timeMs, key: ev.observed[0] ? wordKey(ev.observed[0].word) : null }));
+        opts.onTrackerHold?.(true, ev.timeMs);
+        opts.onTrackerState?.('holding');
+      } else if (ev.hold !== 'start' && holding) {
+        holding = false;
+        console.log('[tilawa] tracker-hold-end:', JSON.stringify({ wallMs: Math.round(performance.now()), timeMs: ev.timeMs, heldMs: holdStartTimeMs !== null ? ev.timeMs - holdStartTimeMs : null }));
+        opts.onTrackerHold?.(false, ev.timeMs);
+        holdStartTimeMs = null;
+        // The hold is over: report the tracker's real state again.
+        if (ev.state !== trackerState) {
+          trackerState = ev.state;
+          opts.onTrackerState?.(ev.state);
+        }
+      }
+      if (ev.relocated) {
+        console.log('[tilawa] tracker-relocated:', JSON.stringify({ wallMs: Math.round(performance.now()), timeMs: ev.timeMs, from: wordKey(ev.relocated.from), to: wordKey(ev.relocated.to) }));
+      }
+      if (ev.state === 'lost' && trackerState !== 'lost') {
+        console.log('[tilawa] tracker-lost:', JSON.stringify({ wallMs: Math.round(performance.now()), timeMs: ev.timeMs }));
+      }
+      if (!holding && ev.state !== trackerState) {
         trackerState = ev.state;
         opts.onTrackerState?.(ev.state);
+      }
+      if (ev.state === 'locked') {
+        lastLockedWallMs = Math.round(performance.now());
       }
       const best = ev.observed[0];
       if (!best) return;
@@ -1611,8 +1916,20 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
         // during acquisition (idx undefined — the word is not in the
         // declared passage) must not disable the short-ayah fallback.
         if (idx !== undefined) everLocked = true;
+        // Job 2: the re-anchor trigger's "last locked ayah" signal.
+        if (idx !== undefined) opts.onLockedPosition?.(key, ev.timeMs);
         if (!firstLockLogged) {
           firstLockLogged = true;
+          firstLockWallMs = Math.round(performance.now());
+          // Job 3: first-lock detail for the result + Diagnostics.
+          firstLockDetail = {
+            timeMs: ev.timeMs,
+            wallMs: firstLockWallMs,
+            spanPer: best.per ?? null,
+            spanConf: best.confidence ?? null,
+            span: best.span ? `${wordKey(best.span.start)}..${wordKey(best.span.end)}` : null,
+            wordsBefore: idx ?? null,
+          };
           // `span` is the tracker's committed match ("words covered by
           // the evidence so far") — the acquisition context the lock
           // consumed; `prefix: 'basmala'` certifies a leading basmala
@@ -2037,6 +2354,32 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
       positionEvents,
       preListenAudioMs: preListenAudioMsRef,
     }));
+    // Latency splits (mic round 2, Job 3): tap → first captured
+    // sample (first level callback) → first position event → first
+    // lock, per take. firstSample is the first level callback — the
+    // first audio the worklet delivered. Null = the event never
+    // happened on this take.
+    const latency: NonNullable<SessionResult['latency']> = {
+      tapToFirstSampleMs:
+        tapWallMsRef > 0 && firstLevelWallMs !== null ? firstLevelWallMs - tapWallMsRef : null,
+      firstSampleToFirstPositionMs:
+        firstLevelWallMs !== null && firstPositionWallMs !== null
+          ? firstPositionWallMs - firstLevelWallMs
+          : null,
+      firstSampleToFirstLockMs:
+        firstLevelWallMs !== null && firstLockWallMs !== null ? firstLockWallMs - firstLevelWallMs : null,
+      tapToFirstLockMs:
+        tapWallMsRef > 0 && firstLockWallMs !== null ? firstLockWallMs - tapWallMsRef : null,
+      tapToListenMs:
+        tapWallMsRef > 0 && listenStartWallMs !== null ? listenStartWallMs - tapWallMsRef : null,
+    };
+    console.log('[tilawa] latency-summary:', JSON.stringify({
+      ...latency,
+      firstLock: firstLockDetail,
+      anchorIndex,
+      anchorKey: anchorIndex !== null ? orderedKeys[anchorIndex] : null,
+      warmup: sharedWarmupState,
+    }));
 
     return {
       words,
@@ -2063,11 +2406,13 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
       }),
       durationMs: session.now(),
       takeRecording,
+      firstLock: firstLockDetail,
+      latency,
     };
   };
 
   return {
-    async startMic(prepared?: PreparedMicCapture) {
+    async startMic(prepared?: PreparedMicCapture, startOpts?: { skipTapBufferFeed?: boolean }) {
       // VAD OFF, deliberately and explicitly: Tilawa's energy VAD
       // (DEFAULTS.vad is false) would gate audio before the model, and
       // its floor -60 dBFS + 12 dB margin trigger (-48 dBFS) drops quiet
@@ -2076,6 +2421,8 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
       // detection for the UI lives in app/hifz/lib/vad.ts (AdaptiveVad) —
       // display-only, never a gate on the audio path.
       preparedContext = prepared?.context ?? null;
+      // Job 3: the tap's wall time is this take's latency origin.
+      tapWallMsRef = prepared?.tapWallMs ?? 0;
       // TAP BUFFER (2026-11-27 — gap 1): feed the opening audio the
       // tap captured while the engine/session was still starting. The
       // push is fire-and-forget and happens BEFORE listen(), so the
@@ -2085,15 +2432,30 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
       // (< TAP_BUFFER_MIN_MS, the warm-tap case) is not fed — the
       // first lock's span already recovers those words — but the tap
       // keeps running as the take recorder (Phase 2). Any snapshot
-      // failure leaves the take exactly as it was.
+      // failure leaves the take exactly as it was. On a Job 2
+      // restart the buffer is NOT re-fed: the same tap already fed
+      // this audio to the previous segment, and re-feeding it would
+      // double-hear the opening words (skipTapBufferFeed).
       let preListenAudioMs = 0;
       if (prepared) {
         const tapBuffer = tapBuffers.get(prepared);
         takeTap = tapBuffer ?? null;
         if (tapBuffer) {
           const elapsedMs = tapBuffer.elapsedMs();
-          console.log('[tilawa] tap-buffer-decision:', JSON.stringify({ elapsedMs }));
-          if (elapsedMs >= TAP_BUFFER_MIN_MS) {
+          // Job 0: buffer ms actually snapshotted vs elapsedMs — the
+          // gap is audio the worklet had not delivered yet (or that
+          // the sliding window dropped from the head).
+          const snapPeek = tapBuffer.snapshot();
+          console.log('[tilawa] tap-buffer-decision:', JSON.stringify({
+            elapsedMs,
+            snapMs: snapPeek ? snapPeek.durationMs : null,
+            truncated: snapPeek ? snapPeek.truncated : null,
+            skipFeed: startOpts?.skipTapBufferFeed === true,
+          }));
+          if (startOpts?.skipTapBufferFeed === true) {
+            // Restart: the tap keeps running as the take recorder;
+            // nothing is fed to the new segment from the buffer.
+          } else if (elapsedMs >= TAP_BUFFER_MIN_MS) {
             // Snapshot, not drain (Phase 2): the engine is fed the
             // opening audio from this copy while the tap KEEPS
             // running as the take recorder — draining here would
@@ -2156,6 +2518,54 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
     get paused() {
       return paused;
     },
+    get segmentEnded() {
+      return segmentEnded;
+    },
+    /**
+     * End this segment for a Job 2 restart WITHOUT stopping the mic
+     * or draining the take recording: ends the engine session and
+     * returns the segment's result; the prepared capture + tap buffer
+     * stay alive for the next segment on the same capture. The old
+     * mic tap is deliberately NOT stopped (mic.stop() would close
+     * the AudioContext and stop the tracks) — it keeps posting to
+     * the ended session, whose pushes reject with SessionEndedError,
+     * which the engine swallows. stop() after this returns the same
+     * segment result; abort()/dispose() release only the engine
+     * session and never touch the tap or the mic.
+     */
+    endSegment(): Promise<SessionResult> {
+      if (endSegmentPromise) return endSegmentPromise;
+      segmentEnded = true;
+      stopped = true;
+      endSegmentPromise = (async () => {
+        if (paused) {
+          paused = false;
+          if (preparedContext && preparedContext.state === 'suspended') {
+            await preparedContext.resume().catch(() => undefined);
+          }
+        }
+        // Do NOT drain takeTap and do NOT mic.stop(): both belong to
+        // the continuing take now. Detach the mic handle so a later
+        // stop()/dispose() on this segment cannot close the context
+        // out from under the new segment.
+        mic = null;
+        // session.end() drains the listener and decides open
+        // mistakes; pushes after it reject (SessionEndedError).
+        await session.end().catch(() => undefined);
+        const result = buildResult();
+        // stop() must return this same segment result if called.
+        stopPromise = Promise.resolve(result);
+        console.log('[tilawa] segment-ended:', JSON.stringify({
+          wallMs: Math.round(performance.now()),
+          correct: result.correctCount,
+          reached: result.reachedCount,
+          unclear: result.unclear,
+          anchorKey: result.anchorKey,
+        }));
+        return result;
+      })();
+      return endSegmentPromise;
+    },
     stop(): Promise<SessionResult> {
       if (stopPromise) return stopPromise;
       stopped = true;
@@ -2191,6 +2601,9 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
       // A take already being checked ends with a result; abandoning it
       // mid-drain would corrupt that result — nothing to abort.
       if (stopPromise) return Promise.resolve();
+      // A segment already ended by endSegment() owns no mic or tap
+      // any more — there is nothing to abandon here.
+      if (segmentEnded) return Promise.resolve();
       stopped = true;
       abortPromise = (async () => {
         // An abandoned take records nothing — discard its tap.
@@ -2219,12 +2632,107 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
     },
     dispose() {
       stopped = true;
-      if (takeTap) {
-        takeTap.discard();
-        takeTap = null;
+      // An ended segment's tap + mic belong to the continuing take —
+      // never discard/stop them from here.
+      if (!segmentEnded) {
+        if (takeTap) {
+          takeTap.discard();
+          takeTap = null;
+        }
+        if (mic) void mic.stop().catch(() => undefined);
       }
-      if (mic) void mic.stop().catch(() => undefined);
       session.dispose();
     },
+  };
+}
+
+/**
+ * Merge per-segment results from one take (mic round 2, Job 2) into a
+ * single take result. Words merge by "surah:ayah:word" key with
+ * status priority: a definite mistake (wrong/missed) beats correct,
+ * correct beats uncertain, uncertain beats not-reached — so a word
+ * the tracker followed in one segment is never erased by another
+ * segment not reaching it. Counts, mistakes (deduped by id) and
+ * audio health are recomputed from the merge; the anchor is the
+ * first segment's; the take recording is the last segment's (the
+ * tap ran continuously across the restart, so the final stop drained
+ * the whole take once). The merged word list is in first-seen order.
+ */
+export function mergeSessionResults(segments: SessionResult[]): SessionResult {
+  if (segments.length === 0) {
+    throw new Error('mergeSessionResults: no segments');
+  }
+  if (segments.length === 1) return segments[0];
+  const rank: Record<CoachWordStatus, number> = {
+    wrong: 4,
+    missed: 4,
+    correct: 3,
+    uncertain: 2,
+    'not-reached': 1,
+  };
+  const byKey = new Map<string, SessionWordResult>();
+  const order: string[] = [];
+  for (const seg of segments) {
+    for (const w of seg.words) {
+      const key = `${w.surah}:${w.ayah}:${w.word}`;
+      const prev = byKey.get(key);
+      if (!prev) {
+        byKey.set(key, { ...w });
+        order.push(key);
+      } else if (rank[w.status] > rank[prev.status]) {
+        byKey.set(key, { ...w, confidence: w.confidence ?? prev.confidence });
+      }
+    }
+  }
+  const words = order.map((k) => byKey.get(k)!);
+  let correctCount = 0;
+  let reachedCount = 0;
+  let missedCount = 0;
+  let uncertainCount = 0;
+  for (const w of words) {
+    if (w.status !== 'not-reached') reachedCount++;
+    if (w.status === 'correct') correctCount++;
+    if (w.status === 'missed') missedCount++;
+    if (w.status === 'uncertain') uncertainCount++;
+  }
+  const mistakeIds = new Set<string>();
+  const mistakes: CheckerEvent[] = [];
+  for (const seg of segments) {
+    for (const m of seg.mistakes) {
+      if (!mistakeIds.has(m.id)) {
+        mistakeIds.add(m.id);
+        mistakes.push(m);
+      }
+    }
+  }
+  const first = segments[0];
+  const last = segments[segments.length - 1];
+  const mergedHealth: AudioHealth = {
+    levelCallbacks: segments.reduce((n, s) => n + s.audioHealth.levelCallbacks, 0),
+    maxLevelDb: Math.max(...segments.map((s) => s.audioHealth.maxLevelDb)),
+    audibleCallbacks: segments.reduce((n, s) => n + s.audioHealth.audibleCallbacks, 0),
+    everAudible: segments.some((s) => s.audioHealth.everAudible),
+    silentInput: segments.every((s) => s.audioHealth.silentInput),
+    positionEvents: segments.reduce((n, s) => n + s.audioHealth.positionEvents, 0),
+    everLocked: segments.some((s) => s.audioHealth.everLocked),
+  };
+  return {
+    words,
+    correctCount,
+    reachedCount,
+    missedCount,
+    uncertainCount,
+    unclear: segments.every((s) => s.unclear),
+    anchorIndex: first.anchorIndex,
+    anchorKey: first.anchorKey,
+    noSpeech: segments.every((s) => s.noSpeech),
+    micHeardAudio: mergedHealth.everAudible,
+    audioHealth: mergedHealth,
+    trackedElsewhere: segments.every((s) => s.trackedElsewhere),
+    mistakes,
+    durationMs: segments.reduce((n, s) => n + s.durationMs, 0),
+    takeRecording: last.takeRecording ?? first.takeRecording,
+    firstLock: first.firstLock ?? last.firstLock,
+    latency: first.latency ?? last.latency,
   };
 }
