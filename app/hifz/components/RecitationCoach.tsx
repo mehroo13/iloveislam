@@ -2127,18 +2127,8 @@ export default function RecitationCoach({
             <p className="mt-1 text-center text-xs text-[#5b6b62]">Ready to recite</p>
           )}
           {/* Mic round 2, capture job: optional mic picker (renders
-              nothing on a single-mic phone) + a link to the existing
-              Diagnostics quality test (volume / clipping / noise) —
-              the test itself is not duplicated here. */}
+              nothing on a single-mic phone). */}
           {!recording && <MicDevicePicker />}
-          {!recording && (
-            <p className="mt-1 text-center text-xs text-[#5b6b62]">
-              <Link href="/hifz/diagnostics" className="font-semibold underline">
-                Microphone check
-              </Link>{' '}
-              · volume, clipping and background noise
-            </p>
-          )}
           <p className="mt-1 text-center text-xs text-[#5b6b62]">
             Word accuracy only — this does not judge tajweed.
           </p>

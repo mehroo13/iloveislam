@@ -5686,19 +5686,10 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
             </div>
           )}
           {/* Mic round 2, capture job: optional mic picker (renders
-              nothing on a single-mic phone) + a link to the existing
-              Diagnostics quality test — the test itself is not
-              duplicated here. Idle only, so a take is never disturbed. */}
+              nothing on a single-mic phone). Idle only, so a take is
+              never disturbed. */}
           {micState === 'idle' && (
             <MicDevicePicker className="mb-3 flex flex-col items-center gap-1 text-xs" />
-          )}
-          {micState === 'idle' && (
-            <p className="mb-3 text-center text-xs" style={{ color: MUTED }}>
-              <a href="/hifz/diagnostics" className="font-semibold underline">
-                Microphone check
-              </a>{' '}
-              · volume, clipping and background noise
-            </p>
           )}
           {/* Replay the just-finished take (Phase 4 parity): the coach
               shows replay in its feedback panel for every take; the
