@@ -72,6 +72,7 @@ import { saveSessionAudio } from '../lib/store';
 import { recordingFileName, type SharedRecording } from './ShareAudio';
 import MicLiveFeedback from './MicLiveFeedback';
 import MicDevicePicker from './MicDevicePicker';
+import { Attribution } from './HifzShared';
 import SileroVadIndicator, { useSileroVadTake } from './SileroVadIndicator';
 import TakeReplay, { regionsForWords } from './TakeReplay';
 import { useSyncUiPrefs, useT } from '../lib/i18n';
@@ -5547,6 +5548,15 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
               </div>
             </>
           )}
+          {/* Attribution (scoping correction, 2026-12-02): the reader
+              home never rendered ATTRIBUTION — the Coach and surah /
+              ayah pages do, via this same shared component. The
+              reader is a full-screen shell and the 76px control bar
+              below has no room for a text line, so the footer sits
+              here at the foot of the scrollable page area: just below
+              the page in Book, at the end of the loaded range in the
+              continuous layouts. Same string everywhere. */}
+          <Attribution reciterName="Mishary Alafasy" />
         </div>
       </main>
 

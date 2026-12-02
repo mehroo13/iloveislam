@@ -4,6 +4,7 @@
 // log, like My Progress.
 import type { Metadata } from 'next';
 import MistakesOverviewClient from '../components/MistakesOverviewClient';
+import { Attribution } from '../components/HifzShared';
 import { SITE_URL } from '../lib/fetch';
 
 export const metadata: Metadata = {
@@ -18,6 +19,7 @@ export default function MistakesOverviewPage() {
   return (
     <main className="mx-auto max-w-3xl bg-[#F4F5F7] px-4 pb-16 pt-4 sm:pt-6">
       <MistakesOverviewClient />
+      <Attribution reciterName="Mishary Alafasy" />
     </main>
   );
 }

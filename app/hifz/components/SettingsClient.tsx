@@ -25,6 +25,7 @@ import { getSupabase } from '../lib/supabase';
 import { applyReaderTheme, type StoredTheme } from '../lib/reader-theme';
 import { writeListenSpeed, LISTEN_KEY, LISTEN_SPEEDS } from '../lib/listen-speed';
 import { InstallAppScreen, SoundEffectPicker } from './SettingsScreens';
+import MicDevicePicker from './MicDevicePicker';
 import { usePWA } from '../../components/PWAProvider';
 import SearchablePicker from './SearchablePicker';
 import { setPageBackHandler } from './HifzShared';
@@ -791,6 +792,16 @@ export default function SettingsClient() {
                   onChange={(v) => update({ dontProgress: v })}
                 />
               </div>
+              {/* Mic round 2, capture job (scoping correction,
+                  2026-12-02): the picker lived only in the reader's
+                  settings-sheet Recitation screen, Diagnostics, the
+                  Coach and the reader mic area — never here. Same
+                  mount as the sheet's Recitation screen: renders
+                  nothing on a single-mic phone, showSingleNotice
+                  confirms the system default instead. The choice
+                  persists to settings (micDeviceId) and the next
+                  take uses it via tilawa setSelectedMicDeviceId. */}
+              <MicDevicePicker showSingleNotice className="mt-3 flex flex-col items-start gap-1 text-xs text-[#5b6b62]" />
               <PanelLink href="/hifz/recite">{t('rb.set.openCoach')}</PanelLink>
               <PanelLink href="/hifz/settings/microphone">{t('set.micHelp')}</PanelLink>
             </Panel>
