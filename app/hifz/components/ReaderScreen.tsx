@@ -198,6 +198,17 @@ type PlayState = 'idle' | 'loading' | 'playing' | 'paused';
 const TOPMOST_PX = 24;
 const RESTORE_TOP_PX = 14;
 
+/** Dashboard deep-link intent (2026-12-03): a same-tab sessionStorage
+ *  flag that survives the service worker's one-time takeover reload.
+ *  On a fresh profile `/?dashboard=1` opens the Dashboard and the
+ *  mount effect strips the param — then the worker takes control and
+ *  PWAProvider reloads once, landing on `/` with the Dashboard lost.
+ *  The flag is set only while no worker controls the page yet (a
+ *  reload is pending) and is consumed on the next mount, so a later
+ *  refresh does not re-open the Dashboard. sessionStorage, not
+ *  localStorage: it survives a same-tab reload but never a new tab. */
+const DASHBOARD_INTENT_KEY = 'ili_dashboard_intent';
+
 /** The topmost visible ayah in a continuous-mode list: the first
  *  [data-text-ayah] / [data-translation-ayah] element whose bottom
  *  passes the TOPMOST_PX line. Shared by the scroll tracker, the
@@ -523,12 +534,27 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
    * Feature screens link back to "/?dashboard=1"; on mount the reader
    * opens its hamburger Dashboard at once, then strips the param so
    * a later refresh does not re-open it. Client-side only — the
-   * server page stays static. */
+   * server page stays static.
+   * Dashboard deep-link intent (2026-12-03): on a fresh profile the
+   * service worker takes control AFTER this effect strips the param,
+   * and PWAProvider's one-time reload lands on `/` with the Dashboard
+   * lost. So the intent is remembered in sessionStorage while no
+   * worker controls the page yet, and re-applied on the reloaded
+   * mount (consumed at once). If the reload fired BEFORE this effect
+   * ran, the param is still in the URL and no flag is ever set — the
+   * param alone opens the Dashboard, no double-open. */
   useEffect(() => {
     try {
+      if (window.sessionStorage.getItem(DASHBOARD_INTENT_KEY)) {
+        window.sessionStorage.removeItem(DASHBOARD_INTENT_KEY);
+        setOpenModal('dashboard');
+      }
       const q = new URLSearchParams(window.location.search);
       if (q.get('dashboard') === '1') {
         setOpenModal('dashboard');
+        if ('serviceWorker' in navigator && !navigator.serviceWorker.controller) {
+          window.sessionStorage.setItem(DASHBOARD_INTENT_KEY, '1');
+        }
         q.delete('dashboard');
         const rest = q.toString();
         window.history.replaceState(null, '', rest ? `/?${rest}` : '/');
@@ -538,6 +564,27 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  /** Clear a leftover Dashboard intent when the Dashboard closes
+   *  (2026-12-03): the flag is set only while the worker takeover
+   *  reload is pending, but if that reload never fires (worker
+   *  registration failed) the flag would otherwise sit in
+   *  sessionStorage and a later refresh would re-open the Dashboard
+   *  the user just closed. A transition out of 'dashboard' — close,
+   *  Settings, Test — drops it. Tracked by previous value, not by
+   *  "openModal is not dashboard", so the mount commit (openModal
+   *  still null) never clears a flag the mount effect just set. */
+  const prevModalRef = useRef<ReaderModal | null>(null);
+  useEffect(() => {
+    const prev = prevModalRef.current;
+    prevModalRef.current = openModal;
+    if (prev === 'dashboard' && openModal !== 'dashboard') {
+      try {
+        window.sessionStorage.removeItem(DASHBOARD_INTENT_KEY);
+      } catch {
+        /* ignore — the flag is best-effort */
+      }
+    }
+  }, [openModal]);
   /** Open/close the search overlay from the URL, and re-run its
    *  query (overlay Back redesign, 2026-11-30). Runs on mount
    *  (direct load / refresh on `/?search=…`) and on every popstate
