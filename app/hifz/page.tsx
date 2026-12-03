@@ -81,6 +81,10 @@ export default function HifzHubPage() {
         <a href="/guides/memorize-quran-online-free">Memorize Quran Online Free</a>
         <a href="/guides/quran-recitation-checker">Quran Recitation Checker</a>
         <a href="/guides/learn-quran-online">Learn Quran Online</a>
+        <a href="/guides/best-hifz-app">Best Hifz App</a>
+        <a href="/guides/tajweed">Tajweed</a>
+        <a href="/guides/quran-for-kids">Quran for Kids</a>
+        <a href="/guides/revision-murajahah">Revision (Murajahah)</a>
       </nav>
 
       <Attribution reciterName="Mishary Alafasy" />

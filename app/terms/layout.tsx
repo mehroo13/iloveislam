@@ -25,14 +25,29 @@ export const metadata: Metadata = {
   },
 };
 
-const jsonLd = {
-  '@context': 'https://schema.org',
-  '@type': 'BreadcrumbList',
-  itemListElement: [
-    { '@type': 'ListItem', position: 1, name: 'Home', item: 'https://www.iloveislam.life' },
-    { '@type': 'ListItem', position: 2, name: 'Terms of Service', item: 'https://www.iloveislam.life/terms' },
-  ],
-};
+// 2026-12-03 (SEO audit, finding 19 residual): the legal pages had
+// only a BreadcrumbList — no WebPage node. The array keeps the
+// breadcrumb and adds the page node. Head-only, no visible change.
+const jsonLd = [
+  {
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: [
+      { '@type': 'ListItem', position: 1, name: 'Home', item: 'https://www.iloveislam.life' },
+      { '@type': 'ListItem', position: 2, name: 'Terms of Service', item: 'https://www.iloveislam.life/terms' },
+    ],
+  },
+  {
+    '@context': 'https://schema.org',
+    '@type': 'WebPage',
+    '@id': 'https://www.iloveislam.life/terms',
+    url: 'https://www.iloveislam.life/terms',
+    name: 'Terms of Service — I Love Islam',
+    description:
+      'Read the terms of service for I Love Islam — a free AI Quran memorisation app, provided as-is for educational and personal use.',
+    inLanguage: 'en',
+  },
+];
 
 export default function TermsLayout({ children }: { children: React.ReactNode }) {
   return (

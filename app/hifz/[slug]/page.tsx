@@ -17,24 +17,51 @@ export async function generateStaticParams() {
   return ALL_SURAHS.map((s) => ({ slug: s.slug }));
 }
 
+// Ayahs per page — must match PAGE_SIZE in SurahClient.tsx (25).
+const PAGE_SIZE = 25;
+
+/** ?page=N from search params, clamped to [1, totalPages]. A missing,
+ *  non-numeric or out-of-range value means page 1 (or the last page
+ *  for a too-large N). Used by generateMetadata (clamped against the
+ *  catalogue ayah count) and by the page itself (clamped against the
+ *  verses actually fetched). */
+function clampPage(
+  sp: { [key: string]: string | string[] | undefined },
+  ayahCount: number,
+): number {
+  const totalPages = Math.max(1, Math.ceil(ayahCount / PAGE_SIZE));
+  const raw = sp.page;
+  const n = Number(Array.isArray(raw) ? raw[0] : raw ?? '');
+  if (!Number.isFinite(n)) return 1;
+  return Math.min(Math.max(1, Math.floor(n)), totalPages);
+}
+
 export async function generateMetadata({
   params,
+  searchParams,
 }: {
   params: Promise<{ slug: string }>;
+  searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
 }): Promise<Metadata> {
   const { slug } = await params;
   const surah = getSurahBySlug(slug);
   if (!surah) return { title: 'Surah not found | I Love Islam' };
   const title = `Surah ${surah.name} (${surah.meaning}) — Read, Listen & Memorise | I Love Islam`;
   const description = `Memorise Surah ${surah.name} — ${surah.meaning} (${surah.id}): Arabic, translation, audio and a 30-day hifz plan. Recite aloud and get word-by-word feedback.`;
+  // 2026-12-03 (SEO audit NEW-1): ?page=N gets a self-referencing
+  // canonical. Before this, every ?page=N canonicalised to the base
+  // surah URL, telling Google every paginated URL *is* page 1. Page 1
+  // (or an invalid ?page=) keeps the base canonical.
+  const page = clampPage(await searchParams, surah.ayahCount);
+  const pageUrl = page > 1 ? `${SITE_URL}/hifz/${surah.slug}?page=${page}` : `${SITE_URL}/hifz/${surah.slug}`;
   return {
     title,
     description,
-    alternates: { canonical: `${SITE_URL}/hifz/${surah.slug}` },
+    alternates: { canonical: pageUrl },
     openGraph: {
       title,
       description,
-      url: `${SITE_URL}/hifz/${surah.slug}`,
+      url: pageUrl,
       siteName: 'I Love Islam',
       type: 'article',
       images: [
@@ -59,14 +86,24 @@ export async function generateMetadata({
 
 export default async function SurahPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ slug: string }>;
+  searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
 }) {
   const { slug } = await params;
   const surah = getSurahBySlug(slug);
   if (!surah) notFound();
 
   const verses = await fetchSurahVerses(surah.id);
+  // 2026-12-03 (SEO audit NEW-1): ?page=N is read server-side now, so
+  // the requested page of ayahs is in the served HTML instead of
+  // byte-identical page-1 HTML. Reading searchParams makes this page
+  // dynamic (rendered on demand) — that is the point: the old fully
+  // static page could not serve ?page=N. SurahClient still owns the
+  // in-place pagination after hydration; initialPage only sets the
+  // first paint, and its mount effect reads the same ?page= value.
+  const initialPage = clampPage(await searchParams, verses.length || surah.ayahCount);
   const plan7 = getPlan(surah.slug, 7);
   const plan30 = getPlan(surah.slug, 30);
   const { prev, next } = prevNextSurah(ALL_SURAHS, surah.id);
@@ -114,6 +151,7 @@ export default async function SurahPage({
       <SurahClient
         surah={surah}
         initialVerses={verses}
+        initialPage={initialPage}
       />
 
       <VirtuesBlock slug={surah.slug} />

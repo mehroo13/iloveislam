@@ -33,6 +33,8 @@ export const metadata: Metadata = {
 };
 
 export default function GuidesIndex() {
+  // 2026-12-03 (SEO audit, finding 19 residual): the guides index had
+  // only a BreadcrumbList — no WebPage node. Head-only, no visible change.
   const breadcrumbLd = {
     '@context': 'https://schema.org',
     '@type': 'BreadcrumbList',
@@ -41,11 +43,20 @@ export default function GuidesIndex() {
       { '@type': 'ListItem', position: 2, name: 'Guides', item: `${SITE_URL}/guides` },
     ],
   };
+  const webPageLd = {
+    '@context': 'https://schema.org',
+    '@type': 'WebPage',
+    '@id': `${SITE_URL}/guides`,
+    url: `${SITE_URL}/guides`,
+    name: `${TITLE} | I Love Islam`,
+    description: DESCRIPTION,
+    inLanguage: 'en',
+  };
   return (
     <TrustShell title="Quran Guides">
       <script
         type="application/ld+json"
-        dangerouslySetInnerHTML={{ __html: jsonLdHtml(breadcrumbLd) }}
+        dangerouslySetInnerHTML={{ __html: jsonLdHtml([breadcrumbLd, webPageLd]) }}
       />
       <div className="space-y-4">
         <nav aria-label="Breadcrumb" className="mb-4">
