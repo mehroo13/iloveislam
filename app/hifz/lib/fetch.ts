@@ -371,7 +371,12 @@ export function surahJsonLd(surah: HifzSurah, description: string) {
       datePublished: JSON_LD_DATE_PUBLISHED,
       dateModified: JSON_LD_DATE_MODIFIED,
       image: JSON_LD_IMAGE,
-      mainEntityOfPage: { '@type': 'WebPage', '@id': pageUrl },
+      // 2026-12-03 (audit NEW-4): mainEntityOfPage used to be an inline
+      // {'@type': 'WebPage'} object — a second WebPage node beside the
+      // standalone one below (one without inLanguage, one with). A
+      // plain URL keeps the link with exactly one WebPage node; the
+      // guides already do it this way (guideJsonLd).
+      mainEntityOfPage: pageUrl,
     },
     // WebPage for the page itself. The root layout @graph already carries
     // WebSite + Organization + WebApplication — those are NOT repeated here.
@@ -432,7 +437,9 @@ export function ayahJsonLd(opts: {
       datePublished: JSON_LD_DATE_PUBLISHED,
       dateModified: JSON_LD_DATE_MODIFIED,
       image: JSON_LD_IMAGE,
-      mainEntityOfPage: { '@type': 'WebPage', '@id': pageUrl },
+      // 2026-12-03 (audit NEW-4): see surahJsonLd — plain URL, not a
+      // second inline WebPage node, so the page carries exactly one.
+      mainEntityOfPage: pageUrl,
     },
     // WebPage for the page itself (audit S5: ayah pages were the only
     // page type without one; the 6,236 ayah pages are the bulk of the

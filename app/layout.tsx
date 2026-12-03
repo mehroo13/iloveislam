@@ -17,7 +17,7 @@ export const viewport: Viewport = {
 
 export const SITE_TITLE = 'I Love Islam — Memorise the Quran with AI';
 export const SITE_DESCRIPTION =
-  'Free AI Quran memorisation coach: recite aloud and get instant word-by-word feedback. Memorise all 114 surahs and 30 juz with 7-day and 30-day hifz plans. No sign-up.';
+  'Free AI Quran memorisation coach: recite aloud and get instant word-by-word feedback. Memorise all 114 surahs and 30 juz with 7-day and 30-day hifz plans. Everything works as a guest with no sign-up; an optional account adds cloud backup and sync.';
 
 export const metadata: Metadata = {
   title: SITE_TITLE,

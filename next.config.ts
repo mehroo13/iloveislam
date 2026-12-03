@@ -130,6 +130,13 @@ const nextConfig: NextConfig = {
           //   img-src adds ep1 (fourth round 2026-12-01): the sodar
           //     image beacon (ep1/pagead/sodar) is an <img> load, 1
           //     violation per page on the Accept path.
+          //   img-src adds tpc + googleads (2026-12-03, SEO/privacy
+          //     audit Part D): both hosts were proven blocked live by
+          //     in-page image probes — the first ad would render
+          //     broken/blank without them. Same round, consented-session
+          //     probe: gtag's image beacon (googletagmanager.com/a?...)
+          //     is also img-src-blocked on every Accept (audit
+          //     follow-up d, now proven) — same directive, same fix.
           //   formspree.io — contact form posts
           // NOT YET LIVE-VERIFIED: this policy has not been exercised
           // against a running app (mic recitation, audio playback,
@@ -142,7 +149,7 @@ const nextConfig: NextConfig = {
               "default-src 'self'",
               "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob: https://tilawa.dev https://www.googletagmanager.com https://pagead2.googlesyndication.com https://ep2.adtrafficquality.google https://googleads.g.doubleclick.net https://tpc.googlesyndication.com",
               "style-src 'self' 'unsafe-inline'",
-              "img-src 'self' data: blob: https://pagead2.googlesyndication.com https://ep1.adtrafficquality.google",
+              "img-src 'self' data: blob: https://pagead2.googlesyndication.com https://ep1.adtrafficquality.google https://tpc.googlesyndication.com https://googleads.g.doubleclick.net https://www.googletagmanager.com",
               "font-src 'self' data:",
               "connect-src 'self' https://api.quran.com https://*.quran.com https://cdn.jsdelivr.net https://tilawa.dev https://*.supabase.co https://www.googletagmanager.com https://www.google-analytics.com https://formspree.io https://ep1.adtrafficquality.google https://ep2.adtrafficquality.google https://pagead2.googlesyndication.com https://googleads.g.doubleclick.net https://tpc.googlesyndication.com",
               "media-src 'self' blob: https://*.quran.com https://cdn.jsdelivr.net",

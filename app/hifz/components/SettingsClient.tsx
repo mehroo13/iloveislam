@@ -18,7 +18,7 @@ import {
   exportProgress, downloadProgressJson, localDateString,
   type HifzSettings,
 } from '../progress';
-import { mirrorAllToIdb, deleteAllSessionAudio, listSessionAudios } from '../lib/store';
+import { mirrorAllToIdb, deleteAllSessionAudio, deleteAllLocalData, listSessionAudios } from '../lib/store';
 import { loadBookmarks } from '../lib/bookmarks';
 import { loadChallenges } from '../lib/challenges';
 import { getSupabase } from '../lib/supabase';
@@ -696,10 +696,28 @@ export default function SettingsClient() {
     if (!window.confirm(t('rb.set.deleteAllConfirm'))) return;
     try {
       for (const k of Object.keys(localStorage)) {
-        if (k.startsWith('ili_') || k.startsWith('quran_bookmarks')) localStorage.removeItem(k);
+        // 2026-12-03 (privacy audit F10): the old wipe only removed
+        // `ili_*` / `quran_bookmarks*` keys and deleted only the
+        // `ili-hifz` database, leaving `hifz_script_v1`,
+        // `hifz_challenges_v1` and the `ili-hifz-outbox` database
+        // behind — while the privacy policy promised Delete ALL
+        // removes all of it. The only `hifz_*` keys in the app are
+        // those two (script preference, challenges), so the prefix
+        // is safe here.
+        if (k.startsWith('ili_') || k.startsWith('hifz_') || k.startsWith('quran_bookmarks')) localStorage.removeItem(k);
       }
       if (typeof indexedDB !== 'undefined') {
+        // 2026-12-03 (privacy audit F10): deleteDatabase('ili-hifz')
+        // ALONE does not wipe the data while the app runs — store.ts
+        // holds the connection open (cached dbPromise, never closed),
+        // so the delete stays blocked and the kv + session-audio
+        // records survive Delete ALL. deleteAllLocalData() clears both
+        // stores through that live connection, so the wipe is real.
+        // The deleteDatabase calls stay as a fallback (they complete
+        // once the connections close, e.g. on tab close).
+        void deleteAllLocalData();
         indexedDB.deleteDatabase('ili-hifz');
+        indexedDB.deleteDatabase('ili-hifz-outbox');
       }
       setMsg(t('rb.set.clearedAll'));
       // Reset the live locale/theme to the defaults right away.
@@ -1425,6 +1443,31 @@ export default function SettingsClient() {
                 {t('rb.set.indexedDbNoteB')}
               </p>
               <p className="mt-3 text-sm leading-relaxed text-[#6B7280]">{t('rb.set.privacyLong')}</p>
+              {/* 2026-12-03 (privacy audit F6): the only in-app way to
+                  withdraw cookie consent. Until now `ili_ads_consent`
+                  was referenced only in CMPConsent.tsx — a visitor who
+                  accepted could never take it back. This removes the
+                  stored grant and reloads, so the cookie banner asks
+                  again and nothing (GA / AdSense) loads until the
+                  visitor chooses. No visible change to the panel's
+                  look beyond this one row. */}
+              <div className="mt-4 border-t border-[#E8EAED] pt-3">
+                <p className="text-sm leading-relaxed text-[#6B7280]">{t('rb.set.cookieSettingsNote')}</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    try {
+                      localStorage.removeItem('ili_ads_consent');
+                    } catch {
+                      /* storage unavailable: the reload still re-asks */
+                    }
+                    window.location.reload();
+                  }}
+                  className="mt-3 min-h-11 rounded-full border border-[#E8EAED] bg-white px-4 py-2 text-sm font-semibold text-[#111827] hover:bg-[#E4FFF2]"
+                >
+                  {t('rb.set.cookieSettings')}
+                </button>
+              </div>
             </Panel>
           )}
         </div>

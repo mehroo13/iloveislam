@@ -85,10 +85,15 @@ export default function SurahClient({
   surah,
   initialVerses,
   initialAyah = 1,
+  initialPage = 1,
 }: {
   surah: HifzSurah;
   initialVerses: Verse[];
   initialAyah?: number;
+  // 2026-12-03 (SEO audit NEW-1): the server page reads ?page= and
+  // passes it in, so the first paint already shows the requested page
+  // of ayahs. Defaults to 1 (no ?page=, or page 1).
+  initialPage?: number;
 }) {
   const [verses, setVerses] = useState<Verse[]>(initialVerses);
   const t = useT();
@@ -100,14 +105,15 @@ export default function SurahClient({
   const translationGroups = useMemo(() => groupByLanguage(TRANSLATIONS), []);
   const tafsirGroups = useMemo(() => groupByLanguage(TAFSIRS), []);
   const [script, setScript] = useScriptPref();
-  const [page, setPage] = useState(1);
+  const [page, setPage] = useState(initialPage);
   const [coachAyahIndex, setCoachAyahIndex] = useState(
     Math.max(0, Math.min(initialAyah - 1, Math.max(0, initialVerses.length - 1))),
   );
 
   /* ?mode=recite / ?mode=listen / ?mode=memorise / ?ayah=N are read
-   * client-side (the server page stays fully static — reading searchParams
-   * server-side would force dynamic rendering of all 6,236 ayah pages). */
+   * client-side. (?page= is the exception: the server page reads it
+   * since 2026-12-03, audit NEW-1, so the served HTML holds the
+   * requested page of ayahs.) */
   useEffect(() => {
     try {
       const q = new URLSearchParams(window.location.search);
@@ -822,10 +828,11 @@ export default function SurahClient({
    * Prev / page numbers / Next are real <a href="?page=N"> links (same
    * styling as the old buttons) so a crawler sees every page of ayahs;
    * clicks are intercepted for instant in-place pagination (no full
-   * reload). ?page= is read client-side on mount — the server page stays
-   * fully static (no searchParams server-side, no useSearchParams) — and
-   * a popstate listener keeps the shown page in sync with browser
-   * Back/Forward across ?page= URLs. */
+   * reload). ?page= is read server-side (the page passes initialPage)
+   * since 2026-12-03 (audit NEW-1) so the served HTML already holds
+   * the requested page; the mount effect below re-reads it as a
+   * backstop, and a popstate listener keeps the shown page in sync
+   * with browser Back/Forward across ?page= URLs. */
   const goToPage = useCallback(
     (n: number) => {
       const target = Math.min(Math.max(1, n), totalPages);

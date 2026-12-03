@@ -4,6 +4,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { AYAT_AL_KURSI, getSurahBySlug } from '../surahs';
 import { fetchVerseByKey, fetchVerseWords, fetchTafsir, ayahJsonLd, SITE_URL } from '../lib/fetch';
+import { KHATTAB_TRANSLATION_ID } from '../../quran/lib';
 import { getVirtue } from '../virtues';
 import AyahClient from '../components/AyahClient';
 import VirtuesBlock from '../components/VirtuesBlock';
@@ -29,8 +30,13 @@ export const metadata: Metadata = {
 };
 
 export default async function AyatAlKursiPage() {
+  // 2026-12-03 (privacy/SEO audit finding 15): fetch the Khattab
+  // translation, like the canonical ayah page does — the old default
+  // (Saheeh, id 20) showed Saheeh's wording under a page whose footer
+  // credits Khattab. Relabelling Saheeh's text as Khattab's would have
+  // misattributed it; the quote below is now Khattab's wording.
   const [verse, words, tafsir] = await Promise.all([
-    fetchVerseByKey(KEY),
+    fetchVerseByKey(KEY, KHATTAB_TRANSLATION_ID),
     fetchVerseWords(KEY),
     fetchTafsir(KEY),
   ]);
@@ -123,7 +129,7 @@ export default async function AyatAlKursiPage() {
 
       {verse?.translations?.[0] && (
         <p lang="en" translate="no" className="mt-6 text-sm leading-relaxed text-[#5b6b62]">
-          “{cleanTranslationText(verse.translations[0].text)}” — Saheeh International, 2:255.
+          “{cleanTranslationText(verse.translations[0].text)}” — Dr. Mustafa Khattab, The Clear Quran, 2:255.
         </p>
       )}
 

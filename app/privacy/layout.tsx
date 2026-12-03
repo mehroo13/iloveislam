@@ -1,12 +1,12 @@
 import type { Metadata } from 'next';
 
 export const metadata: Metadata = {
-  title: 'Privacy Policy — I Love Islam | No Data Collection',
+  title: 'Privacy Policy — I Love Islam',
   description:
-    'We do not collect any personal data. The Hifz app works locally in your browser. No tracking, no registration required. Your privacy is protected.',
+    'Your Hifz app works without an account. As a guest, we do not ask for personal information to use it. Read how optional accounts, cookies, analytics and the contact form work.',
   openGraph: {
     title: 'Privacy Policy — I Love Islam',
-    description: 'Your privacy is protected. No registration, no data collection. The Hifz app works locally.',
+    description: 'Your privacy is protected. No registration required — the Hifz app works as a guest.',
     type: 'website',
     url: 'https://www.iloveislam.life/privacy',
     siteName: 'I Love Islam',
@@ -16,7 +16,7 @@ export const metadata: Metadata = {
   twitter: {
     card: 'summary',
     title: 'Privacy Policy — I Love Islam',
-    description: 'No data collection. The Hifz app works locally in your browser.',
+    description: 'How the Hifz app handles your data. The app works as a guest, with no registration.',
   },
   alternates: { canonical: 'https://www.iloveislam.life/privacy' },
   robots: {
@@ -25,14 +25,29 @@ export const metadata: Metadata = {
   },
 };
 
-const jsonLd = {
-  '@context': 'https://schema.org',
-  '@type': 'BreadcrumbList',
-  itemListElement: [
-    { '@type': 'ListItem', position: 1, name: 'Home', item: 'https://www.iloveislam.life' },
-    { '@type': 'ListItem', position: 2, name: 'Privacy Policy', item: 'https://www.iloveislam.life/privacy' },
-  ],
-};
+// 2026-12-03 (SEO audit, finding 19 residual): the legal pages had
+// only a BreadcrumbList — no WebPage node. The array keeps the
+// breadcrumb and adds the page node. Head-only, no visible change.
+const jsonLd = [
+  {
+    '@context': 'https://schema.org',
+    '@type': 'BreadcrumbList',
+    itemListElement: [
+      { '@type': 'ListItem', position: 1, name: 'Home', item: 'https://www.iloveislam.life' },
+      { '@type': 'ListItem', position: 2, name: 'Privacy Policy', item: 'https://www.iloveislam.life/privacy' },
+    ],
+  },
+  {
+    '@context': 'https://schema.org',
+    '@type': 'WebPage',
+    '@id': 'https://www.iloveislam.life/privacy',
+    url: 'https://www.iloveislam.life/privacy',
+    name: 'Privacy Policy — I Love Islam',
+    description:
+      'Your Hifz app works without an account. As a guest, we do not ask for personal information to use it. Read how optional accounts, cookies, analytics and the contact form work.',
+    inLanguage: 'en',
+  },
+];
 
 export default function PrivacyLayout({ children }: { children: React.ReactNode }) {
   return (

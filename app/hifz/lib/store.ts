@@ -321,7 +321,9 @@ export async function deleteAllSessionAudio(): Promise<void> {
  * localStorage and reloads even if IndexedDB is unavailable. NOTE:
  * the `kv` store holds copies of the same keys localStorage holds,
  * so clearing it is part of "delete all data" — leaving it would
- * leave the user's progress on the device. */
+ * leave the user's progress on the device. 2026-12-03 (privacy audit
+ * F10): also deletes the `ili-hifz-outbox` sync-outbox database, so
+ * this wipe is complete like the Settings Delete ALL. */
 export async function deleteAllLocalData(): Promise<void> {
   try {
     const db = await openDb();
@@ -335,6 +337,11 @@ export async function deleteAllLocalData(): Promise<void> {
         tx.onerror = () => resolve();
       });
     }
+  } catch {
+    /* delete failure is never fatal */
+  }
+  try {
+    if (typeof indexedDB !== 'undefined') indexedDB.deleteDatabase('ili-hifz-outbox');
   } catch {
     /* delete failure is never fatal */
   }
