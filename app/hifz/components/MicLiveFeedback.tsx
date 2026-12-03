@@ -41,6 +41,7 @@ export default function MicLiveFeedback({
   active,
   floorDbRef,
   voiceDetectedRef,
+  compact,
 }: {
   /** Live monitor for this take (null until the take starts). */
   monitor: MicMonitor | null;
@@ -52,6 +53,10 @@ export default function MicLiveFeedback({
   floorDbRef: RefObject<number>;
   /** Caller-owned voice-detected latch, updated in onLevel. */
   voiceDetectedRef: RefObject<boolean>;
+  /** Compact mode (collapsed pill): only the live level bar, no
+   *  canvas, no caption, no warnings shown. The rAF loop below still
+   *  runs and feeds the bar from the same monitor. */
+  compact?: boolean;
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const barRef = useRef<HTMLDivElement | null>(null);
@@ -63,13 +68,15 @@ export default function MicLiveFeedback({
 
   useEffect(() => {
     if (!active || !monitor) return;
+    // The canvas is absent in compact mode (collapsed pill) — the
+    // level bar and warnings still update from the same monitor; only
+    // the waveform drawing is skipped (guarded in draw()).
     const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
+    const ctx = canvas ? canvas.getContext('2d') : null;
     let raf = 0;
     let destroyed = false;
     const resize = () => {
+      if (!canvas) return;
       const dpr = Math.min(2, window.devicePixelRatio || 1);
       const w = canvas.clientWidth;
       const h = canvas.clientHeight;
@@ -92,18 +99,6 @@ export default function MicLiveFeedback({
       if (paused) return; // frozen frame while paused — nothing new arrives
       const reading = monitor.read();
       if (!reading) return;
-      // One waveform column per frame: the min/max of this frame's
-      // real time-domain samples.
-      let min = 1;
-      let max = -1;
-      for (let i = 0; i < reading.timeDomain.length; i++) {
-        const v = (reading.timeDomain[i] - 128) / 128;
-        if (v < min) min = v;
-        if (v > max) max = v;
-      }
-      const cols = columnsRef.current;
-      cols.push({ min, max });
-      if (cols.length > MAX_COLUMNS) cols.shift();
       // Level bar (direct DOM write — no React re-render at 60 fps).
       const pct = Math.max(0, Math.min(100, ((reading.rmsDb + 60) / 60) * 100));
       if (barFillRef.current) {
@@ -123,7 +118,20 @@ export default function MicLiveFeedback({
         warningsKeyRef.current = key;
         setWarnings(live);
       }
-      // Scrolling waveform.
+      // Scrolling waveform (full mode only — compact has no canvas).
+      if (!canvas || !ctx) return;
+      // One waveform column per frame: the min/max of this frame's
+      // real time-domain samples.
+      let min = 1;
+      let max = -1;
+      for (let i = 0; i < reading.timeDomain.length; i++) {
+        const v = (reading.timeDomain[i] - 128) / 128;
+        if (v < min) min = v;
+        if (v > max) max = v;
+      }
+      const cols = columnsRef.current;
+      cols.push({ min, max });
+      if (cols.length > MAX_COLUMNS) cols.shift();
       const w = canvas.width;
       const h = canvas.height;
       ctx.clearRect(0, 0, w, h);
@@ -155,6 +163,17 @@ export default function MicLiveFeedback({
   }, [active, monitor, paused, floorDbRef, voiceDetectedRef]);
 
   if (!active) return null;
+  // Compact mode (collapsed pill): just the live level bar — the same
+  // RMS bar as the full panel, fed by the same rAF loop above. No
+  // canvas, no caption, no warnings shown (warnings keep updating in
+  // state and appear when the banner is expanded).
+  if (compact) {
+    return (
+      <div ref={barRef} className="h-1.5 w-12 overflow-hidden rounded-full bg-[#E5E7EB]" aria-hidden="true">
+        <div ref={barFillRef} className="h-full rounded-full bg-[#1C2420]" style={{ width: '0%' }} />
+      </div>
+    );
+  }
   return (
     <div className="w-full max-w-[390px]">
       <canvas

@@ -71,6 +71,7 @@ import { micProblemForError, MIC_LOAD_ERROR, MIC_START_ERROR, micProblemMessage 
 import { saveSessionAudio } from '../lib/store';
 import { recordingFileName, type SharedRecording } from './ShareAudio';
 import MicLiveFeedback from './MicLiveFeedback';
+import MicBannerPill, { IconChevronDown } from './MicBannerPill';
 import MicDevicePicker from './MicDevicePicker';
 import { Attribution } from './HifzShared';
 import SileroVadIndicator, { useSileroVadTake } from './SileroVadIndicator';
@@ -2138,6 +2139,14 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
   const [micToast, setMicToast] = useState<string | null>(null);
   /** True while the take is paused (adapter context suspended). */
   const [micPaused, setMicPaused] = useState(false);
+  /** Collapsed mic banner (default) vs the full live card. Reset to
+   *  collapsed on every take start (startMic) — never persisted. */
+  const [micExpanded, setMicExpanded] = useState(false);
+  /** Elapsed seconds of the live take, for the collapsed pill's
+   *  timer (the coach has recordingSecs; the reader had no clock). */
+  const [micElapsedSecs, setMicElapsedSecs] = useState(0);
+  /** "m:ss" elapsed time for the collapsed mic pill. */
+  const micTimerText = `${Math.floor(micElapsedSecs / 60)}:${String(micElapsedSecs % 60).padStart(2, '0')}`;
   /** Live monitor for this take (null when no take is live). */
   const [monitor, setMonitor] = useState<MicMonitor | null>(null);
   /**
@@ -2188,6 +2197,14 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
   const micStateRef = useRef<MicState>('idle');
   /** Live level + waveform monitor (Phase 2) — see the coach's. */
   const monitorRef = useRef<MicMonitor | null>(null);
+  /** Wall ms the live take started at (0 when no take is live). */
+  const micStartRef = useRef<number>(0);
+  /** Wall ms the current pause started at (0 when not paused) — the
+   *  timer subtracts it live and folds it into micStartRef on resume,
+   *  so paused time never counts (same as the coach's pauseStartRef). */
+  const micPauseStartRef = useRef<number>(0);
+  /** 500 ms ticker for the collapsed pill's elapsed timer. */
+  const micElapsedTimerRef = useRef<number | null>(null);
   /** This take's AdaptiveVad (noise floor for the live meter). */
   const vadRef = useRef<AdaptiveVad | null>(null);
   /** AdaptiveVad noise floor, updated in onLevel. */
@@ -2606,6 +2623,11 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       if (reanchorIntervalRef.current !== null) {
         window.clearInterval(reanchorIntervalRef.current);
         reanchorIntervalRef.current = null;
+      }
+      // The collapsed pill's elapsed timer stops with the take.
+      if (micElapsedTimerRef.current !== null) {
+        window.clearInterval(micElapsedTimerRef.current);
+        micElapsedTimerRef.current = null;
       }
       preparedCaptureRef.current = null;
       setMic('processing');
@@ -3421,6 +3443,18 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     lastRestartWallRef.current = 0;
     if (reanchorIntervalRef.current !== null) window.clearInterval(reanchorIntervalRef.current);
     reanchorIntervalRef.current = window.setInterval(checkReanchor, 1000);
+    // The banner starts collapsed on every take, and the collapsed
+    // pill's elapsed timer starts with it (mirrors the coach's
+    // timerRef — paused time never counts).
+    setMicExpanded(false);
+    micStartRef.current = Date.now();
+    micPauseStartRef.current = 0;
+    setMicElapsedSecs(0);
+    if (micElapsedTimerRef.current !== null) window.clearInterval(micElapsedTimerRef.current);
+    micElapsedTimerRef.current = window.setInterval(() => {
+      const pausedFor = micPauseStartRef.current > 0 ? Date.now() - micPauseStartRef.current : 0;
+      setMicElapsedSecs(Math.max(0, Math.floor((Date.now() - micStartRef.current - pausedFor) / 1000)));
+    }, 500);
     // Live level + waveform (Phase 2): an AnalyserNode on a COPY of
     // the same stream Tilawa is listening to — the recognition stream
     // is untouched. Best effort: if the monitor cannot be built, the
@@ -3470,6 +3504,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
   const pauseTake = useCallback(async () => {
     const session = sessionRef.current;
     if (!session || micStateRef.current !== 'recording' || micPaused) return;
+    micPauseStartRef.current = Date.now();
     setMicPaused(true);
     await session.pause();
   }, [micPaused]);
@@ -3478,6 +3513,10 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
   const resumeTake = useCallback(async () => {
     const session = sessionRef.current;
     if (!session || micStateRef.current !== 'recording' || !micPaused) return;
+    if (micPauseStartRef.current > 0) {
+      micStartRef.current += Date.now() - micPauseStartRef.current;
+      micPauseStartRef.current = 0;
+    }
     await session.resume();
     setMicPaused(false);
   }, [micPaused]);
@@ -5625,41 +5664,69 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         <div className="absolute bottom-3 right-4 flex flex-col items-end">
           {/* Live waveform + level (Phase 2): real mic data from the
               take's AnalyserNode copy — never an animation. Pause /
-              Resume keep the same take; Retry starts again. */}
+              Resume keep the same take; Retry starts again. The banner
+              is collapsed by default (a 40px pill) so it never covers
+              the page; expanding shows the full live card. */}
           {micState === 'recording' && (
-            <div className="mb-3 w-[min(360px,calc(100vw-2rem))] rounded-2xl border border-[#E5E7EB] bg-white px-3 py-2 shadow-lg">
-              <MicLiveFeedback
-                monitor={monitor}
-                paused={micPaused}
-                active={micState === 'recording'}
-                floorDbRef={floorDbRef}
-                voiceDetectedRef={voiceDetectedRef}
-              />
-              {/* Silence hint (Phase 3): "listening / paused" from
-                  Silero VAD on the same audio Tilawa hears. Hint
-                  only — it never stops the take. */}
-              <SileroVadIndicator state={silero.uiState} pauseCount={silero.pauseCount} />
-              <div className="mt-1.5 flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => void (micPaused ? resumeTake() : pauseTake())}
-                  aria-label={micPaused ? 'Resume reciting' : 'Pause reciting'}
-                  className="h-9 flex-1 rounded-full border border-[#D1D5DB] bg-white text-[13px] font-bold"
-                  style={{ color: INK }}
-                >
-                  {micPaused ? 'Resume' : 'Pause'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void retryMic()}
-                  aria-label="Retry this take"
-                  className="h-9 flex-1 rounded-full border border-[#D1D5DB] bg-white text-[13px] font-bold"
-                  style={{ color: INK }}
-                >
-                  Retry
-                </button>
+            micExpanded ? (
+              <div className="mb-3 w-[min(360px,calc(100vw-2rem))] rounded-2xl border border-[#E5E7EB] bg-white px-3 py-2 shadow-lg">
+                <MicLiveFeedback
+                  monitor={monitor}
+                  paused={micPaused}
+                  active={micState === 'recording'}
+                  floorDbRef={floorDbRef}
+                  voiceDetectedRef={voiceDetectedRef}
+                />
+                {/* Silence hint (Phase 3): "listening / paused" from
+                    Silero VAD on the same audio Tilawa hears. Hint
+                    only — it never stops the take. */}
+                <SileroVadIndicator state={silero.uiState} pauseCount={silero.pauseCount} />
+                <div className="mt-1.5 flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void (micPaused ? resumeTake() : pauseTake())}
+                    aria-label={micPaused ? 'Resume reciting' : 'Pause reciting'}
+                    className="h-9 flex-1 rounded-full border border-[#D1D5DB] bg-white text-[13px] font-bold"
+                    style={{ color: INK }}
+                  >
+                    {micPaused ? 'Resume' : 'Pause'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void retryMic()}
+                    aria-label="Retry this take"
+                    className="h-9 flex-1 rounded-full border border-[#D1D5DB] bg-white text-[13px] font-bold"
+                    style={{ color: INK }}
+                  >
+                    Retry
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMicExpanded(false)}
+                    aria-label="Hide mic details"
+                    className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[#D1D5DB] bg-white"
+                    style={{ color: INK }}
+                  >
+                    <IconChevronDown />
+                  </button>
+                </div>
               </div>
-            </div>
+            ) : (
+              <div className="mb-3">
+                <MicBannerPill
+                  monitor={monitor}
+                  paused={micPaused}
+                  active={micState === 'recording'}
+                  floorDbRef={floorDbRef}
+                  voiceDetectedRef={voiceDetectedRef}
+                  timerText={micTimerText}
+                  speaking={silero.uiState === 'speaking'}
+                  onPauseResume={() => void (micPaused ? resumeTake() : pauseTake())}
+                  onRetry={() => void retryMic()}
+                  onExpand={() => setMicExpanded(true)}
+                />
+              </div>
+            )
           )}
           {micToast && (
             <div

@@ -71,6 +71,7 @@ import { saveSessionAudio } from '../lib/store';
 import { recordCoachSession } from '../lib/session-records';
 import { recordingFileName, type SharedRecording } from './ShareAudio';
 import MicLiveFeedback from './MicLiveFeedback';
+import MicBannerPill, { IconChevronDown } from './MicBannerPill';
 import MicDevicePicker from './MicDevicePicker';
 import SileroVadIndicator, { useSileroVadTake } from './SileroVadIndicator';
 import TakeReplay, { regionsForWords } from './TakeReplay';
@@ -386,6 +387,9 @@ export default function RecitationCoach({
   const [micErrorNext, setMicErrorNext] = useState<string | null>(null);
   /** True while the take is paused (adapter context suspended). */
   const [takePaused, setTakePaused] = useState(false);
+  /** Collapsed mic banner (default) vs the full live block. Reset to
+   *  collapsed on every take start (startRecording) — never persisted. */
+  const [micExpanded, setMicExpanded] = useState(false);
   /** Live monitor for this take (null when no take is live). */
   const [monitor, setMonitor] = useState<MicMonitor | null>(null);
   /**
@@ -1125,6 +1129,8 @@ export default function RecitationCoach({
     sileroAttachRef.current(prepared);
     recordingStartRef.current = Date.now();
     setRecordingSecs(0);
+    // The banner starts collapsed on every take.
+    setMicExpanded(false);
     timerRef.current = setInterval(() => {
       // Paused time never counts: subtract the live pause so far.
       const pausedFor = pauseStartRef.current > 0 ? Date.now() - pauseStartRef.current : 0;
@@ -1990,37 +1996,64 @@ export default function RecitationCoach({
           {/* Live waveform + level (Phase 2): real mic data, drawn
               from the take's AnalyserNode copy — never an animation.
               Pause/Resume keep the same take; Retry starts the ayah
-              again without leaving the screen. */}
+              again without leaving the screen. The banner is collapsed
+              by default (a 40px pill) so it never blocks the ayah;
+              expanding shows the full live block. */}
           <div className="mt-2 flex flex-col items-center">
-            <MicLiveFeedback
-              monitor={monitor}
-              paused={takePaused}
-              active={recording}
-              floorDbRef={floorDbRef}
-              voiceDetectedRef={voiceDetectedRef}
-            />
-            {/* Silence hint (Phase 3): "listening / paused" from
-                Silero VAD on the same audio Tilawa hears. Hint only —
-                it never stops the take; Stop is still the user's. */}
-            <SileroVadIndicator state={silero.uiState} pauseCount={silero.pauseCount} />
-            <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
-              <button
-                type="button"
-                onClick={() => void (takePaused ? resumeTake() : pauseTake())}
-                aria-label={takePaused ? 'Resume reciting' : 'Pause reciting'}
-                className="min-h-10 rounded-full border border-[#E5E7EB] bg-white px-4 py-2 text-sm font-semibold text-[#1C2420] hover:border-[#1C2420] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
-              >
-                {takePaused ? 'Resume' : 'Pause'}
-              </button>
-              <button
-                type="button"
-                onClick={() => void retryTake()}
-                aria-label="Retry this ayah"
-                className="min-h-10 rounded-full border border-[#E5E7EB] bg-white px-4 py-2 text-sm font-semibold text-[#1C2420] hover:border-[#1C2420] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
-              >
-                Retry
-              </button>
-            </div>
+            {micExpanded ? (
+              <>
+                <MicLiveFeedback
+                  monitor={monitor}
+                  paused={takePaused}
+                  active={recording}
+                  floorDbRef={floorDbRef}
+                  voiceDetectedRef={voiceDetectedRef}
+                />
+                {/* Silence hint (Phase 3): "listening / paused" from
+                    Silero VAD on the same audio Tilawa hears. Hint only —
+                    it never stops the take; Stop is still the user's. */}
+                <SileroVadIndicator state={silero.uiState} pauseCount={silero.pauseCount} />
+                <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void (takePaused ? resumeTake() : pauseTake())}
+                    aria-label={takePaused ? 'Resume reciting' : 'Pause reciting'}
+                    className="min-h-10 rounded-full border border-[#E5E7EB] bg-white px-4 py-2 text-sm font-semibold text-[#1C2420] hover:border-[#1C2420] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
+                  >
+                    {takePaused ? 'Resume' : 'Pause'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void retryTake()}
+                    aria-label="Retry this ayah"
+                    className="min-h-10 rounded-full border border-[#E5E7EB] bg-white px-4 py-2 text-sm font-semibold text-[#1C2420] hover:border-[#1C2420] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
+                  >
+                    Retry
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMicExpanded(false)}
+                    aria-label="Hide mic details"
+                    className="flex min-h-10 min-w-10 items-center justify-center rounded-full border border-[#E5E7EB] bg-white px-2 py-2 text-[#1C2420] hover:border-[#1C2420] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
+                  >
+                    <IconChevronDown />
+                  </button>
+                </div>
+              </>
+            ) : (
+              <MicBannerPill
+                monitor={monitor}
+                paused={takePaused}
+                active={recording}
+                floorDbRef={floorDbRef}
+                voiceDetectedRef={voiceDetectedRef}
+                timerText={timer}
+                speaking={silero.uiState === 'speaking'}
+                onPauseResume={() => void (takePaused ? resumeTake() : pauseTake())}
+                onRetry={() => void retryTake()}
+                onExpand={() => setMicExpanded(true)}
+              />
+            )}
           </div>
         </div>
       )}
