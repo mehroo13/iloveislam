@@ -27,6 +27,7 @@
 // hand-checked once 2026-11-21); do not hand-edit it either.
 
 import { getSurahBySlug, ALL_SURAHS } from './surahs';
+import type { AyahStatus, HifzProgress } from './progress';
 
 export interface PlanDay {
   day: number;
@@ -356,3 +357,175 @@ export const JUZ_AMMA_90_DAY: JuzAmmaPlan = {
     { day: 90, surahSlug: null, surahId: null, startAyah: null, endAyah: null, label: 'Review — up to An-Nazi\'at', isReview: true }
   ],
 };
+
+// ------------------------------------------------------------------
+// Active-plan helpers (Plans + Challenges rebuild, 2026-12-05).
+// The stored activePlan is {surahSlug, planDays, startedAt, currentDay}
+// but currentDay never moves (set to 1 at start, never incremented),
+// so the day a plan is on is computed from the start date instead.
+// Khatm stores surahSlug 'khatm' and planDays = months * 30, so
+// months = planDays / 30. All pure, all local-calendar dates.
+// ------------------------------------------------------------------
+
+/** Whole days elapsed since `startedAt` (local calendar days), 1-based, clamped to `totalDays`. */
+export function planDayToday(startedAt: string, totalDays: number, now: Date = new Date()): number {
+  const startMs = Date.parse(startedAt);
+  if (Number.isNaN(startMs)) return 1;
+  const s = new Date(startMs);
+  const startDay = new Date(s.getFullYear(), s.getMonth(), s.getDate()).getTime();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const diff = Math.round((today - startDay) / 86400000);
+  return Math.min(totalDays, Math.max(1, diff + 1));
+}
+
+export type ActivePlanKind = 'surah' | 'juz-amma' | 'khatm';
+
+export interface ResolvedActivePlan {
+  kind: ActivePlanKind;
+  plan: SurahPlan | JuzAmmaPlan | KhatmPlan;
+  /** Display name: the surah name, "Juz Amma", or "Khatm". */
+  name: string;
+  /** Short length label: "7-day", "30-day", "90-day", or "3-month". */
+  lengthLabel: string;
+  totalDays: number;
+  /** Today's day number (1-based, counted from the start date). */
+  today: number;
+}
+
+/** Resolve a stored activePlan to the concrete plan + today's day. Null when there is none or it no longer resolves. */
+export function resolveActivePlan(
+  activePlan: HifzProgress['activePlan'],
+  now: Date = new Date(),
+): ResolvedActivePlan | null {
+  if (!activePlan) return null;
+  if (activePlan.surahSlug === 'khatm') {
+    const months = Math.round(activePlan.planDays / 30) as KhatmMonths;
+    if (!KHATM_MONTHS.includes(months)) return null;
+    const plan = buildKhatmPlan(months);
+    return {
+      kind: 'khatm',
+      plan,
+      name: 'Khatm',
+      lengthLabel: `${months}-month`,
+      totalDays: plan.totalDays,
+      today: planDayToday(activePlan.startedAt, plan.totalDays, now),
+    };
+  }
+  if (activePlan.surahSlug === 'juz-amma') {
+    return {
+      kind: 'juz-amma',
+      plan: JUZ_AMMA_90_DAY,
+      name: 'Juz Amma',
+      lengthLabel: '90-day',
+      totalDays: 90,
+      today: planDayToday(activePlan.startedAt, 90, now),
+    };
+  }
+  const planDays = activePlan.planDays === 7 || activePlan.planDays === 30 ? activePlan.planDays : null;
+  if (!planDays) return null;
+  const plan = getPlan(activePlan.surahSlug, planDays);
+  if (!plan) return null;
+  const surah = getSurahBySlug(activePlan.surahSlug);
+  return {
+    kind: 'surah',
+    plan,
+    name: surah ? surah.name : activePlan.surahSlug,
+    lengthLabel: `${planDays}-day`,
+    totalDays: planDays,
+    today: planDayToday(activePlan.startedAt, planDays, now),
+  };
+}
+
+/** Short label for the stored active plan, e.g. "Al-Fatihah 7-day (day 3)". */
+export function activePlanShortLabel(
+  activePlan: HifzProgress['activePlan'],
+  dayWord: string,
+  now: Date = new Date(),
+): string | null {
+  const r = resolveActivePlan(activePlan, now);
+  if (!r) return null;
+  return `${r.name} ${r.lengthLabel} (${dayWord} ${r.today})`;
+}
+
+/** Global ayah index (1-based) for a surah + ayah — the inverse of ayahAtGlobalIndex. */
+function globalIndexOf(surahId: number, ayah: number): number {
+  let index = ayah;
+  for (const s of ALL_SURAHS) {
+    if (s.id >= surahId) break;
+    index += s.ayahCount;
+  }
+  return index;
+}
+
+/** The surah id a plan day belongs to (SurahPlan: the plan's surah; Juz Amma: the day's own surah). */
+function planDaySurahId(
+  plan: SurahPlan | JuzAmmaPlan | KhatmPlan,
+  d: PlanDay | JuzAmmaPlanDay,
+): number | null {
+  if ('surahId' in plan) return plan.surahId;
+  if ('surahId' in d) return d.surahId;
+  return null;
+}
+
+/**
+ * "surah:ayah" keys for one plan day — the ayahs that day covers.
+ * A learning day is its own range. A review day is the ayahs learned
+ * so far (all learning days before it), because a review has no ayahs
+ * of its own. A Khatm day is its global range, which may span a surah
+ * boundary.
+ */
+export function planDayAyahKeys(
+  plan: SurahPlan | JuzAmmaPlan | KhatmPlan,
+  day: number,
+): string[] {
+  if ('months' in plan) {
+    const d = plan.days.find((x) => x.day === day);
+    if (!d) return [];
+    const out: string[] = [];
+    const start = globalIndexOf(d.startSurahId, d.startAyah);
+    const end = globalIndexOf(d.endSurahId, d.endAyah);
+    for (let g = start; g <= end; g++) {
+      const at = ayahAtGlobalIndex(g);
+      out.push(`${at.surahId}:${at.ayah}`);
+    }
+    return out;
+  }
+  const d = plan.days.find((x) => x.day === day);
+  if (!d) return [];
+  if (!d.isReview && d.startAyah !== null && d.endAyah !== null) {
+    const surahId = planDaySurahId(plan, d);
+    if (!surahId) return [];
+    const out: string[] = [];
+    for (let a = d.startAyah; a <= d.endAyah; a++) out.push(`${surahId}:${a}`);
+    return out;
+  }
+  // Review day: every ayah in the learning days before it.
+  const out: string[] = [];
+  for (const earlier of plan.days) {
+    if (earlier.day >= day || earlier.isReview) continue;
+    if (earlier.startAyah === null || earlier.endAyah === null) continue;
+    const surahId = planDaySurahId(plan, earlier);
+    if (!surahId) continue;
+    for (let a = earlier.startAyah; a <= earlier.endAyah; a++) out.push(`${surahId}:${a}`);
+  }
+  return out;
+}
+
+/**
+ * True when every ayah of a plan day is 'learning' or better — computed
+ * from the progress the coach already records. This is what makes a day's
+ * tick real (D1): a day shows a tick once its ayahs have been recited
+ * with the coach. A day with no ayahs (nothing learned yet) never ticks.
+ */
+export function isPlanDayDone(
+  plan: SurahPlan | JuzAmmaPlan | KhatmPlan,
+  day: number,
+  ayahs: Record<string, { status: AyahStatus }>,
+): boolean {
+  const keys = planDayAyahKeys(plan, day);
+  if (keys.length === 0) return false;
+  return keys.every((k) => {
+    const s = ayahs[k]?.status;
+    return s === 'learning' || s === 'memorised';
+  });
+}

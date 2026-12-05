@@ -294,9 +294,6 @@ export default function ReaderGift({ open, onClose }: { open: boolean; onClose: 
               <p className="px-3 pt-3 text-[16px] font-bold" style={{ color: INK }}>
                 Memorization Plan
               </p>
-              <p className="px-3 pt-1 text-[13px] leading-snug" style={{ color: MUTED }}>
-                Tailor your memorization using our intuitive planning tools.
-              </p>
               <div className="mt-3">
                 <PhonePlan rows={planRows} />
               </div>

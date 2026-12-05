@@ -42,6 +42,7 @@ import { loadBookmarks, saveBookmarks } from '../lib/bookmarks';
 import { loadChallenges, saveChallenges } from '../lib/challenges';
 import { loadTestSessions, loadInProgressTest, type TestSessionRecord, type InProgressTest } from '../lib/mode';
 import { getSurahById, ALL_SURAHS } from '../surahs';
+import { resolveActivePlan } from '../plans';
 import { buildBadgeSnapshot, evaluateBadges, loadBestTestPct } from '../badges';
 import BadgesGrid from './BadgesGrid';
 import GoalsClient from './GoalsClient';
@@ -1243,6 +1244,26 @@ export default function MyProgressClient() {
               </button>
             )}
           </div>
+
+          {/* Active plan — the same line the hub shows (D3): the plan,
+              its length and TODAY, counted from the start date. Links
+              to the Plans page, where the day's ayahs wait. */}
+          {progress !== null && (() => {
+            const resolved = resolveActivePlan(progress.activePlan);
+            if (!resolved) return null;
+            return (
+              <p className="rounded-2xl border border-[#E8EAED] bg-white px-4 py-3 text-sm shadow-sm">
+                <span className="font-semibold text-[#111827]">
+                  {t('prog.activePlanLabel')} {resolved.name} · {resolved.lengthLabel} · {t('common.day')}{' '}
+                  {resolved.today}
+                </span>
+                {' — '}
+                <Link href="/hifz/plans" className="font-semibold text-[#1FA36B] underline">
+                  {t('plan.viewPlan')}
+                </Link>
+              </p>
+            );
+          })()}
 
           <StreakCard
             streak={streak}
