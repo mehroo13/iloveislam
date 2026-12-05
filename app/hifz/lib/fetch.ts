@@ -43,7 +43,15 @@ export interface VerseWithWords extends Verse {
 
 async function fetchJson(url: string): Promise<unknown | null> {
   try {
-    const res = await fetch(url, { next: { revalidate: 86400 } });
+    // ISR Writes (2026-12-05): Quran text never changes, so this is
+    // cached for the deployment lifetime — a deploy is the invalidation
+    // event. The old 86400 (daily) revalidate made every visited
+    // ayah/surah/mushaf page re-render daily (the fetch revalidate sets
+    // the whole route's revalidation interval), writing ~8K ISR units
+    // per 12h across hundreds of pages and pushing the team to
+    // 199K/200K writes. `false` = cache indefinitely (Next.js docs:
+    // "Semantically equivalent to revalidate: Infinity").
+    const res = await fetch(url, { next: { revalidate: false } });
     if (!res.ok) return null;
     return (await res.json()) as unknown;
   } catch {
@@ -91,7 +99,7 @@ export async function fetchKhattabSurah(surahId: number): Promise<Record<number,
   try {
     const res = await fetch(
       `https://cdn.jsdelivr.net/gh/fawazahmed0/quran-api@1/editions/eng-mustafakhattaba/${surahId}.json`,
-      { next: { revalidate: 86400 }, signal: AbortSignal.timeout(12000) },
+      { next: { revalidate: false }, signal: AbortSignal.timeout(12000) },
     );
     if (!res.ok) return null;
     const data = (await res.json()) as { chapter?: { verse?: number; text?: string }[] };

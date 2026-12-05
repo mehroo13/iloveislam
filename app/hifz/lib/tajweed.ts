@@ -233,12 +233,12 @@ export interface TajweedSurah {
 
 const TAJWEED_API = 'https://api.alquran.cloud/v1/surah';
 
-/** Fetch + parse one surah's tajweed edition. Cached a day (the text
- *  is static). Throws on a bad response so the caller can fall back
- *  to uncoloured text. */
+/** Fetch + parse one surah's tajweed edition. Cached for the deployment
+ *  lifetime (the text is static) — see fetch.ts: the old daily (86400)
+ *  revalidate was re-rendering pages daily and writing ISR units. */
 export async function fetchTajweedSurah(surahId: number): Promise<TajweedSurah> {
   const res = await fetch(`${TAJWEED_API}/${surahId}/quran-tajweed`, {
-    next: { revalidate: 86400 },
+    next: { revalidate: false },
   });
   if (!res.ok) throw new Error(`tajweed fetch failed for surah ${surahId}: ${res.status}`);
   const data = (await res.json()) as {
