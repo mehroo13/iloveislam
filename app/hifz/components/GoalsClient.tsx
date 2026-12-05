@@ -120,7 +120,7 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
     'league-ramadan': { name: t('chal.tplRamadanName'), action: 'Memorize', range: 'Whole Quran (114 surahs)', portion: '1 page a day', schedule: 'Every day' },
     'league-baqarah': { name: t('chal.tplBaqarahName'), action: 'Memorize', range: 'Surah Al-Baqarah', portion: '1 page a day', schedule: 'Every day' },
     'league-imran': { name: t('chal.tplImranName'), action: 'Memorize', range: "Surah Ali 'Imran", portion: '1 page a day', schedule: 'Every day' },
-    'daily-time': { name: t('chal.dailyTime'), action: 'Recite', range: 'Whole Quran (114 surahs)', portion: '1 page a day', schedule: 'Every day' },
+    'daily-time': { name: t('chal.dailyTime'), action: 'Recite', range: 'Whole Quran (114 surahs)', portion: '15 minutes a day', schedule: 'Every day' },
     'daily-pages': { name: t('chal.dailyPages'), action: 'Recite', range: 'Whole Quran (114 surahs)', portion: '1 page a day', schedule: 'Every day' },
     'complete-quran': { name: t('hub.completeQuran'), action: 'Recite', range: 'Whole Quran (114 surahs)', portion: '1 page a day', schedule: 'Every day' },
   };
@@ -807,6 +807,7 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
                 <option value="3 ayahs a day">{t('goal.ayahADay3')}</option>
                 <option value="5 ayahs a day">{t('goal.ayahADay5')}</option>
                 <option value="1 page a day">{t('goal.pageADay')}</option>
+                <option value="15 minutes a day">{t('goal.minutesADay')}</option>
                 <option value="Whole surah">{t('goal.wholeSurah')}</option>
               </select>
             </label>

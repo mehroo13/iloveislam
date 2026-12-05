@@ -89,9 +89,14 @@ export interface HifzProgress {
     lastActiveDate: string | null;
   };
   activePlan: {
+    /** Surah slug, 'juz-amma', or 'khatm' (whole-Quran plan). */
     surahSlug: string;
-    planDays: PlanDays;
+    /** 7 | 30 | 90 for a surah / Juz Amma plan; months * 30 for Khatm
+     *  (30 / 90 / 180 / 270 / 360) — see plans.ts resolveActivePlan. */
+    planDays: number;
     startedAt: string;
+    /** Kept for compatibility; the day a plan is on is computed from
+     *  startedAt (plans.ts planDayToday) — this field never moves. */
     currentDay: number;
   } | null;
   ayahs: Record<string, AyahProgress>;

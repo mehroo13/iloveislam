@@ -226,6 +226,15 @@ export default function MemorizeClient() {
   const minutesToday =
     progress && progress.minutesToday.date === today ? progress.minutesToday.minutes : 0;
   const planSurah = progress?.activePlan ? getSurahBySlug(progress.activePlan.surahSlug) : undefined;
+  // A Khatm / Juz Amma plan has no single surah — show its name, never
+  // the raw store slug ("khatm" / "juz-amma").
+  const planName = planSurah
+    ? planSurah.name
+    : progress?.activePlan?.surahSlug === 'khatm'
+      ? 'Khatm'
+      : progress?.activePlan?.surahSlug === 'juz-amma'
+        ? 'Juz Amma'
+        : progress?.activePlan?.surahSlug ?? '';
   const wordsToFix = mistakesByWord(mistakes, { uncorrectedOnly: true }).length;
 
   // --- Revision queue: the SAME rules and data as My Progress ---
@@ -559,7 +568,7 @@ export default function MemorizeClient() {
               {progress.activePlan ? (
                 <>
                   {t('mem.planActive')
-                    .replace('{name}', planSurah ? planSurah.name : progress.activePlan.surahSlug)
+                    .replace('{name}', planName)
                     .replace('{days}', String(progress.activePlan.planDays))
                     .replace('{day}', String(progress.activePlan.currentDay))}
                   {' · '}

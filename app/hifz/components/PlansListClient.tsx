@@ -1,19 +1,48 @@
-// app/hifz/components/PlansListClient.tsx — the per-surah plans list
-// (P1 + P2, 2026-11-26). P1: plans exist for ALL 114 surahs, Juz
-// Amma included — the page used to list only surahs 1–77. P2: the
-// page is ~120,000px tall with 155 Start buttons and had no way to
-// find a surah; a filter box (name or number) narrows the list live.
-// getPlan is a pure function, so the list renders client-side.
+// app/hifz/components/PlansListClient.tsx — the Plans page client area
+// (Plans + Challenges rebuild, 2026-12-05).
+//
+// The old page rendered ALL 114 surahs × 2 plans at once (a 200,105px
+// wall, 230 Start buttons, 4,315 day rows). Now it is a picker: the
+// "Your plan" card on top, then four plain choices — pick a surah
+// (search + 7/30-day pills), Juz Amma 90-day, Khatm (1/3/6/9/12
+// months). Tapping a choice shows THAT ONE plan only, with one Start
+// button. The surah filter (name / number / Arabic) is unchanged.
+// A #khatm or #juz-amma hash (the Challenges page links here) opens
+// that plan directly.
 'use client';
 
-import { useMemo, useState } from 'react';
-import Link from 'next/link';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ALL_SURAHS } from '../surahs';
-import { getPlan } from '../plans';
-import PlanCard from './PlanCard';
+import { getPlan, JUZ_AMMA_90_DAY, resolveActivePlan, type KhatmMonths, type ResolvedActivePlan, type SurahPlan } from '../plans';
+import PlanCard, { YourPlanCard } from './PlanCard';
+import KhatmPlanCard from './KhatmPlanCard';
+import { useT } from '../lib/i18n';
+
+type Selection =
+  | { kind: 'surah'; slug: string; days: 7 | 30 }
+  | { kind: 'juz-amma' }
+  | { kind: 'khatm'; months: KhatmMonths }
+  | null;
 
 export default function PlansListClient() {
+  const t = useT();
   const [filter, setFilter] = useState('');
+  const [speed, setSpeed] = useState<7 | 30>(7);
+  const [selected, setSelected] = useState<Selection>(null);
+  const planRef = useRef<HTMLDivElement | null>(null);
+
+  // Deep links: /hifz/plans#khatm (Challenges page) and #juz-amma
+  // open that plan directly instead of the picker.
+  useEffect(() => {
+    try {
+      const hash = window.location.hash;
+      if (hash === '#khatm') setSelected({ kind: 'khatm', months: 3 });
+      else if (hash === '#juz-amma') setSelected({ kind: 'juz-amma' });
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
   const shown = useMemo(() => {
     const q = filter.trim().toLowerCase();
     if (!q) return ALL_SURAHS;
@@ -28,48 +57,139 @@ export default function PlansListClient() {
     });
   }, [filter]);
 
+  // "View plan" on the Your-plan card: open the active plan in the
+  // picker and scroll to it.
+  const handleViewPlan = (resolved: ResolvedActivePlan) => {
+    if (resolved.kind === 'surah') {
+      setSelected({ kind: 'surah', slug: (resolved.plan as SurahPlan).surahSlug, days: resolved.totalDays as 7 | 30 });
+    } else if (resolved.kind === 'juz-amma') {
+      setSelected({ kind: 'juz-amma' });
+    } else {
+      setSelected({ kind: 'khatm', months: (resolved.totalDays / 30) as KhatmMonths });
+    }
+    // Scroll after the state lands (the plan renders below).
+    requestAnimationFrame(() => {
+      planRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  };
+
+  const selectSurah = (slug: string) => {
+    setSelected({ kind: 'surah', slug, days: speed });
+  };
+
   return (
     <div>
-      <label className="block text-sm font-semibold text-[#102E26]">
-        Find a surah&apos;s plan
-        <input
-          type="search"
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-          placeholder="Surah name or number — e.g. Al-Mulk, 67"
-          aria-label="Filter surah plans by name or number"
-          className="mt-1 block w-full max-w-md rounded-lg border border-[#E8EAED] bg-white px-3 py-2.5 text-sm outline-none focus:border-[#1FA36B]"
-        />
-      </label>
-      {shown.length === 0 ? (
-        <p className="mt-4 text-sm text-[#5b6b62]">
-          No surah matches “{filter.trim()}”. Try a surah name or a number from 1 to 114.
-        </p>
+      <YourPlanCard onViewPlan={handleViewPlan} />
+
+      {selected ? (
+        <div ref={planRef} className="mt-6">
+          <button
+            type="button"
+            onClick={() => setSelected(null)}
+            className="inline-flex min-h-11 items-center rounded-full border border-[#E5E7EB] bg-white px-4 py-2 text-sm font-semibold hover:border-[#1FA36B]"
+          >
+            {t('plan.backToPlans')}
+          </button>
+          <div className="mt-3 max-w-3xl">
+            {selected.kind === 'surah' && (() => {
+              const s = ALL_SURAHS.find((x) => x.slug === selected.slug);
+              const plan = getPlan(selected.slug, selected.days);
+              if (!s || !plan) return null;
+              return <PlanCard plan={plan} surahSlug={s.slug} surahName={s.name} from="plans" />;
+            })()}
+            {selected.kind === 'juz-amma' && (
+              <PlanCard plan={JUZ_AMMA_90_DAY} surahName="Juz Amma" from="plans" />
+            )}
+            {selected.kind === 'khatm' && <KhatmPlanCard />}
+          </div>
+        </div>
       ) : (
-        <p className="mt-2 text-sm text-[#5b6b62]">
-          Showing {shown.length} of {ALL_SURAHS.length} surahs.
-        </p>
-      )}
-      <div className="mt-4 space-y-6">
-        {shown.map((s) => {
-          const p7 = getPlan(s.slug, 7);
-          const p30 = getPlan(s.slug, 30);
-          if (!p7 && !p30) return null;
-          return (
-            <div key={s.slug}>
-              <h3 className="text-lg font-bold text-[#102E26]">
-                <Link href={`/hifz/${s.slug}`} className="hover:underline">
-                  Surah {s.name} ({s.ayahCount} ayahs)
-                </Link>
-              </h3>
-              <div className="mt-3 grid gap-4 md:grid-cols-2">
-                {p7 && <PlanCard plan={p7} surahSlug={s.slug} surahName={s.name} from="plans" />}
-                {p30 && <PlanCard plan={p30} surahSlug={s.slug} surahName={s.name} from="plans" />}
-              </div>
+        <div className="mt-6">
+          <h2 className="text-2xl font-bold text-[#102E26]">{t('plan.pickPlan')}</h2>
+
+          {/* Pick a surah — the same search box as before, now opening
+              one plan instead of rendering 228 cards. */}
+          <label className="mt-4 block text-sm font-semibold text-[#102E26]">
+            {t('plan.pickSurah')}
+            <input
+              type="search"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              placeholder="Surah name or number — e.g. Al-Mulk, 67"
+              aria-label="Filter surah plans by name or number"
+              className="mt-1 block w-full max-w-md rounded-lg border border-[#E8EAED] bg-white px-3 py-2.5 text-sm outline-none focus:border-[#1FA36B]"
+            />
+          </label>
+
+          {/* How fast? — the speed applies to the surah you pick. */}
+          <div className="mt-4">
+            <p className="text-sm font-semibold text-[#102E26]">{t('plan.howFast')}</p>
+            <div className="mt-2 flex flex-wrap gap-2" role="group" aria-label={t('plan.howFast')}>
+              {([7, 30] as const).map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  aria-pressed={speed === d}
+                  onClick={() => setSpeed(d)}
+                  className={`min-h-11 rounded-full px-4 py-2 text-sm font-semibold ${
+                    speed === d ? 'bg-[#102E26] text-white' : 'border border-[#E8EAED] bg-white'
+                  }`}
+                >
+                  {d} {t('common.days')}
+                </button>
+              ))}
             </div>
-          );
-        })}
-      </div>
+          </div>
+
+          {shown.length === 0 ? (
+            <p className="mt-4 text-sm text-[#5b6b62]">
+              No surah matches “{filter.trim()}”. Try a surah name or a number from 1 to 114.
+            </p>
+          ) : (
+            <>
+              <p className="mt-4 text-sm text-[#5b6b62]">
+                Showing {shown.length} of {ALL_SURAHS.length} surahs.
+              </p>
+              <ul className="mt-3 space-y-1.5">
+                {shown.map((s) => (
+                  <li key={s.slug}>
+                    <button
+                      type="button"
+                      onClick={() => selectSurah(s.slug)}
+                      className="flex w-full items-center justify-between gap-3 rounded-xl border border-[#E5E7EB] bg-white px-4 py-3 text-left text-sm font-semibold text-[#102E26] hover:border-[#1FA36B]"
+                    >
+                      <span>
+                        Surah {s.name} <span className="font-normal text-[#5b6b62]">({s.ayahCount} {t('common.ayahs')})</span>
+                      </span>
+                      <span aria-hidden="true" className="shrink-0 font-bold text-[#1FA36B]">→</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+
+          {/* The other two choices — one tap opens that one plan. */}
+          <div className="mt-6 grid gap-3 sm:grid-cols-2">
+            <button
+              type="button"
+              onClick={() => setSelected({ kind: 'juz-amma' })}
+              className="rounded-2xl border border-[#E5E7EB] bg-white p-5 text-left shadow-sm hover:border-[#1FA36B]"
+            >
+              <span className="block text-lg font-bold text-[#102E26]">{t('plan.juzAmmaChoice')}</span>
+              <span className="mt-1 block text-sm text-[#5b6b62]">{t('plan.desc90')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelected({ kind: 'khatm', months: 3 })}
+              className="rounded-2xl border border-[#E5E7EB] bg-white p-5 text-left shadow-sm hover:border-[#1FA36B]"
+            >
+              <span className="block text-lg font-bold text-[#102E26]">{t('plan.khatmChoice')}</span>
+              <span className="mt-1 block text-sm text-[#5b6b62]">{t('chal.khatmNote')}</span>
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

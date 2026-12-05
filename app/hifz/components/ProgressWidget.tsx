@@ -6,7 +6,8 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ALL_SURAHS_BY_SLUG, JUZ_AMMA_SURAHS } from '../surahs';
+import { ALL_SURAHS, ALL_SURAHS_BY_SLUG, JUZ_AMMA_SURAHS } from '../surahs';
+import { resolveActivePlan, type KhatmPlan } from '../plans';
 import {
   loadProgress,
   currentStreakCount,
@@ -130,6 +131,11 @@ export default function ProgressWidget() {
   const minutesToday = progress.minutesToday.date === today ? progress.minutesToday.minutes : 0;
   const activePlan = progress.activePlan;
   const planSurah = activePlan ? ALL_SURAHS_BY_SLUG[activePlan.surahSlug] : undefined;
+  // The resolved plan (surah / Juz Amma / Khatm) with TODAY counted
+  // from the start date — the stored currentDay never moves, so the
+  // line must not read it. A Juz Amma or Khatm plan has no single
+  // surah, so planSurah alone cannot represent it.
+  const resolvedPlan = resolveActivePlan(activePlan);
   const hasAnything = Object.keys(progress.ayahs).length > 0 || streak > 0 || activePlan !== null;
 
   if (!hasAnything) {
@@ -152,9 +158,17 @@ export default function ProgressWidget() {
 
   // Next ayah: first ayah of the active plan's surah that is not yet memorised,
   // else the first learning ayah, else Juz Amma's first unmemorised surah.
+  // Khatm has no single surah — Continue goes to TODAY's Khatm day.
   let nextHref = '/hifz/juz-amma';
   let nextLabel = t('prog.continueJuz');
-  if (planSurah) {
+  if (resolvedPlan?.kind === 'khatm') {
+    const kd = (resolvedPlan.plan as KhatmPlan).days.find((d) => d.day === resolvedPlan.today);
+    if (kd) {
+      const slug = ALL_SURAHS[kd.startSurahId - 1]?.slug ?? 'al-fatihah';
+      nextHref = `/hifz/recite?surah=${slug}&ayah=${kd.startAyah}&from=hub`;
+      nextLabel = `${t('common.continue')} Khatm — ${t('common.day')} ${resolvedPlan.today}`;
+    }
+  } else if (planSurah) {
     const firstOpen = Array.from({ length: planSurah.ayahCount }, (_, i) => i + 1).find(
       (a) => progress.ayahs[`${planSurah.id}:${a}`]?.status !== 'memorised',
     );
@@ -218,10 +232,10 @@ export default function ProgressWidget() {
           <div className="h-full rounded-full bg-[#1FA36B]" style={{ width: `${goalPct}%` }} />
         </div>
       </div>
-      {activePlan && planSurah && (
+      {resolvedPlan && (
         <p className="mt-1 text-sm text-[#5b6b62]">
-          {t('prog.activePlanLabel')} {activePlan.planDays} {t('prog.dayPlan')} — {t('common.surah')} {planSurah.name} · {t('common.day')}{' '}
-          {activePlan.currentDay}
+          {t('prog.activePlanLabel')} {resolvedPlan.name} · {resolvedPlan.lengthLabel} · {t('common.day')}{' '}
+          {resolvedPlan.today}
         </p>
       )}
       <div className="mt-4 flex flex-wrap gap-2">
