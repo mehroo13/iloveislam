@@ -29,11 +29,15 @@ const nextConfig: NextConfig = {
       'hadith',
       'hajj',
       'halal-finance',
+      'halal-scanner',
       'hijri',
       'inheritance',
       'install',
       'kaffarah',
+      'kids',
       'mizan',
+      'mosque',
+      'mosque-finder',
       'names',
       'names-finder',
       'night',
@@ -43,6 +47,7 @@ const nextConfig: NextConfig = {
       'ramadan',
       'sadaqah',
       'travel',
+      'will',
       'zakat',
     ];
     const rules: { source: string; destination: string; permanent: boolean }[] = [];
