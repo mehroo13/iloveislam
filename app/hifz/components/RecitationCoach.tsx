@@ -2198,6 +2198,15 @@ export default function RecitationCoach({
               <p className="text-base font-bold text-[#1C2420]">
                 {rightCount} of {feedbackWords.length} words right
               </p>
+              {/* Post-stop re-analysis (mic fix, 2026-12-07): when the
+                  second listen of the recording recovered words the
+                  live pass had missed, say so honestly — the score
+                  above already includes them. */}
+              {result.reanalysis?.ran && result.reanalysis.upgradedKeys.length > 0 && (
+                <p className="mt-2 text-sm text-[#5b6b62]">
+                  Checked the recording again after you stopped — {result.reanalysis.upgradedKeys.length} more {result.reanalysis.upgradedKeys.length === 1 ? 'word' : 'words'} counted as right.
+                </p>
+              )}
               {missedWords.length > 0 && (
                 <>
                   <p className="mt-3 text-sm font-semibold text-[#1C2420]">Words to check — tap one to hear it:</p>
