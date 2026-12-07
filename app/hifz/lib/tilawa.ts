@@ -283,6 +283,14 @@ export interface SessionResult {
    * settings.saveAudio is on — the adapter never stores audio.
    */
   takeRecording: TakeRecording | null;
+  /**
+   * Post-stop re-analysis report (mic fix, 2026-12-07): the take's
+   * recorded audio was re-analysed after stop and the final result
+   * above already includes any words it recovered. Absent on results
+   * built before this fix, and on file-driven sessions (no take
+   * recording — see ReanalysisReport.skippedReason).
+   */
+  reanalysis?: ReanalysisReport;
 }
 
 /**
@@ -433,6 +441,64 @@ export const TAKE_RECORD_MAX_MS = 300000;
  * captured nothing usable (a tap that died on permission, or a take
  * stopped at once). */
 export const TAKE_RECORD_MIN_MS = 200;
+
+/**
+ * POST-STOP RE-ANALYSIS (mic fix, 2026-12-07).
+ *
+ * The live tracker needs seconds of audio before it locks, so the
+ * first words light up all at once when it locks — or never light at
+ * all when the acquisition is dirty. After the user stops, the take's
+ * recorded audio (the full take, from the mic-prepare tap, including
+ * the initial seconds the live engine had not locked onto yet) is
+ * fed to a FRESH engine session, which re-analyses it offline and
+ * corrects the final result. Rules:
+ *  - Live behaviour is untouched: re-analysis runs only in stop(),
+ *    after the live session has ended; nothing is ever highlighted
+ *    green live before the engine has evidence.
+ *  - It can only ADD credit: a word the live result left
+ *    `not-reached` / `uncertain` becomes `correct` when the
+ *    re-analysis session observes it as correct with confidence >=
+ *    REANALYSIS_MIN_CONFIDENCE. A live definite mistake
+ *    (wrong/missed) always stands, and a live `correct` is never
+ *    demoted — the re-analysis never invents a mistake.
+ *  - A re-analysis `correct` is trustworthy by construction: the
+ *    re-analysis session's own buildResult lets a confirmed checker
+ *    flag beat an observation, so a word it calls correct had no
+ *    confirmed flag against it in the second pass either.
+ *  - Accuracy over speed: when the re-analysis is uncertain about a
+ *    word it stays uncredited — only its `correct` words upgrade.
+ *  - On-device only: the same recorded PCM the phone already holds,
+ *    the same engine, no server call, no audio leaving the device.
+ *  - Bounded: at most REANALYSIS_MAX_MS of audio is fed (the head
+ *    words — the ones this fix is for — are at the start), and the
+ *    whole pass races a REANALYSIS_TIMEOUT_MS timeout. Any failure
+ *    or timeout returns the live result unchanged.
+ */
+export const REANALYSIS_MIN_CONFIDENCE = ANCHOR_MIN_CONFIDENCE;
+/** Longest take audio fed to the re-analysis pass, ms (head words are at the start; a prefix is enough to fix them). */
+export const REANALYSIS_MAX_MS = 60000;
+/** Re-analysis audio is fed to the engine in chunks of this many samples (1 s at 16 kHz). */
+export const REANALYSIS_CHUNK_SAMPLES = 16000;
+/** Wall-clock budget for the whole re-analysis pass, ms — after this the live result stands as-is. */
+export const REANALYSIS_TIMEOUT_MS = 45000;
+
+/** Outcome of the post-stop re-analysis pass for one take (see REANALYSIS_* above). */
+export interface ReanalysisReport {
+  /** True when the re-analysis pass ran to completion (even when it recovered nothing). */
+  ran: boolean;
+  /** Why it did not run, when ran=false. */
+  skippedReason?: 'no-recording' | 'already-complete' | 'too-short' | 'failed' | 'timed-out';
+  /** "surah:ayah:word" keys the re-analysis credited that the live pass had not. */
+  upgradedKeys: string[];
+  /** Words the re-analysis session itself marked correct. */
+  reanalysisCorrectCount: number;
+  /** The re-analysis session's own unclear flag. */
+  reanalysisUnclear: boolean;
+  /** Wall ms the pass took (0 when it never ran). */
+  durationMs: number;
+  /** Error message when skippedReason is 'failed'. */
+  error?: string;
+}
 
 /**
  * A microphone prepared synchronously inside the user's tap, via Tilawa's
@@ -2527,6 +2593,74 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
     };
   };
 
+  /**
+   * POST-STOP RE-ANALYSIS (mic fix, 2026-12-07): after the live
+   * result is built, re-analyse the take's recorded audio with a
+   * fresh session and merge any recovered words into the final
+   * result (see runPostStopReanalysis / mergeReanalysisResult). The
+   * live result is returned unchanged whenever there is no recording
+   * (file-driven session), nothing left to recover (already
+   * complete), or the pass fails / times out — a failed second
+   * listen must never lose the first one. Runs only here, in
+   * stop(): endSegment() is mid-take, and its recording is not
+   * drained until the final stop().
+   */
+  const applyPostStopReanalysis = async (live: SessionResult): Promise<SessionResult> => {
+    const report: ReanalysisReport = {
+      ran: false,
+      upgradedKeys: [],
+      reanalysisCorrectCount: 0,
+      reanalysisUnclear: false,
+      durationMs: 0,
+    };
+    const withReport = (r: SessionResult): SessionResult => ({ ...r, reanalysis: report });
+    if (!takeRecording || takeRecording.samples.length === 0) {
+      report.skippedReason = 'no-recording';
+      console.log('[tilawa] reanalysis-skipped:', JSON.stringify({ reason: 'no-recording' }));
+      return withReport(live);
+    }
+    const upgradable = live.words.some((w) => w.status === 'not-reached' || w.status === 'uncertain');
+    if (!upgradable) {
+      report.skippedReason = 'already-complete';
+      console.log('[tilawa] reanalysis-skipped:', JSON.stringify({ reason: 'already-complete', correct: live.correctCount, total: live.words.length }));
+      return withReport(live);
+    }
+    const startedMs = Math.round(performance.now());
+    try {
+      const re = await withTimeout(
+        runPostStopReanalysis(tilawa, opts, takeRecording.samples, takeRecording.sampleRate),
+        REANALYSIS_TIMEOUT_MS,
+      );
+      report.durationMs = Math.round(performance.now()) - startedMs;
+      if (!re) {
+        report.skippedReason = 'timed-out';
+        console.log('[tilawa] reanalysis-skipped:', JSON.stringify({ reason: 'timed-out', ms: report.durationMs }));
+        return withReport(live);
+      }
+      report.reanalysisCorrectCount = re.correctCount;
+      report.reanalysisUnclear = re.unclear;
+      const { result, upgradedKeys } = mergeReanalysisResult(live, re);
+      report.ran = true;
+      report.upgradedKeys = upgradedKeys;
+      console.log('[tilawa] reanalysis:', JSON.stringify({
+        liveCorrect: live.correctCount,
+        reCorrect: re.correctCount,
+        upgraded: upgradedKeys,
+        ms: report.durationMs,
+        unclearBefore: live.unclear,
+        unclearAfter: result.unclear,
+        correctAfter: result.correctCount,
+      }));
+      return { ...result, reanalysis: report };
+    } catch (err) {
+      report.durationMs = Math.round(performance.now()) - startedMs;
+      report.skippedReason = 'failed';
+      report.error = err instanceof Error ? err.message : String(err);
+      console.log('[tilawa] reanalysis-failed:', JSON.stringify({ error: report.error, ms: report.durationMs }));
+      return withReport(live);
+    }
+  };
+
   return {
     async startMic(prepared?: PreparedMicCapture, startOpts?: { skipTapBufferFeed?: boolean }) {
       // VAD OFF, deliberately and explicitly: Tilawa's energy VAD
@@ -2708,7 +2842,8 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
         } else {
           await session.end();
         }
-        return buildResult();
+        const liveResult = buildResult();
+        return applyPostStopReanalysis(liveResult);
       })();
       return stopPromise;
     },
@@ -2760,6 +2895,154 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
       session.dispose();
     },
   };
+}
+
+/**
+ * POST-STOP RE-ANALYSIS (mic fix, 2026-12-07) — test seam + stop()
+ * worker. Feeds recorded take audio (16 kHz mono 16-bit PCM, the
+ * same audio the model heard live) to a FRESH engine session for the
+ * same passage, with all live callbacks stripped — the pass is
+ * silent: it emits no live word events, moves no UI, and touches no
+ * take recording. The fresh session acquires on the complete audio
+ * from the start, so words the live tracker consumed as acquisition
+ * context (or never received, on a cold tap whose buffer was lost)
+ * get a second, properly-anchored hearing.
+ *
+ * Returns the re-analysis session's result, or null when there was
+ * too little audio to analyse. Never throws: any engine failure
+ * resolves to null and the caller keeps the live result.
+ */
+export async function runPostStopReanalysis(
+  tilawa: Tilawa,
+  opts: StartSessionOptions,
+  audio: Int16Array,
+  sampleRate: number,
+): Promise<SessionResult | null> {
+  const feedSamples = Math.min(
+    audio.length,
+    Math.floor((REANALYSIS_MAX_MS / 1000) * sampleRate),
+  );
+  if (feedSamples < Math.floor((TAKE_RECORD_MIN_MS / 1000) * sampleRate)) return null;
+  // Silent session: same passage, no live callbacks — nothing in this
+  // pass may light a word or move the UI; it only produces a result.
+  const quietOpts: StartSessionOptions = {
+    surah: opts.surah,
+    fromAyah: opts.fromAyah,
+    toAyah: opts.toAyah,
+    expected: opts.expected,
+    startAyah: opts.startAyah,
+  };
+  const reSession = createSession(tilawa, quietOpts);
+  try {
+    const float = new Float32Array(feedSamples);
+    for (let i = 0; i < feedSamples; i++) float[i] = audio[i] / 32768;
+    for (let i = 0; i < feedSamples; i += REANALYSIS_CHUNK_SAMPLES) {
+      await reSession.pushAudio(float.subarray(i, i + REANALYSIS_CHUNK_SAMPLES), sampleRate);
+    }
+    return await reSession.stop();
+  } catch (err) {
+    console.log('[tilawa] reanalysis-error:', JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+    return null;
+  } finally {
+    reSession.dispose();
+  }
+}
+
+/**
+ * Merge a post-stop re-analysis result into the live result (mic fix,
+ * 2026-12-07). ADDITIVE ONLY, by design:
+ *  - A word the live result left `not-reached` / `uncertain` becomes
+ *    `correct` when — and only when — the re-analysis session calls
+ *    it `correct` with confidence >= REANALYSIS_MIN_CONFIDENCE. The
+ *    re-analysis session's own buildResult lets a confirmed checker
+ *    flag beat an observation, so a word it calls correct had no
+ *    confirmed flag against it in the second pass either.
+ *  - A live definite mistake (`wrong` / `missed`) always stands, and
+ *    a live `correct` is never demoted: the re-analysis never invents
+ *    a mistake and never takes credit away.
+ *  - Counts are recomputed from the merged words. `unclear` /
+ *    `noSpeech` / `trackedElsewhere` clear only when BOTH passes
+ *    agree there was nothing to hear — a take the live pass called
+ *    unclear but the re-analysis scored is a rescued take, not an
+ *    unclear one. The live anchor stands, except when the
+ *    re-analysis proves it was late (an upgraded word sits before
+ *    it) or the live pass had none and words were recovered — then
+ *    the re-analysis anchor (computed from the full audio) is
+ *    adopted.
+ *  - Mistakes, duration, audio health, first-lock and latency stay
+ *    the live pass's — the re-analysis contributes words only.
+ * Pure: safe to call from tests and from stop().
+ */
+export function mergeReanalysisResult(
+  live: SessionResult,
+  re: SessionResult,
+): { result: SessionResult; upgradedKeys: string[] } {
+  const reByKey = new Map(re.words.map((w) => [`${w.surah}:${w.ayah}:${w.word}`, w]));
+  const upgradedKeys: string[] = [];
+  const words = live.words.map((w) => {
+    if (w.status !== 'not-reached' && w.status !== 'uncertain') return w;
+    const rw = reByKey.get(`${w.surah}:${w.ayah}:${w.word}`);
+    if (!rw || rw.status !== 'correct') return w;
+    if ((rw.confidence ?? 0) < REANALYSIS_MIN_CONFIDENCE) return w;
+    upgradedKeys.push(`${w.surah}:${w.ayah}:${w.word}`);
+    return { ...w, status: 'correct' as const, confidence: rw.confidence };
+  });
+  let correctCount = 0;
+  let reachedCount = 0;
+  let missedCount = 0;
+  let uncertainCount = 0;
+  for (const w of words) {
+    if (w.status !== 'not-reached') reachedCount++;
+    if (w.status === 'correct') correctCount++;
+    if (w.status === 'missed') missedCount++;
+    if (w.status === 'uncertain') uncertainCount++;
+  }
+  // The live anchor stands — EXCEPT when the re-analysis proves it
+  // was late: an upgraded word sitting before the live anchor means
+  // the recitation demonstrably began earlier than the live pass
+  // thought, so the re-analysis anchor (computed from the full
+  // audio) is adopted. Same when the live pass had no anchor at all
+  // and the re-analysis recovered words.
+  const liveIndexByKey = new Map(
+    live.words.map((w, i) => [`${w.surah}:${w.ayah}:${w.word}`, i]),
+  );
+  const upgradedBeforeAnchor =
+    live.anchorIndex !== null &&
+    upgradedKeys.some((k) => (liveIndexByKey.get(k) ?? Infinity) < live.anchorIndex!);
+  const adoptReAnchor =
+    upgradedKeys.length > 0 && (live.anchorIndex === null || upgradedBeforeAnchor);
+  return {
+    result: {
+      ...live,
+      words,
+      correctCount,
+      reachedCount,
+      missedCount,
+      uncertainCount,
+      unclear: live.unclear && re.unclear,
+      noSpeech: live.noSpeech && re.noSpeech,
+      trackedElsewhere: live.trackedElsewhere && re.trackedElsewhere,
+      anchorIndex: adoptReAnchor ? re.anchorIndex : live.anchorIndex,
+      anchorKey: adoptReAnchor ? re.anchorKey : live.anchorKey,
+    },
+    upgradedKeys,
+  };
+}
+
+/** Race a promise against a wall-clock budget; null on timeout. The
+ * loser keeps running — the caller logs it and keeps the live result. */
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), ms);
+  });
+  return Promise.race([
+    promise.then((v) => {
+      if (timer !== undefined) clearTimeout(timer);
+      return v;
+    }),
+    timeout,
+  ]);
 }
 
 /**
@@ -2832,6 +3115,30 @@ export function mergeSessionResults(segments: SessionResult[]): SessionResult {
     positionEvents: segments.reduce((n, s) => n + s.audioHealth.positionEvents, 0),
     everLocked: segments.some((s) => s.audioHealth.everLocked),
   };
+  // Post-stop re-analysis (mic fix, 2026-12-07): the final segment's
+  // stop() re-analysed the whole take's recording, so its report
+  // already covers every segment — combine the reports (union of
+  // recovered words) rather than dropping them in the merge.
+  const reanalysisReports = segments
+    .map((s) => s.reanalysis)
+    .filter((r): r is ReanalysisReport => r !== undefined);
+  const mergedReanalysis: ReanalysisReport | undefined =
+    reanalysisReports.length > 0
+      ? {
+          ran: reanalysisReports.some((r) => r.ran),
+          skippedReason: reanalysisReports.every((r) => !r.ran)
+            ? reanalysisReports[reanalysisReports.length - 1].skippedReason
+            : undefined,
+          upgradedKeys: [
+            ...new Set(reanalysisReports.flatMap((r) => r.upgradedKeys)),
+          ],
+          reanalysisCorrectCount: Math.max(
+            ...reanalysisReports.map((r) => r.reanalysisCorrectCount),
+          ),
+          reanalysisUnclear: reanalysisReports.every((r) => r.reanalysisUnclear),
+          durationMs: reanalysisReports.reduce((n, r) => n + r.durationMs, 0),
+        }
+      : undefined;
   return {
     words,
     correctCount,
@@ -2850,5 +3157,6 @@ export function mergeSessionResults(segments: SessionResult[]): SessionResult {
     takeRecording: last.takeRecording ?? first.takeRecording,
     firstLock: first.firstLock ?? last.firstLock,
     latency: first.latency ?? last.latency,
+    reanalysis: mergedReanalysis,
   };
 }
