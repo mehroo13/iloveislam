@@ -10,8 +10,9 @@
 // gone); (3) "More ideas" below (suggestions, League templates, Global
 // leaderboard). "Read a Quran, Give a Quran" is gone — it promised a
 // physical donation and a live percentage that do not exist; one plain
-// line about Ramadan 1447 stands in its place. The League intro no
-// longer promises points.
+// line about Ramadan 1447 stands in its place. The Global board now
+// ranks by real POINTS (migration 0003): 10 per memorised ayah, 5 per
+// streak day — see the formula comment on the GlobalRow type below.
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
@@ -28,13 +29,35 @@ import {
 import { getSupabase } from '../lib/supabase';
 
 /** One row of the public global leaderboard aggregate (migration 0002
- *  RPC `global_leaderboard`). Display name + totals only — no user id,
- *  no email, nothing identifying. */
+ *  RPC `global_leaderboard`, points added by migration 0003). Display
+ *  name + totals only — no user id, no email, nothing identifying.
+ *
+ *  POINTS FORMULA — points = 10 * memorisedAyahs + 5 * currentStreak.
+ *  It is the only honest formula the synced progress payload supports:
+ *  an ayah is 'memorised' only after 3 consecutive correct recitations,
+ *  so 10 points per memorised ayah IS how correct recitation earns
+ *  points; a streak day is a real goal-met day. There is NO total-
+ *  correct-recitations counter in the payload — per-ayah `attempts`
+ *  counts misses and peeks too, and `correctStreak` is only the current
+ *  consecutive run (one miss resets it) — so no correct-recitations
+ *  term is invented here. Nothing is backfilled or seeded: no memorised
+ *  ayahs and no streak scores 0. The same formula is computed
+ *  server-side by migration 0003; the client recomputes it from the
+ *  0002 columns below so the board shows identical points before 0003
+ *  is applied live. */
+export const POINTS_PER_MEMORISED_AYAH = 10;
+export const POINTS_PER_STREAK_DAY = 5;
+
+export function leaderboardPoints(memorisedAyahs: number, currentStreak: number): number {
+  return memorisedAyahs * POINTS_PER_MEMORISED_AYAH + currentStreak * POINTS_PER_STREAK_DAY;
+}
+
 type GlobalRow = {
   displayName: string;
   memorisedAyahs: number;
   currentStreak: number;
   longestStreak: number;
+  points: number;
 };
 
 export default function ChallengesClient() {
@@ -63,8 +86,12 @@ export default function ChallengesClient() {
 
   // Global leaderboard: reads the public aggregate via the
   // `global_leaderboard` RPC (migration 0002, applied live
-  // 2026-11-25). Until a member opts in the board stays empty — no
-  // error is ever shown, and no names are invented or seeded.
+  // 2026-11-25; points added by migration 0003, not yet applied live).
+  // Until a member opts in the board stays empty — no error is ever
+  // shown, and no names are invented or seeded. Points come from the
+  // RPC's `points` column when it exists (0003); otherwise the client
+  // computes the identical formula from the 0002 columns, so the board
+  // shows the same points before and after 0003 is applied.
   const [globalRows, setGlobalRows] = useState<GlobalRow[]>([]);
   useEffect(() => {
     let alive = true;
@@ -79,13 +106,29 @@ export default function ChallengesClient() {
           if (typeof r !== 'object' || r === null) continue;
           const rec = r as Record<string, unknown>;
           if (typeof rec.display_name !== 'string' || !rec.display_name.trim()) continue;
+          const memorisedAyahs = typeof rec.memorised_ayahs === 'number' ? rec.memorised_ayahs : 0;
+          const currentStreak = typeof rec.current_streak === 'number' ? rec.current_streak : 0;
           rows.push({
             displayName: rec.display_name.trim().slice(0, 40),
-            memorisedAyahs: typeof rec.memorised_ayahs === 'number' ? rec.memorised_ayahs : 0,
-            currentStreak: typeof rec.current_streak === 'number' ? rec.current_streak : 0,
+            memorisedAyahs,
+            currentStreak,
             longestStreak: typeof rec.longest_streak === 'number' ? rec.longest_streak : 0,
+            points:
+              typeof rec.points === 'number'
+                ? rec.points
+                : leaderboardPoints(memorisedAyahs, currentStreak),
           });
         }
+        // Rank by points (the live RPC orders by memorised ayahs until
+        // migration 0003 is applied, so re-sort here to keep the board
+        // identical either way).
+        rows.sort(
+          (a, b) =>
+            b.points - a.points ||
+            b.memorisedAyahs - a.memorisedAyahs ||
+            b.longestStreak - a.longestStreak ||
+            b.currentStreak - a.currentStreak,
+        );
         setGlobalRows(rows);
       } catch {
         /* RPC missing / offline / unconfigured: board stays empty. */
@@ -523,8 +566,10 @@ export default function ChallengesClient() {
           </ul>
         </div>
 
-        {/* Quran League — time-boxed, goal-led. No points system exists,
-            so the intro no longer promises one. */}
+        {/* Quran League — time-boxed, goal-led. The Global board below
+            ranks opted-in members by real points (10 per memorised
+            ayah, 5 per streak day); League groups themselves run on
+            the no-account group challenges above. */}
         <section id="community-league" aria-labelledby="league-heading" className="mt-6 rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-sm sm:p-6">
           <h2 id="league-heading" className="text-xl font-bold text-[#102E26]">{t('chal.league')}</h2>
           <p className="mt-1 text-sm text-[#5b6b62]">
@@ -563,11 +608,15 @@ export default function ChallengesClient() {
         </p>
 
         {/* Global leaderboard — live since migration 0002 was applied
-            (2026-11-25). No names are invented or seeded; rows appear
-            only for members who opted in via Settings → Privacy. */}
+            (2026-11-25); ranked by points since migration 0003 (not
+            yet applied live — the client computes the same formula
+            from the 0002 columns until then). No names are invented or
+            seeded; rows appear only for members who opted in via
+            Settings → Privacy. */}
         <section aria-labelledby="global-heading" className="mt-6 rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-sm sm:p-6">
           <h2 id="global-heading" className="text-xl font-bold text-[#102E26]">{t('chal.globalLeaderboard')}</h2>
           <p className="mt-1 text-sm text-[#5b6b62]">{t('chal.globalNote')}</p>
+          <p className="mt-1 text-sm font-semibold text-[#102E26]">{t('chal.pointsFormula')}</p>
           {globalRows.length === 0 ? (
             <p className="mt-4 rounded-xl bg-[#E4FFF2] px-4 py-3 text-sm leading-relaxed text-[#102E26]">
               {t('chal.globalEmpty')}
@@ -581,7 +630,8 @@ export default function ChallengesClient() {
                     {r.displayName}
                   </span>
                   <span className="text-[#5b6b62]">
-                    {r.memorisedAyahs} {t('chal.ayahsOpt')} · {t('chal.globalStreak')} {r.currentStreak}
+                    <span className="font-bold text-[#102E26]">{r.points} {t('chal.points')}</span>
+                    {' · '}{r.memorisedAyahs} {t('chal.ayahsOpt')} · {t('chal.globalStreak')} {r.currentStreak}
                   </span>
                 </li>
               ))}
