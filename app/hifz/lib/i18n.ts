@@ -245,6 +245,8 @@ const en: Dict = {
   'chal.globalLeaderboard': 'Global leaderboard',
   'chal.globalNote': 'Only members who choose to appear are listed. No names are shared without permission.',
   'chal.globalStreak': 'Streak',
+  'chal.points': 'points',
+  'chal.pointsFormula': 'Points: 10 per memorised ayah, 5 per streak day.',
   'chal.group': 'Group:',
   'chal.groupUpdated': 'group progress updated.',
   'chal.habit': 'Habit Building',
@@ -1579,7 +1581,7 @@ const en: Dict = {
   // Parity repair (2026-11-24): hardcoded-English strings converted to translated keys (i18n pass Part A).
   'chal.howItWorks': 'How it works: create a challenge and share its link. When a member opens your link, your progress joins their view — and when they share their link back, their progress joins yours. No accounts, no server, nothing uploaded.',
   'chal.leagueFootnote': 'Leagues run on the same no-account group challenges above: create a challenge, share its link, and your group\'s progress is the leaderboard.',
-  'chal.leagueIntro': 'A time-boxed race to goodness: join a League, set a memorization goal (for example 80 pages in 80 days, one page a day), and your group\'s progress is the leaderboard.',
+  'chal.leagueIntro': 'A time-boxed race to goodness: join a League, set a memorization goal (for example 80 pages in 80 days, one page a day), and your group\'s progress is the leaderboard. The Global board below ranks members by points.',
   'chal.tplBaqarahGoal': '48 pages in 48 days',
   'chal.tplBaqarahName': 'Surah Al-Baqarah Challenge',
   'chal.tplBaqarahNote': 'The longest surah, one page a day',
