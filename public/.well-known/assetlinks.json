@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "life.iloveislam.app",
+      "sha256_cert_fingerprints": [
+        "13:97:56:92:5A:5D:41:9C:C9:DD:4F:8B:49:DF:24:5D:95:42:8D:66:9C:5D:F9:54:88:88:9A:CD:27:D1:58:CD"
+      ]
+    }
+  }
+]
