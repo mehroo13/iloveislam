@@ -45,6 +45,7 @@ import { getSurahById, ALL_SURAHS } from '../surahs';
 import { resolveActivePlan } from '../plans';
 import { buildBadgeSnapshot, evaluateBadges, loadBestTestPct } from '../badges';
 import BadgesGrid from './BadgesGrid';
+import ShareCardSection from './ShareCard';
 import GoalsClient from './GoalsClient';
 import ChallengesClient from './ChallengesClient';
 import ToolIcon from '../../components/ToolIcon';
@@ -1309,6 +1310,10 @@ export default function MyProgressClient() {
 
           {/* Mistakes overview — live counts, links to /hifz/mistakes. */}
           <MistakesOverviewCard mistakes={mistakes} />
+
+          {/* Shareable progress card — drawn on-device from real
+              progress (ShareCard.tsx), shareable to WhatsApp/social. */}
+          <ShareCardSection progress={progress} />
 
           {/* Today's goals — the three per-type daily goals, with a way to start a new goal. */}
           <section aria-labelledby="today-goals-heading">
