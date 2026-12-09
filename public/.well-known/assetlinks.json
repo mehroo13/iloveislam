@@ -5,7 +5,8 @@
       "namespace": "android_app",
       "package_name": "life.iloveislam.app",
       "sha256_cert_fingerprints": [
-        "13:97:56:92:5A:5D:41:9C:C9:DD:4F:8B:49:DF:24:5D:95:42:8D:66:9C:5D:F9:54:88:88:9A:CD:27:D1:58:CD"
+        "13:97:56:92:5A:5D:41:9C:C9:DD:4F:8B:49:DF:24:5D:95:42:8D:66:9C:5D:F9:54:88:88:9A:CD:27:D1:58:CD",
+        "FE:2A:58:AF:80:B2:A1:A0:98:0B:8D:B3:5A:1E:83:65:39:4B:90:CA:A3:E7:26:BB:3A:7C:5D:B0:AD:FA:12:6E"
       ]
     }
   }
