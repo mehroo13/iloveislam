@@ -19,7 +19,7 @@ const sections = [
   {
     title: '1. Overview',
     content:
-      'I Love Islam ("we", "our", "the site") is committed to protecting your privacy. This Privacy Policy explains how we handle information when you use our website at iloveislam.life.',
+      'I Love Islam ("we", "our", "the site") is committed to protecting your privacy. This Privacy Policy explains how we handle information when you use our website at iloveislam.life and our I Love Islam Android app.',
   },
   {
     title: '2. Data We Do NOT Collect',
@@ -39,7 +39,7 @@ const sections = [
   {
     title: '5. Third-Party Services',
     content:
-      'Quran text, translations, tafsir and reciter audio come through the Quran.com API, requested from our own server. Your browser also talks directly to a small number of other services, and we do not send them personal data beyond what each service needs to work: Tilawa (tilawa.dev) for the on-device recitation-checking model; verses.quran.com for reciter audio; jsDelivr for translation text; Supabase for optional accounts and cloud backup; Formspree for messages sent through the contact form; Resend for confirmation emails; and, only after you accept cookies, Google Analytics and Google AdSense (see sections 6–8). Voice Search uses your browser\u2019s built-in speech recognition where available — on Chrome and Edge that sends your spoken words to Google\u2019s speech service to be transcribed; it is not transcribed on your device. These services have their own privacy policies.',
+      'Quran text, translations, tafsir and reciter audio come through the Quran.com API, requested from our own server. Your browser also talks directly to a small number of other services, and we do not send them personal data beyond what each service needs to work: Tilawa (tilawa.dev) for the on-device recitation-checking model; verses.quran.com for reciter audio; jsDelivr for translation text; Supabase for optional accounts and cloud backup; Formspree for messages sent through the contact form; Resend for confirmation emails; and, only after you accept cookies, Google Analytics and Google AdSense (see sections 6–8). In the Android app, Google AdMob provides the small banner advertisement at the bottom of the screen (see section 7). Voice Search uses your browser\u2019s built-in speech recognition where available — on Chrome and Edge that sends your spoken words to Google\u2019s speech service to be transcribed; it is not transcribed on your device. These services have their own privacy policies.',
   },
   {
     title: '6. Analytics',
@@ -49,7 +49,7 @@ const sections = [
   {
     title: '7. Advertising',
     content:
-      'No advertisements are currently shown on this website — our Google AdSense application is still outstanding. If it is approved, we may display advertisements through Google AdSense in the future. Google may use cookies to serve ads based on your prior visits to this website or other websites. You can opt out of personalized advertising by visiting Google\u2019s Ad Settings. Note: accepting cookies already loads Google\u2019s ad services on this site even before any ad is shown; declining cookies loads none of it.',
+      'No advertisements are currently shown on this website — our Google AdSense application is still outstanding. If it is approved, we may display advertisements through Google AdSense in the future. Google may use cookies to serve ads based on your prior visits to this website or other websites. You can opt out of personalized advertising by visiting Google\u2019s Ad Settings. Note: accepting cookies already loads Google\u2019s ad services on this site even before any ad is shown; declining cookies loads none of it. The Android app is different: it shows one small banner advertisement at the bottom of the screen through Google AdMob — test advertisements during closed testing, and real advertisements after the app is published. To serve and measure those advertisements, Google AdMob may collect your advertising ID and other device identifiers, approximate location, and app and advertisement interactions, as described in Google\u2019s own privacy policy. We do not send your recitation audio or memorisation progress to AdMob. You can reset or delete your advertising ID, and limit personalised advertising, in your Android device settings.',
   },
   {
     title: '8. Cookies',
@@ -88,7 +88,7 @@ export default function Privacy() {
           <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-[#6B7280]">
             Your Hifz app works without an account. As a guest, we do not ask for your name, email address, phone number, or any personal information to use it. If you choose to create an optional account, or write to us through the contact form, we collect only what those choices need — see sections 4 and 10 below.
           </p>
-          <p className="mt-2 text-xs text-[#9CA3AF]">Last updated: 3 December 2026</p>
+          <p className="mt-2 text-xs text-[#9CA3AF]">Last updated: 13 December 2026</p>
         </div>
 
         {/* Sections */}

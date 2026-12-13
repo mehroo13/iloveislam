@@ -6,7 +6,7 @@
 // only in the browser, which is no longer true).
 import TrustShell from '../components/TrustShell';
 
-const lastUpdated = 'November 21, 2026';
+const lastUpdated = 'December 13, 2026';
 
 const sections = [
   {
@@ -52,7 +52,7 @@ const sections = [
   {
     title: '9. Advertisements',
     content:
-      'No advertisements are currently shown — our Google AdSense application is still outstanding. If it is approved, I Love Islam may display advertisements through Google AdSense or similar advertising networks in the future to help cover hosting and development costs. These ads are served by third parties and their content is not controlled by us. We strive to ensure advertisements are appropriate for a Muslim audience, but we cannot guarantee the content of all third-party ads.',
+      'No advertisements are currently shown on this website — our Google AdSense application is still outstanding. If it is approved, I Love Islam may display advertisements through Google AdSense in the future to help cover hosting and development costs. The Android app shows one small banner advertisement at the bottom of the screen through Google AdMob — test advertisements during closed testing, and real advertisements after the app is published. These ads are served by third parties and their content is not controlled by us. We strive to ensure advertisements are appropriate for a Muslim audience, but we cannot guarantee the content of all third-party ads.',
   },
   {
     title: '10. Limitation of Liability',
