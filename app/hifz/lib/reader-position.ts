@@ -59,7 +59,15 @@ export interface ReaderSavedPos {
   ayah?: string | null;
 }
 
-const EDITIONS: readonly string[] = ['madani-1405', 'madani-1421', 'madani-1441', 'indopak'];
+const EDITIONS: readonly string[] = [
+  'madani-1405',
+  'madani-1421',
+  'madani-1441',
+  'indopak',
+  'indopak-13',
+  'indopak-16',
+  'indopak-9',
+];
 const LAYOUTS: readonly string[] = ['text', 'translation'];
 const AYAH_RE = /^\d+:\d+$/;
 

@@ -221,7 +221,9 @@ export default function MushafTypeScreen({
                 </div>
                 <p className="mt-3 text-sm leading-relaxed text-[#6B7280]">{t(ed.descKey)}</p>
                 <p className="mt-1.5 text-sm text-[#111827]">
-                  <span className="font-bold">{t('rb.mushafType.lines15')}</span>{' '}
+                  <span className="font-bold">
+                    {t('rb.mushafType.linesN').replace('{n}', String(ed.linesPerPage))}
+                  </span>{' '}
                   {t('rb.mushafType.ofPages').replace('{n}', String(ed.totalPages))}
                 </p>
               </article>

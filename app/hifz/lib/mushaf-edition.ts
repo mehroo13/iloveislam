@@ -26,6 +26,25 @@
 //   pages (id 12, "Indopak 15 lines layout"). 305/604 pages differ
 //   from the Madani range map; the reader renders it in the
 //   Indo-Pak script (text_indopak) on its own 610 pages.
+// - LINES PER PAGE (v1.12, Mehran 2026-12-14: "not only three look
+//   for how many are there so add them"): the line formats in real
+//   use with genuine per-word layout data are the Indo-Pak prints —
+//   13 lines (Taj Company, 847 pp), 15 lines (Qudratullah, 610 pp,
+//   the 'indopak' edition above), 16 lines (Taj Company, 548 pp)
+//   and the 9-line large-print (Gaba, 1,890 pp), all published by
+//   the Quranic Universal Library (QUL mushaf-layout catalogue,
+//   checked 2026-12-14). The Madani prints are 15-line only; there
+//   is no genuine 13/16-line Madani layout, so those choices are
+//   the Indo-Pak prints themselves (script included), never a
+//   reflowed Madani page claiming a printed format's page numbers.
+//   11/12/17-line prints exist on publishers' lists but QUL holds
+//   no layout data for them, so they are not offered. The three
+//   new maps were ingested from QUL's public preview (the same
+//   source as indopak-15; sample pages of indopak-15 fetched the
+//   new way reproduced the shipped map word-for-word) and fully
+//   validated: 6,236 ayahs, 77,429 words, end-marker line = last
+//   word's line, contiguous page ranges, v1Pages regroup exact on
+//   every page (~/workspace/mushaf-research/fetch_lines_layouts.py).
 //
 // STORAGE: the edition lives in `ili_hifz_settings_v1` as
 // `mushafEdition` (see progress.ts). The script preference
@@ -43,7 +62,14 @@
 import type { HifzSettings } from '../progress';
 import type { QuranScript } from '../../quran/lib';
 
-export type MushafEditionId = 'madani-1405' | 'madani-1421' | 'madani-1441' | 'indopak';
+export type MushafEditionId =
+  | 'madani-1405'
+  | 'madani-1421'
+  | 'madani-1441'
+  | 'indopak'
+  | 'indopak-13'
+  | 'indopak-16'
+  | 'indopak-9';
 
 export const DEFAULT_MUSHAF_EDITION: MushafEditionId = 'madani-1405';
 
@@ -58,10 +84,13 @@ export interface MushafEdition {
   name: string;
   /** i18n key for the card's own-words description. */
   descKey: string;
-  /** i18n key for the "15 Lines" part of the "15 Lines / N pages" line. */
-  linesKey: 'rb.mushafType.lines15';
+  /** Lines of Quran on a full page of this print (9/13/15/16). The
+   *  card's "N Lines / M pages" line renders it via the
+   *  'rb.mushafType.linesN' template. */
+  linesPerPage: number;
   script: QuranScript;
-  /** Real page count of this edition's layout (604 Madani, 610 Indo-Pak). */
+  /** Real page count of this edition's layout (604 Madani, 610
+   *  Indo-Pak 15, 847 Indo-Pak 13, 548 Indo-Pak 16, 1890 Indo-Pak 9). */
   totalPages: number;
   /** Page the card previews — a page where this edition differs. */
   previewPage: number;
@@ -72,7 +101,7 @@ export const MUSHAF_EDITIONS: MushafEdition[] = [
     id: 'madani-1405',
     name: 'Madani Mushaf (1405)',
     descKey: 'rb.mushafType.ed1405Desc',
-    linesKey: 'rb.mushafType.lines15',
+    linesPerPage: 15,
     script: 'uthmani',
     totalPages: 604,
     previewPage: 208,
@@ -81,7 +110,7 @@ export const MUSHAF_EDITIONS: MushafEdition[] = [
     id: 'madani-1421',
     name: 'Madani Mushaf (1421)',
     descKey: 'rb.mushafType.ed1421Desc',
-    linesKey: 'rb.mushafType.lines15',
+    linesPerPage: 15,
     script: 'uthmani',
     totalPages: 604,
     previewPage: 208,
@@ -90,18 +119,45 @@ export const MUSHAF_EDITIONS: MushafEdition[] = [
     id: 'madani-1441',
     name: 'Madani Mushaf (1441)',
     descKey: 'rb.mushafType.ed1441Desc',
-    linesKey: 'rb.mushafType.lines15',
+    linesPerPage: 15,
     script: 'uthmani',
     totalPages: 604,
     previewPage: 208,
   },
   {
+    id: 'indopak-13',
+    name: 'Indo-Pak Mushaf (13 Lines)',
+    descKey: 'rb.mushafType.edIndopak13Desc',
+    linesPerPage: 13,
+    script: 'indopak',
+    totalPages: 847,
+    previewPage: 208,
+  },
+  {
     id: 'indopak',
-    name: 'Indo-Pak Mushaf (Naskh)',
+    name: 'Indo-Pak Mushaf (15 Lines)',
     descKey: 'rb.mushafType.edIndopakDesc',
-    linesKey: 'rb.mushafType.lines15',
+    linesPerPage: 15,
     script: 'indopak',
     totalPages: 610,
+    previewPage: 208,
+  },
+  {
+    id: 'indopak-16',
+    name: 'Indo-Pak Mushaf (16 Lines)',
+    descKey: 'rb.mushafType.edIndopak16Desc',
+    linesPerPage: 16,
+    script: 'indopak',
+    totalPages: 548,
+    previewPage: 208,
+  },
+  {
+    id: 'indopak-9',
+    name: 'Indo-Pak Mushaf (9 Lines)',
+    descKey: 'rb.mushafType.edIndopak9Desc',
+    linesPerPage: 9,
+    script: 'indopak',
+    totalPages: 1890,
     previewPage: 208,
   },
 ];
@@ -118,6 +174,11 @@ export function totalPagesForEdition(id: MushafEditionId): number {
 /** Script the reader renders for an edition. */
 export function scriptForEdition(id: MushafEditionId): QuranScript {
   return mushafEditionById(id).script;
+}
+
+/** Lines of Quran on a full page of an edition's print. */
+export function linesPerPageForEdition(id: MushafEditionId): number {
+  return mushafEditionById(id).linesPerPage;
 }
 
 /** Edition stored in settings, with the migration: an old save with

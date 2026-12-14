@@ -4,7 +4,7 @@
 // from the real layout files (app/hifz/data/mushaf-*-layout.json,
 // surahFirstPage), extracted into the small
 // app/hifz/data/mushaf-surah-pages.json by
-// ~/workspace/mushaf-research/gen-surah-pages.py — the big per-word
+// ~/workspace/mushaf-research/gen_client_maps.py — the big per-word
 // maps never ship to the browser. Madani 1405 reuses the generated
 // maps in app/hifz/mushaf.ts (the Quran.com default data IS the 1405
 // layout).
@@ -36,6 +36,9 @@ const FIRST_BY_EDITION: Record<MushafEditionId, PageMap> = {
   'madani-1421': asPageMap(mapsFor('madani-1421')?.surahFirstPage ?? {}),
   'madani-1441': asPageMap(mapsFor('madani-1441')?.surahFirstPage ?? {}),
   indopak: asPageMap(mapsFor('indopak')?.surahFirstPage ?? {}),
+  'indopak-13': asPageMap(mapsFor('indopak-13')?.surahFirstPage ?? {}),
+  'indopak-16': asPageMap(mapsFor('indopak-16')?.surahFirstPage ?? {}),
+  'indopak-9': asPageMap(mapsFor('indopak-9')?.surahFirstPage ?? {}),
 };
 
 const JUZ_FIRST_BY_EDITION: Record<MushafEditionId, PageMap> = {
@@ -43,6 +46,9 @@ const JUZ_FIRST_BY_EDITION: Record<MushafEditionId, PageMap> = {
   'madani-1421': asPageMap(mapsFor('madani-1421')?.juzFirstPage ?? {}),
   'madani-1441': asPageMap(mapsFor('madani-1441')?.juzFirstPage ?? {}),
   indopak: asPageMap(mapsFor('indopak')?.juzFirstPage ?? {}),
+  'indopak-13': asPageMap(mapsFor('indopak-13')?.juzFirstPage ?? {}),
+  'indopak-16': asPageMap(mapsFor('indopak-16')?.juzFirstPage ?? {}),
+  'indopak-9': asPageMap(mapsFor('indopak-9')?.juzFirstPage ?? {}),
 };
 
 /** First page of each surah (1–114) in an edition's layout. */
