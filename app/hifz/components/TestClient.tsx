@@ -354,7 +354,7 @@ export default function TestClient() {
           // v1.24: the wheel counts pages in the user's chosen edition;
           // by_page is Madani-1405 pagination, so convert by first ayah.
           const madaniPage = convertEditionPage(currentEdition(), r.id, 'madani-1405');
-          const res = await fetch(`https://www.iloveislam.life/api/quran/verses/by_page/${madaniPage}?fields=text_indopak`);
+          const res = await fetch(`/api/quran/verses/by_page/${madaniPage}?fields=text_indopak`);
           if (!res.ok) continue;
           const data = await res.json();
           for (const v of (data?.verses ?? []) as { verse_key?: string }[]) {
@@ -432,7 +432,7 @@ export default function TestClient() {
       const parts = await Promise.all(
         Array.from({ length: q.span }, (_, k) => q.ayah + k).map(async (ayah) => {
           const res = await fetch(
-            `https://www.iloveislam.life/api/quran/verses/by_key/${q.surah}:${ayah}?fields=text_indopak&translations=20`,
+            `/api/quran/verses/by_key/${q.surah}:${ayah}?fields=text_indopak&translations=20`,
           );
           if (!res.ok) throw new Error('Verse request failed');
           return res.json();

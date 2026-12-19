@@ -1133,7 +1133,7 @@ function MushafReaderInner() {
     try {
       let verses: MushafVerseWithAudio[];
       if (ed === 'madani-1405') {
-        const res = await fetch(`https://www.iloveislam.life/api/quran/verses/by_page/${n}?${pageQuery(reciterIdRef.current)}`);
+        const res = await fetch(`/api/quran/verses/by_page/${n}?${pageQuery(reciterIdRef.current)}`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json();
         verses = (data?.verses ?? []) as MushafVerseWithAudio[];
@@ -1156,7 +1156,7 @@ function MushafReaderInner() {
           for (let vp = v1From; vp <= v1To; vp++) {
             try {
               const ares = await fetch(
-                `https://www.iloveislam.life/api/quran/verses/by_page/${vp}?${pageQuery(reciterIdRef.current)}`,
+                `/api/quran/verses/by_page/${vp}?${pageQuery(reciterIdRef.current)}`,
               );
               if (!ares.ok) continue;
               const adata = await ares.json();
@@ -1905,7 +1905,7 @@ function MushafReaderInner() {
           });
           continue;
         }
-        fetch(`https://www.iloveislam.life/api/quran/verses/by_key/${v.key}?fields=text_uthmani&translations=${ids}`)
+        fetch(`/api/quran/verses/by_key/${v.key}?fields=text_uthmani&translations=${ids}`)
           .then((res) => {
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
             return res.json();

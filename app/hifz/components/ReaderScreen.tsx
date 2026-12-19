@@ -5144,7 +5144,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
 
   /* ---------------- Phase 7 — Listen (audio playback) -------------
      Reuses the Mushaf Listen infrastructure (MushafReader.tsx): the
-     same-origin proxy `https://www.iloveislam.life/api/quran/verses/by_page/{n}?…&audio={reciter}`
+     same-origin proxy `/api/quran/verses/by_page/{n}?…&audio={reciter}`
      returns each verse's `audio.url` plus `audio.segments` — the
      per-word [index, position, startMs, endMs] timings inside the
      reciter's own audio. The reciter is the one picked in Settings →
@@ -5423,7 +5423,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     // fetched so segKeys/highlight stay exact for ayahs beyond
     // the displayed page too.
     const res = await fetch(
-      `https://www.iloveislam.life/api/quran/verses/by_chapter/${filterSurah}?fields=text_uthmani&words=true&word_fields=text_uthmani,position,char_type_name&audio=${reciterId}&per_page=all`,
+      `/api/quran/verses/by_chapter/${filterSurah}?fields=text_uthmani&words=true&word_fields=text_uthmani,position,char_type_name&audio=${reciterId}&per_page=all`,
     );
     if (!res.ok) throw new Error(`by_chapter ${filterSurah}: ${res.status}`);
     const d = (await res.json()) as {

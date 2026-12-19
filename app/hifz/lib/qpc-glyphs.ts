@@ -136,7 +136,7 @@ export function glyphCacheKey(edition: GlyphEdition, page: number): string {
  *  possible; line_number is kept for diagnostics. */
 export function glyphApiUrl(edition: GlyphEdition, page: number): string {
   return (
-    `https://www.iloveislam.life/api/quran/verses/by_page/${page}` +
+    `/api/quran/verses/by_page/${page}` +
     `?mushaf=${MUSHAF_ID_BY_EDITION[edition]}` +
     `&words=true&word_fields=code_v2,position,char_type_name,line_number,page_number&per_page=all`
   );

@@ -128,7 +128,7 @@ export async function requestAccountDeletion(): Promise<AuthResult> {
   if (!sb) return { ok: false, error: translate('auth.notSetUp') };
   const { data: { session } } = await sb.auth.getSession();
   if (!session) return { ok: false, error: translate('auth.notSignedIn') };
-  const res = await fetch('https://www.iloveislam.life/api/account/delete', {
+  const res = await fetch('/api/account/delete', {
     method: 'POST',
     headers: { Authorization: `Bearer ${session.access_token}` },
   });

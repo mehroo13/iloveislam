@@ -1049,7 +1049,7 @@ export function ReaderTranslationMode({
       }));
       const khattab = translationId === KHATTAB_TRANSLATION_ID;
       const url = khattab
-        ? `https://www.iloveislam.life/api/quran/khattab/${sid}`
+        ? `/api/quran/khattab/${sid}`
         : `${API}/verses/by_chapter/${sid}?fields=text_uthmani&translations=${translationId}&per_page=all`;
       void fetchPageTranslation({
         url,

@@ -306,7 +306,7 @@ export function getSurahVerseAudio(surah: number, reciterId?: number): Promise<M
     }
     try {
       const res = await fetch(
-        `https://www.iloveislam.life/api/quran/verses/by_chapter/${surah}?fields=text_uthmani&words=true&word_fields=text_uthmani&audio=${reciter}&per_page=all`,
+        `/api/quran/verses/by_chapter/${surah}?fields=text_uthmani&words=true&word_fields=text_uthmani&audio=${reciter}&per_page=all`,
       );
       if (!res.ok) throw new Error(`by_chapter ${surah}: ${res.status}`);
       const d = (await res.json()) as {

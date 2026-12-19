@@ -21,7 +21,7 @@ import { validateReaderPage } from './reader-page-integrity';
 export const READER_PAGE_CACHE = 'ili-reader-pages-v1';
 
 export function readerPageUrl(page: number, edition: MushafEditionId): string {
-  return `https://www.iloveislam.life/api/quran/reader-page/${page}?edition=${edition}`;
+  return `/api/quran/reader-page/${page}?edition=${edition}`;
 }
 
 /** Drop payload fields the mushaf render never reads, so the offline

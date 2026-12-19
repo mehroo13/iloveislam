@@ -24,7 +24,7 @@ export default function MushafStatusStrip({
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
   if (!status || status.state === 'ready') return null;
   const key = `${status.edition}:${status.page}:${status.state}:${status.reason ?? ''}`;
-  if (dismissedKey === key && status.state !== 'failed') return null;
+  if (dismissedKey === key) return null; // Dismiss always closes; fallback stays labelled in reader
 
   const editionLabel =
     status.edition === 'madani-1421'

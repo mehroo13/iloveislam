@@ -243,7 +243,7 @@ export default function AyahClient({
         if (tId === KHATTAB_TRANSLATION_ID && rawVerse) {
           try {
             const kRes = await fetch(
-              `https://www.iloveislam.life/api/quran/khattab/${key.split(':')[0]}`,
+              `/api/quran/khattab/${key.split(':')[0]}`,
               { signal: controller.signal },
             );
             if (kRes.ok) {

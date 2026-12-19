@@ -535,7 +535,7 @@ function MushafFixedPage(props: MushafFixedPageProps) {
   useEffect(() => {
     if (!nastaleeqKey || verses.length === 0) return;
     let cancelled = false;
-    void getNastaleeqForVerses(verses.map((v) => v.verse_key)).then((map) => {
+    void getNastaleeqForVerses(verses.map((v) => v.verse_key), nastaleeqAttempt > 0).then((map) => {
       if (cancelled) return;
       setNastaleeqEntry({
         key: nastaleeqKey,
@@ -546,7 +546,7 @@ function MushafFixedPage(props: MushafFixedPageProps) {
     return () => {
       cancelled = true;
     };
-  }, [nastaleeqKey, verses]);
+  }, [nastaleeqKey, verses, nastaleeqAttempt]);
   const nastaleeq =
     nastaleeqEntry && nastaleeqEntry.key === nastaleeqKey ? nastaleeqEntry.map : null;
   const nastaleeqFailed = Boolean(

@@ -474,7 +474,7 @@ export default function ReciteClient({
         // Khattab (131) is not a v4 resource: substitute its text from
         // the same route the ayah page uses.
         try {
-          const kRes = await fetch(`https://www.iloveislam.life/api/quran/khattab/${s.id}`);
+          const kRes = await fetch(`/api/quran/khattab/${s.id}`);
           if (kRes.ok) {
             const kData = (await kRes.json()) as { translations?: Record<number, string> };
             const text = kData.translations?.[a];

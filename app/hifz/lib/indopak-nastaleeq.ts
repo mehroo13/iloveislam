@@ -187,7 +187,7 @@ async function fetchChapter(chapter: number, bypassNetworkGate = false): Promise
   const out: NastaleeqMap = {};
   try {
     const res = await fetchWithTimeout(
-      `https://www.iloveislam.life/api/quran/verses/by_chapter/${chapter}?words=true&word_fields=position,char_type_name,text_indopak&fields=text_indopak_nastaleeq&per_page=all`,
+      `/api/quran/verses/by_chapter/${chapter}?words=true&word_fields=position,char_type_name,text_indopak&fields=text_indopak_nastaleeq&per_page=all`,
       20000,
     );
     if (!res.ok) return cachedValid && cached ? cached : out;
@@ -222,10 +222,10 @@ async function fetchChapter(chapter: number, bypassNetworkGate = false): Promise
   return out;
 }
 
-export function getNastaleeqChapter(chapter: number): Promise<NastaleeqMap> {
-  let p = inflight.get(chapter);
+export function getNastaleeqChapter(chapter: number, bypassNetworkGate = false): Promise<NastaleeqMap> {
+  let p = bypassNetworkGate ? undefined : inflight.get(chapter);
   if (!p) {
-    p = fetchChapter(chapter).finally(() => inflight.delete(chapter));
+    p = fetchChapter(chapter, bypassNetworkGate).finally(() => inflight.delete(chapter));
     inflight.set(chapter, p);
   }
   return p;
@@ -233,11 +233,11 @@ export function getNastaleeqChapter(chapter: number): Promise<NastaleeqMap> {
 
 /** Nastaleeq tokens for every verse key given (fetches the needed
  *  chapters in parallel; missing/mismatched verses map to null). */
-export async function getNastaleeqForVerses(verseKeys: string[]): Promise<NastaleeqMap> {
+export async function getNastaleeqForVerses(verseKeys: string[], bypassNetworkGate = false): Promise<NastaleeqMap> {
   const chapters = [...new Set(verseKeys.map((k) => Number(k.split(':')[0])))].filter(
     (n) => Number.isFinite(n) && n >= 1 && n <= 114,
   );
-  const maps = await Promise.all(chapters.map((c) => getNastaleeqChapter(c)));
+  const maps = await Promise.all(chapters.map((c) => getNastaleeqChapter(c, bypassNetworkGate)));
   const out: NastaleeqMap = {};
   for (const m of maps) Object.assign(out, m);
   return out;

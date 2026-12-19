@@ -991,7 +991,7 @@ export default function MyProgressClient() {
         '/', '/hifz', '/hifz/recite', '/hifz/test', '/hifz/search',
         '/hifz/my-progress', '/hifz/challenges', '/hifz/juz-amma', '/hifz/plans',
         ...ALL_SURAHS.map(
-          (s) => `https://www.iloveislam.life/api/quran/verses/by_chapter/${s.id}?fields=text_indopak,text_uthmani&translations=20&audio=7&per_page=all`,
+          (s) => `/api/quran/verses/by_chapter/${s.id}?fields=text_indopak,text_uthmani&translations=20&audio=7&per_page=all`,
         ),
       ];
       let saved = 0;

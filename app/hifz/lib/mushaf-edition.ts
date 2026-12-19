@@ -150,16 +150,6 @@ export const MUSHAF_EDITIONS: MushafEdition[] = [
     linesPerPage: 16,
     previewPage: 208,
   },
-  {
-    id: 'indopak-9',
-    name: 'Indo-Pak Mushaf (9 Lines)',
-    descKey: 'rb.mushafType.edIndopak9Desc',
-    linesKey: 'rb.mushafType.lines9',
-    script: 'indopak',
-    totalPages: 1890,
-    linesPerPage: 9,
-    previewPage: 208,
-  },
 ];
 
 const ALL_EDITIONS: MushafEdition[] = MUSHAF_EDITIONS;
@@ -201,6 +191,7 @@ export function normalizeMushafEditionId(
   // Qudratullah 13-line/849 was removed (never shipped with real
   // data): any stored value naming it lands on the real Indo-Pak
   // 13-line print, and no code path can resurrect it.
+  if (id === 'indopak-9') return 'indopak'; // removed extra edition -> closest app edition (Qudratullah 15)
   if (id === 'qudratullah-13' || id === 'indopak-13-849' || id === 'qudratullah') {
     return 'indopak-13';
   }

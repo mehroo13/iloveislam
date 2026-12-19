@@ -202,7 +202,7 @@ export function fetchChapterStudy(opts: FetchChapterStudyOptions): Promise<Study
         // can only land on its own ayah.
         try {
           const kRes = await fetchFn(
-            `https://www.iloveislam.life/api/quran/khattab/${surahId}`,
+            `/api/quran/khattab/${surahId}`,
             { signal: opts.signal },
           );
           if (kRes.ok) {

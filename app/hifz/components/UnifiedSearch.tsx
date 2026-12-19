@@ -549,7 +549,7 @@ export default function UnifiedSearch({
       const scope = scopeSurah ? `&surah=${scopeSurah.id}` : '';
       const translation = getTranslationId();
       const res = await fetch(
-        `https://www.iloveislam.life/api/quran/word-search?q=${encodeURIComponent(query)}&edition=${edition}&limit=${limit}&translation=${translation}${scope}`,
+        `/api/quran/word-search?q=${encodeURIComponent(query)}&edition=${edition}&limit=${limit}&translation=${translation}${scope}`,
       );
       if (!res.ok) return null;
       const d = (await res.json()) as {
@@ -629,7 +629,7 @@ export default function UnifiedSearch({
             // route the coach uses — exactly like ReciteClient.
             const translationId = getTranslationId();
             const vres = await fetch(
-              `https://www.iloveislam.life/api/quran/verses/by_key/${s.id}:${ayah}?fields=text_uthmani&translations=${translationId === KHATTAB_TRANSLATION_ID ? 20 : translationId}&language=en`, {signal},
+              `/api/quran/verses/by_key/${s.id}:${ayah}?fields=text_uthmani&translations=${translationId === KHATTAB_TRANSLATION_ID ? 20 : translationId}&language=en`, {signal},
             );
             if (vres.ok) {
               const vdata = await vres.json();
@@ -646,7 +646,7 @@ export default function UnifiedSearch({
                 typeof picked?.text === 'string' ? stripHtml(picked.text) : '';
               if (translationId === KHATTAB_TRANSLATION_ID) {
                 try {
-                  const kRes = await fetch(`https://www.iloveislam.life/api/quran/khattab/${s.id}`,{signal});
+                  const kRes = await fetch(`/api/quran/khattab/${s.id}`,{signal});
                   if (kRes.ok) {
                     const kData = (await kRes.json()) as { translations?: Record<number, string> };
                     const text = kData.translations?.[ayah];

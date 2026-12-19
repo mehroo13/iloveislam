@@ -28,7 +28,7 @@ export interface SeededReaderPage {
 }
 
 export function readerPageUrl(page: number, edition: string): string {
-  return `https://www.iloveislam.life/api/quran/reader-page/${page}?edition=${edition}`;
+  return `/api/quran/reader-page/${page}?edition=${edition}`;
 }
 
 /** Same trim as reader-page-cache: only fields the render reads. */
@@ -125,13 +125,14 @@ async function scanCachedReaderPages(
   } catch {
     return found;
   }
-  const prefix = 'https://www.iloveislam.life/api/quran/reader-page/';
+  const prefix = '/api/quran/reader-page/';
   const suffix = `?edition=${edition}`;
   const present: number[] = [];
   for (const req of keys) {
-    const url = req.url;
-    if (!url.startsWith(prefix) || !url.endsWith(suffix)) continue;
-    const page = Number(url.slice(prefix.length, url.length - suffix.length));
+    let pathname = req.url;
+    try { pathname = new URL(req.url).pathname + new URL(req.url).search; } catch { /* keep raw */ }
+    if (!pathname.startsWith(prefix) || !pathname.endsWith(suffix)) continue;
+    const page = Number(pathname.slice(prefix.length, pathname.length - suffix.length));
     if (Number.isInteger(page) && page >= 1 && page <= totalPages) present.push(page);
   }
   let next = 0;
