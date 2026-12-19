@@ -6,7 +6,7 @@
 // only in the browser, which is no longer true).
 import TrustShell from '../components/TrustShell';
 
-const lastUpdated = 'December 13, 2026';
+const lastUpdated = 'November 21, 2026';
 
 const sections = [
   {
@@ -17,7 +17,7 @@ const sections = [
   {
     title: '2. Description of Service',
     content:
-      'Hifz is a free AI companion for memorising the Quran: an on-device recitation coach that gives word-by-word feedback, memorisation plans, Test Mode, Voice Search, streaks and mistake review. All features are provided free of charge with no registration required.',
+      'Hifz is a AI companion for memorising the Quran: an on-device recitation coach that gives word-by-word feedback, memorisation plans, Test Mode, Voice Search, streaks and mistake review. No registration is required.',
   },
   {
     title: '3. Islamic Content Disclaimer',
@@ -52,7 +52,7 @@ const sections = [
   {
     title: '9. Advertisements',
     content:
-      'No advertisements are currently shown on this website — our Google AdSense application is still outstanding. If it is approved, I Love Islam may display advertisements through Google AdSense in the future to help cover hosting and development costs. The Android app shows one small banner advertisement at the bottom of the screen through Google AdMob — test advertisements during closed testing, and real advertisements after the app is published. These ads are served by third parties and their content is not controlled by us. We strive to ensure advertisements are appropriate for a Muslim audience, but we cannot guarantee the content of all third-party ads.',
+      'The Android app displays a bottom banner advertisement through Google AdMob. The website may display advertisements through Google AdSense or similar advertising networks. These ads are served by third parties and their content is not controlled by us. We strive to ensure advertisements are appropriate for a Muslim audience, but we cannot guarantee the content of all third-party ads.',
   },
   {
     title: '10. Limitation of Liability',
@@ -84,7 +84,7 @@ export default function Terms() {
         <div className="rounded-[12px] border border-[#E5E7EB] bg-white p-6 text-center shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
           <h2 className="text-2xl font-bold">Terms of Service</h2>
           <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-[#6B7280]">
-            Please read these terms carefully. By using our free Hifz app, you agree to these terms.
+            Please read these terms carefully. By using our Hifz app, you agree to these terms.
           </p>
           <p className="mt-2 text-xs text-[#9CA3AF]">Last updated: {lastUpdated}</p>
         </div>
@@ -94,7 +94,6 @@ export default function Terms() {
           <h3 className="font-bold text-[#166534]">Simple Summary (Plain English)</h3>
           <div className="mt-3 grid grid-cols-1 gap-x-6 gap-y-2 sm:grid-cols-2">
             {[
-              'All features are free and always will be',
               'No account or sign-up required',
               "Your data is private — we don't sell it",
               'The coach checks words, not tajweed — consult a teacher',

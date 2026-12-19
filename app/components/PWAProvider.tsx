@@ -2,6 +2,12 @@
 
 import { useEffect, useState, useCallback, useRef, createContext, useContext } from 'react';
 import { loadProgress, ayahsPractisedOn, localDateString } from '../hifz/progress';
+import { isCapacitorApp } from '../hifz/lib/mic-state';
+import { t as translate, useT } from '../hifz/lib/i18n';
+import {
+  dueCount, effectiveScheduler, migrateWeakBook, parseFsrsBook,
+  resolveLearningPrefs, shouldRemindRevision,
+} from '../hifz/lib/fsrs';
 
 // ==================== TYPES ====================
 interface BeforeInstallPromptEvent extends Event {
@@ -48,6 +54,7 @@ export const usePWA = () => useContext(PWAContext);
 
 // ==================== PROVIDER ====================
 export default function PWAProvider({ children }: { children: React.ReactNode }) {
+  const t = useT();
   const [isOnline, setIsOnline] = useState(true);
   const [isInstalled, setIsInstalled] = useState(false);
   const [canInstall, setCanInstall] = useState(false);
@@ -83,6 +90,12 @@ export default function PWAProvider({ children }: { children: React.ReactNode })
   // Register service worker
   useEffect(() => {
     if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+
+    // CAPACITOR (packaged app): the shell is bundled on-device and served
+    // from https://localhost — there is no website service worker to
+    // register, and the web SW's "Update available" banner must never
+    // appear in the Play app (updates come from the Play Store).
+    if ((window as any).Capacitor) return;
 
     // When a new worker takes control, reload once so the new build shows.
     // The banner is vestigial at that point — the new worker is already
@@ -171,9 +184,8 @@ export default function PWAProvider({ children }: { children: React.ReactNode })
         if (!('Notification' in window) || Notification.permission !== 'granted') return;
         if (!('serviceWorker' in navigator) || !navigator.serviceWorker.controller) return;
         const raw = localStorage.getItem(GOALS_KEY);
-        if (!raw) return;
-        const goals = JSON.parse(raw) as { id: string; name: string; remind?: boolean; remindTime?: string }[];
-        if (!Array.isArray(goals)) return;
+        const parsedGoals = raw ? JSON.parse(raw) : [];
+        const goals = (Array.isArray(parsedGoals) ? parsedGoals : []) as { id: string; name: string; remind?: boolean; remindTime?: string }[];
         const now = new Date();
         const today = localDateString(now);
         const nowMin = now.getHours() * 60 + now.getMinutes();
@@ -187,11 +199,12 @@ export default function PWAProvider({ children }: { children: React.ReactNode })
         } catch {
           /* practice check unavailable — still remind */
         }
-        if (practised) return;
+        // Practised today silences goal/streak nags below, but due
+        // revision (v1.34) is still worth one reminder.
         const firedRaw = localStorage.getItem(FIRED_KEY);
         const fired = (firedRaw ? JSON.parse(firedRaw) : {}) as Record<string, string>;
         let changed = false;
-        for (const g of goals) {
+        for (const g of practised ? [] : goals) {
           if (!g.remind || !g.remindTime) continue;
           const [h, m] = g.remindTime.split(':').map(Number);
           if (!Number.isFinite(h) || !Number.isFinite(m)) continue;
@@ -200,8 +213,8 @@ export default function PWAProvider({ children }: { children: React.ReactNode })
           navigator.serviceWorker.controller.postMessage({
             type: 'SHOW_REMINDER',
             goalId: g.id,
-            title: 'Time to practise your Hifz',
-            body: `${g.name} — open the app to keep your streak going.`,
+            title: translate('pwa.reminderTitle'),
+            body: translate('pwa.reminderGoalBody').replace('{name}', g.name),
             url: '/hifz/goals',
           });
           fired[g.id] = today;
@@ -216,7 +229,7 @@ export default function PWAProvider({ children }: { children: React.ReactNode })
         try {
           const sRaw = localStorage.getItem('ili_hifz_settings_v1');
           const s = sRaw ? (JSON.parse(sRaw) as { streakReminder?: boolean; streakReminderTime?: string }) : null;
-          if (s?.streakReminder && typeof s.streakReminderTime === 'string') {
+          if (!practised && s?.streakReminder && typeof s.streakReminderTime === 'string') {
             const [h, m] = s.streakReminderTime.split(':').map(Number);
             if (
               Number.isFinite(h) &&
@@ -227,8 +240,8 @@ export default function PWAProvider({ children }: { children: React.ReactNode })
               navigator.serviceWorker.controller.postMessage({
                 type: 'SHOW_REMINDER',
                 goalId: 'streak',
-                title: 'Time to practise your Hifz',
-                body: 'Keep your streak going — open the app and recite a little today.',
+                title: translate('pwa.reminderTitle'),
+                body: translate('pwa.reminderStreakBody'),
                 url: '/hifz',
               });
               fired.streak = today;
@@ -237,6 +250,33 @@ export default function PWAProvider({ children }: { children: React.ReactNode })
           }
         } catch {
           /* streak reminder must never break the goal reminders */
+        }
+        /* Revision reminder (v1.34, Settings → AI & Personalisation):
+           opt-in, once a day, only when ayahs are due, never in
+           quiet hours. Same local path; no push, no server. */
+        try {
+          const prefs = resolveLearningPrefs(
+            JSON.parse(localStorage.getItem('ili_learning_profile_v1') ?? 'null'));
+          const weak = JSON.parse(localStorage.getItem('ili_coach31_v1') ?? '{}') as
+            Record<string, { due?: number }>;
+          const due = effectiveScheduler(prefs) === 'fsrs'
+            ? dueCount(migrateWeakBook(
+                parseFsrsBook(JSON.parse(localStorage.getItem('ili_fsrs_v1') ?? 'null')),
+                weak, Date.now()), Date.now())
+            : Object.values(weak).filter((e) => (e?.due ?? 0) <= Date.now()).length;
+          if (shouldRemindRevision(prefs, due, now, fired.revision === today)) {
+            navigator.serviceWorker.controller.postMessage({
+              type: 'SHOW_REMINDER',
+              goalId: 'revision',
+              title: translate('pwa.reminderTitle'),
+              body: translate('pwa.reminderRevisionBody'),
+              url: '/hifz',
+            });
+            fired.revision = today;
+            changed = true;
+          }
+        } catch {
+          /* revision reminder must never break the other reminders */
         }
         if (changed) localStorage.setItem(FIRED_KEY, JSON.stringify(fired));
       } catch {
@@ -289,10 +329,16 @@ export default function PWAProvider({ children }: { children: React.ReactNode })
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
-    // Check if already installed
+    // Check if already installed. Inside the packaged Capacitor app
+    // the app IS installed (it came from Play), but the WebView is
+    // not display-mode:standalone and beforeinstallprompt never
+    // fires there — without this, Settings showed an "Install app"
+    // row inside the installed app (v1.9 fix). Harmless on the
+    // website: window.Capacitor is undefined there.
     const isStandalone = window.matchMedia('(display-mode: standalone)').matches
       || (window.navigator as any).standalone === true;
-    setIsInstalled(isStandalone);
+    setIsInstalled(isStandalone || isCapacitorApp());
+    if (isCapacitorApp()) return;
 
     const handleBeforeInstall = (e: Event) => {
       e.preventDefault();
@@ -343,19 +389,19 @@ export default function PWAProvider({ children }: { children: React.ReactNode })
       {showUpdateBanner && (
         <div role="status" className="flex items-center justify-center gap-3 bg-[#102E26] px-4 py-2 text-white">
           <p className="min-w-0 truncate text-xs font-semibold sm:text-sm">
-            Update available
+            {t('pwa.updateAvailable')}
           </p>
           <button
             type="button"
             onClick={refreshToUpdate}
             className="shrink-0 rounded-full bg-[#57D798] px-3 py-1 text-xs font-bold text-[#102E26] hover:brightness-110"
           >
-            Refresh
+            {t('pwa.refresh')}
           </button>
           <button
             type="button"
             onClick={() => setShowUpdateBanner(false)}
-            aria-label="Dismiss update notice"
+            aria-label={t('pwa.dismissUpdate')}
             className="shrink-0 rounded-full px-2 py-1 text-xs font-bold text-white/70 hover:text-white"
           >
             ✕

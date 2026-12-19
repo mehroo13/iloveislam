@@ -1,7 +1,7 @@
 // app/guides/best-hifz-app/page.tsx — SEO guide page (2026-11-30).
 // Original article. The comparison is honest: it names the apps that
 // appear in public "best hifz app" roundups, says plainly where this
-// site wins (free, no sign-up, on-device) and where it does not
+// site wins (on-device) and where it does not
 // (no tajweed checking), and tells the reader to check each app's own
 // listing — prices and features change, so nothing here invents a
 // price or a feature for a competitor.
@@ -24,7 +24,7 @@ import {
 
 const TITLE = 'Best Hifz App — How to Choose a Quran Memorization App';
 const DESCRIPTION =
-  'How to choose the best hifz app: what to compare — price, sign-up, word-by-word checking, tajweed, and revision — and how the free I Love Islam coach compares.';
+  'How to choose the best hifz app: what to compare — word-by-word checking, tajweed, and revision — and how the I Love Islam coach compares.';
 
 export const metadata: Metadata = {
   title: `${TITLE} | I Love Islam`,
@@ -56,11 +56,11 @@ export const metadata: Metadata = {
 const FAQS: Faq[] = [
   {
     q: 'What is the best hifz app?',
-    a: 'It depends on what you need. If you want a free tool with no sign-up that checks your recitation word by word, this site does that in the browser. If you want tajweed checking or a teacher, look for an app that offers it — and check its price and reviews before you commit.',
+    a: 'It depends on what you need. If you want a tool that checks your recitation word by word, this site does that in the browser. If you want tajweed checking or a teacher, look for an app that offers it — and check its price and reviews before you commit.',
   },
   {
-    q: 'Is there a completely free hifz app?',
-    a: 'Yes — this site is free, with no paid tier and no sign-up: the whole Quran, the AI coach, hifz plans, Test Mode and Voice Search. Some other apps are free to download with a paid tier for their full features, so check what is actually free before you choose.',
+    q: 'What does this hifz app include?',
+    a: 'This site includes the whole Quran, the AI coach, hifz plans, Test Mode and Voice Search.',
   },
   {
     q: 'Do hifz apps check tajweed?',
@@ -119,14 +119,14 @@ export default function BestHifzAppGuide() {
             answer is that no single app wins for everyone. What matters is what the app
             checks, what it costs, whether it needs an account, and whether it helps you
             revise, not just learn. This guide explains what to compare, how the best-known
-            hifz apps differ, and where this site — free, no sign-up, with an on-device AI
+            hifz apps differ, and where this site — with an on-device AI
             coach — fits.
           </p>
         </div>
 
         <GuideImage
           src="/optimized/og-image.webp"
-          alt="I Love Islam — a free hifz app in the browser, with an AI coach that checks every word."
+          alt="I Love Islam — a hifz app in the browser, with an AI coach that checks every word."
         />
 
         <div className={card}>
@@ -145,7 +145,7 @@ export default function BestHifzAppGuide() {
         <div className={card}>
           <h2 className={h2}>What to compare before you choose</h2>
           <ol className={ol}>
-            <li><strong className="text-[#111827]">Price.</strong> Is it really free, or free to download with a paid tier? Check what the paid tier unlocks — on this site there is no paid tier at all.</li>
+            <li><strong className="text-[#111827]">Features.</strong> Check which tools are included and whether they match how you practise.</li>
             <li><strong className="text-[#111827]">Sign-up.</strong> Does it work without an account? Everything here works without one; an account only backs up your progress.</li>
             <li><strong className="text-[#111827]">What it checks.</strong> Does it check word accuracy, tajweed, or nothing at all? This site&apos;s coach checks word accuracy only — it does not judge tajweed.</li>
             <li><strong className="text-[#111827]">Revision.</strong> Does it have a revision queue, per-surah strength, or a spaced-repetition system? Learning without revision fades.</li>
@@ -175,7 +175,7 @@ export default function BestHifzAppGuide() {
                 <tr>
                   <td className={td}>I Love Islam (this site)</td>
                   <td className={td}>Browser tool; on-device AI coach checks word accuracy; plans, Test Mode, revision queue, Mushaf</td>
-                  <td className={td}>Free — no paid tier, no sign-up</td>
+                  <td className={td}>Whole Quran and coach included</td>
                 </tr>
                 <tr>
                   <td className={td}>Tarteel</td>
@@ -201,8 +201,7 @@ export default function BestHifzAppGuide() {
             </table>
           </div>
           <p className={p}>
-            The honest difference: this site is the only one of these that is a free website
-            with no account and no paid tier — and it is also the one that is most limited, because
+            The honest difference: this site is the only one of these that is a website — and it is also the one that is most limited, because
             it checks words only and does not check tajweed. If tajweed feedback matters to you,
             an app that checks it, or a teacher, is the better choice — see the{' '}
             <Link href="/guides/tajweed" className={link}>tajweed guide</Link>.
@@ -213,7 +212,7 @@ export default function BestHifzAppGuide() {
           <h2 className={h2}>What this site does differently</h2>
           <ul className={ul}>
             <li><strong className="text-[#111827]">Nothing to install.</strong> It is a website — open it in any browser, on any device, with nothing to download or update.</li>
-            <li><strong className="text-[#111827]">No sign-up, no payment.</strong> The whole Quran, the coach, the plans and Test Mode are free, with no free-trial limit.</li>
+            <li><strong className="text-[#111827]">Whole Quran.</strong> The coach, the plans and Test Mode cover all 114 surahs.</li>
             <li><strong className="text-[#111827]">On-device checking.</strong> Your recitation audio is processed on your device and never uploaded.</li>
             <li><strong className="text-[#111827]">The whole Quran.</strong> All 114 surahs, all 30 juz, all 6,236 ayahs — plus the Mushaf page by page, translations, tafsir and word-by-word meanings.</li>
             <li><strong className="text-[#111827]">Revision built in.</strong> A revision queue, per-surah strength, and a mistake log, so you can see what needs work.</li>
@@ -243,7 +242,7 @@ export default function BestHifzAppGuide() {
         <GuideTakeaways
           items={[
             'Compare price, sign-up, what the app checks, revision tools, and privacy — not just the download count.',
-            'This site is free with no paid tier and no sign-up, and its coach checks word accuracy on-device.',
+            'This site’s coach checks word accuracy on-device.',
             'It does not check tajweed — if that matters to you, choose an app that does, or learn with a teacher.',
             'Try two apps for one short session each, then keep the one whose feedback and revision plan are clearest.',
           ]}

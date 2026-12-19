@@ -1,5 +1,6 @@
 // app/hifz/settings/account/page.tsx — Account & backup detail screen.
 import type { Metadata } from 'next';
+import { Suspense } from 'react';
 import DetailShell from '../DetailShell';
 import AccountSection from '../../components/AccountSection';
 import { SITE_URL } from '../../lib/fetch';
@@ -11,15 +12,15 @@ export const metadata: Metadata = {
   robots: { index: false, follow: true },
 };
 
-export default async function AccountSettingsPage({
-  searchParams,
-}: {
-  searchParams?: Promise<{ auth?: string }>;
-}) {
-  const auth = (await searchParams)?.auth;
+export default function AccountSettingsPage() {
+  // CAPACITOR (static export): the page cannot read ?auth= server-side
+  // — AccountSection reads it client-side via useSearchParams (under
+  // this Suspense boundary).
   return (
     <DetailShell titleKey="rb.set.account">
-      <AccountSection authError={auth === 'link_expired' ? 'link_expired' : null} />
+      <Suspense fallback={null}>
+        <AccountSection />
+      </Suspense>
     </DetailShell>
   );
 }

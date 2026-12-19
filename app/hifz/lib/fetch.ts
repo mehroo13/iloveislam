@@ -9,16 +9,19 @@
 import { API, UPSTREAM_API, TAFSIR_ID, TAFSIR_NAME, TRANSLATIONS, TAFSIRS, KHATTAB_TRANSLATION_ID, type Verse } from '../../quran/lib';
 import { cleanIndopak } from '../../quran/lib';
 import type { HifzSurah } from '../surahs';
+import { validateTafsirResponse } from './tafsir';
 
 export const SITE_URL = 'https://www.iloveislam.life';
 
-/** Visible attribution — spec §9.2, on every hifz page. The default
+/** Licence credits — shown in Settings -> Credits (v1.22: moved
+ *  off every reading page at Mehran's request; kept, not deleted).
+ *  The default
  *  translation is Khattab, The Clear Quran (DEFAULT_TRANSLATION_ID in
  *  progress.ts) — NOT Saheeh International (audit m5: the footer said
  *  Saheeh while every page showed Khattab). Use attributionFor() below
  *  when the reader picked a different translation/tafsir. */
 export const ATTRIBUTION =
-  'Quran text, translation (Dr. Mustafa Khattab, The Clear Quran) and tafsir (Ibn Kathir Abridged) via Quran.com. Recitation recognition by Tilawa (tilawa.dev), CC BY 4.0.';
+  'Quran text, translation (Dr. Mustafa Khattab, The Clear Quran) and tafsir (Ibn Kathir Abridged) via Quran.com. UthmanicHafs and QPC mushaf fonts by KFGQPC via Quran Foundation; surah-names font and mushaf layout data via Quranic Universal Library (QUL) / Quran Foundation; Indo-Pak Nastaleeq font by QuranWBW (Ayman Siddiqui). Recitation recognition by Tilawa (tilawa.dev), CC BY 4.0.';
 
 /** Attribution naming the translation/tafsir actually selected, so the
  *  credit always matches what is on screen. Quran text, translations and
@@ -27,7 +30,7 @@ export const ATTRIBUTION =
 export function attributionFor(translationId = KHATTAB_TRANSLATION_ID, tafsirId: number = TAFSIR_ID): string {
   const tName = TRANSLATIONS.find((t) => t.id === translationId)?.name ?? 'Dr. Mustafa Khattab, The Clear Quran';
   const fName = TAFSIRS.find((t) => t.id === tafsirId)?.name ?? TAFSIR_NAME;
-  return `Quran text, translation (${tName}) and tafsir (${fName}) via Quran.com. Recitation recognition by Tilawa (tilawa.dev), CC BY 4.0.`;
+  return `Quran text, translation (${tName}) and tafsir (${fName}) via Quran.com. UthmanicHafs and QPC mushaf fonts by KFGQPC via Quran Foundation; surah-names font and mushaf layout data via Quranic Universal Library (QUL) / Quran Foundation; Indo-Pak Nastaleeq font by QuranWBW (Ayman Siddiqui). Recitation recognition by Tilawa (tilawa.dev), CC BY 4.0.`;
 }
 
 export interface WordInfo {
@@ -263,6 +266,10 @@ export interface MushafWord {
 
 export interface MushafVerse {
   verse_key: string;
+  /** Full ayah Uthmani text when the payload carries it
+   *  (fields=text_uthmani) — canonical word-identity seeding for
+   *  continuation ayahs (v1.17, lib/reader-words.ts). */
+  text_uthmani?: string;
   juz_number: number;
   /** Hizb (1–60) the verse falls in — for the reader top bar. */
   hizb_number?: number;
@@ -329,8 +336,10 @@ export function isPauseMarkOnly(text: string): boolean {
  *  works (all 20 were verified live to return text for 2:255). */
 export async function fetchTafsir(key: string, tafsirId: number = TAFSIR_ID): Promise<string> {
   const data = await fetchJson(`${UPSTREAM_API}/tafsirs/${tafsirId}/by_ayah/${key}`);
-  const text = String((data as { tafsir?: { text?: string } } | null)?.tafsir?.text ?? '');
-  return text.replace(/<[^>]*>/g, '').replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&nbsp;/g, ' ').trim();
+  // v1.25: never render a tafsir that does not prove it is the
+  // requested tafsir + ayah (group passages accepted) — empty
+  // text, honestly, beats misattributed text.
+  return validateTafsirResponse(data, tafsirId, key)?.text ?? '';
 }
 
 export { TAFSIR_NAME };

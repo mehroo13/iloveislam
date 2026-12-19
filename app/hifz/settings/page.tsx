@@ -1,7 +1,7 @@
-// app/hifz/settings/page.tsx — Settings (spec §22).
+// app/hifz/settings/page.tsx — Settings (v1.32 unified surface:
+// the same ReaderSettings as the dashboard/reader gear).
 import type { Metadata } from 'next';
-import SettingsClient from '../components/SettingsClient';
-import SettingsHeader from '../components/SettingsHeader';
+import SettingsStandalone from '../components/SettingsStandalone';
 import { SITE_URL } from '../lib/fetch';
 
 export const metadata: Metadata = {
@@ -13,12 +13,5 @@ export const metadata: Metadata = {
 };
 
 export default function SettingsPage() {
-  return (
-    <main className="mx-auto max-w-3xl px-4 pb-16 pt-6 sm:pt-8">
-      <SettingsHeader />
-      <div className="mt-6">
-        <SettingsClient />
-      </div>
-    </main>
-  );
+  return <SettingsStandalone />;
 }

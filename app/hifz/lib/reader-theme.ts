@@ -21,13 +21,58 @@
 //     restyle without re-rendering.
 //   * 'auto' resolves through prefers-color-scheme and follows the
 //     system while it is stored (a matchMedia listener re-applies
-//     on change). 'sepia' keeps its own data-theme value (globals.css
-//     has sepia rules); the resolved reader theme reads it as Light.
+//     on change). 'sepia' is its own resolved theme (v1.7, item 35):
+//     it used to read as Light, so the ThemeScreen note reported
+//     "light theme" while sepia was active and the per-theme
+//     theme-color never followed it.
 
 import { loadSettings, saveSettings } from '../progress';
 import { syncPrefsFromStorage } from './i18n';
 
-export type ReaderTheme = 'light' | 'dark';
+export type ReaderTheme = 'light' | 'dark' | 'sepia';
+
+/** Status-bar / theme-color value per resolved theme (v1.7, item
+ *  35/G9): the colour of the page top the status bar sits over —
+ *  light reader bg, dark page, sepia paper. */
+export const THEME_COLORS: Record<ReaderTheme, string> = {
+  light: '#EAF4EC',
+  dark: '#071410',
+  sepia: '#F3E7CB',
+};
+
+/** Keep the <meta name="theme-color"> in step with the resolved
+ *  theme, so the Android status bar follows light/dark/sepia
+ *  (the static viewport export in app/layout.tsx can only carry
+ *  one fixed value). No-op when the meta tag is absent. */
+export function applyThemeColor(theme: ReaderTheme): void {
+  try {
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', THEME_COLORS[theme]);
+  } catch {
+    /* no document — nothing to update */
+  }
+  // v1.8 (items 2/6): the meta tag above does NOT theme the Android
+  // status bar (that is Chrome) — inside the Capacitor app the bar
+  // icons followed the DEVICE night mode, so an in-app dark theme on
+  // a light-mode phone put dark icons on a dark page top (and the
+  // reverse for light/sepia). Drive Capacitor's SystemBars style
+  // from the resolved in-app theme instead: Dark = light icons for
+  // a dark page top, Light = dark icons for light/sepia. Native
+  // only, fire-and-forget; the web build never loads the plugin.
+  try {
+    if (typeof window !== 'undefined' && (window as unknown as { Capacitor?: unknown }).Capacitor) {
+      void import('@capacitor/core')
+        .then(({ SystemBars, SystemBarsStyle }) =>
+          SystemBars.setStyle({
+            style: theme === 'dark' ? SystemBarsStyle.Dark : SystemBarsStyle.Light,
+          }),
+        )
+        .catch(() => undefined);
+    }
+  } catch {
+    /* no window — nothing to style */
+  }
+}
 
 /** What is stored in the settings document. */
 export type StoredTheme = 'light' | 'dark' | 'sepia' | 'auto';
@@ -38,6 +83,7 @@ export const READER_THEME_EVENT = 'ili-theme-change';
 /** Resolve a stored theme to what the reader actually paints. */
 export function resolveStoredTheme(stored: StoredTheme | string | undefined): ReaderTheme {
   if (stored === 'dark') return 'dark';
+  if (stored === 'sepia') return 'sepia';
   if (stored === 'auto' && typeof window !== 'undefined') {
     try {
       if (window.matchMedia('(prefers-color-scheme: dark)').matches) return 'dark';
@@ -97,6 +143,7 @@ export function applyReaderTheme(theme: StoredTheme, persist = true): void {
     } else {
       document.documentElement.removeAttribute('data-theme');
     }
+    applyThemeColor(resolveStoredTheme(theme));
   } catch {
     /* no document (SSR) — the pre-paint script applies it on load */
   }

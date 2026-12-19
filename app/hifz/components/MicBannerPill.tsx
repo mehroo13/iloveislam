@@ -18,6 +18,7 @@
 import type { RefObject } from 'react';
 import MicLiveFeedback from './MicLiveFeedback';
 import type { MicMonitor } from '../lib/mic-monitor';
+import { useT } from '../lib/i18n';
 
 export function IconChevronUp() {
   return (
@@ -65,6 +66,7 @@ export default function MicBannerPill({
   onRetry: () => void;
   onExpand: () => void;
 }) {
+  const t = useT();
   return (
     <div data-testid="mic-banner-pill" className="flex h-10 w-fit max-w-[calc(100vw-2rem)] items-center gap-1.5 rounded-full border border-[#E5E7EB] bg-white px-2 shadow-lg">
       {/* Live dot: red while recording, amber while paused; it pulses
@@ -74,7 +76,7 @@ export default function MicBannerPill({
         className={`h-2.5 w-2.5 shrink-0 rounded-full ${paused ? 'bg-[#D97706]' : 'bg-[#DC2626]'} ${speaking && !paused ? 'animate-pulse' : ''}`}
       />
       <span className="shrink-0 text-[13px] font-bold tabular-nums text-[#1C2420]">
-        {paused ? 'Paused' : timerText}
+        {paused ? t('mic.paused') : timerText}
       </span>
       {/* Compact live level bar — same MicMonitor RMS feed as the full
           panel; it keeps moving while the banner is collapsed. */}
@@ -89,24 +91,24 @@ export default function MicBannerPill({
       <button
         type="button"
         onClick={onPauseResume}
-        aria-label={paused ? 'Resume reciting' : 'Pause reciting'}
-        className="flex min-h-10 shrink-0 items-center justify-center rounded-full px-2 text-[13px] font-bold text-[#1C2420] hover:bg-[#F4F5F7] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
+        aria-label={paused ? t('mic.resumeReciting') : t('mic.pauseReciting')}
+        className="hit-48-40 flex min-h-10 shrink-0 items-center justify-center rounded-full px-2 text-[13px] font-bold text-[#1C2420] hover:bg-[#F4F5F7] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
       >
-        {paused ? 'Resume' : 'Pause'}
+        {paused ? t('mic.resume') : t('mic.pause')}
       </button>
       <button
         type="button"
         onClick={onRetry}
-        aria-label="Retry this take"
-        className="flex min-h-10 shrink-0 items-center justify-center rounded-full px-2 text-[13px] font-bold text-[#1C2420] hover:bg-[#F4F5F7] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
+        aria-label={t('mic.retryTake')}
+        className="hit-48-40 flex min-h-10 shrink-0 items-center justify-center rounded-full px-2 text-[13px] font-bold text-[#1C2420] hover:bg-[#F4F5F7] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
       >
-        Retry
+        {t('common.retry')}
       </button>
       <button
         type="button"
         onClick={onExpand}
-        aria-label="Show mic details"
-        className="flex min-h-10 min-w-10 shrink-0 items-center justify-center rounded-full text-[#1C2420] hover:bg-[#F4F5F7] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
+        aria-label={t('mic.showDetails')}
+        className="hit-48-40 flex min-h-10 min-w-10 shrink-0 items-center justify-center rounded-full text-[#1C2420] hover:bg-[#F4F5F7] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
       >
         <IconChevronUp />
       </button>

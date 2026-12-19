@@ -3,7 +3,7 @@ import type { Metadata } from 'next';
 export const metadata: Metadata = {
   title: 'Terms of Service — I Love Islam | Free Quran Memorization App',
   description:
-    'Read the terms of service for I Love Islam — a free AI Quran memorisation app, provided as-is for educational and personal use.',
+    'Read the terms of service for I Love Islam — an AI Quran memorisation app, provided as-is for educational and personal use.',
   openGraph: {
     title: 'Terms of Service — I Love Islam',
     description: 'Free Quran memorisation app terms of service. All features are provided as-is for educational use.',
@@ -44,7 +44,7 @@ const jsonLd = [
     url: 'https://www.iloveislam.life/terms',
     name: 'Terms of Service — I Love Islam',
     description:
-      'Read the terms of service for I Love Islam — a free AI Quran memorisation app, provided as-is for educational and personal use.',
+      'Read the terms of service for I Love Islam — an AI Quran memorisation app, provided as-is for educational and personal use.',
     inLanguage: 'en',
   },
 ];

@@ -159,7 +159,7 @@ export default function SimilarVerses({
           type="button"
           onClick={() => setOpen((v) => !v)}
           aria-expanded={open}
-          className="min-h-11 rounded-full border border-[#E5E7EB] px-4 py-2 text-sm font-semibold hover:border-[#1FA36B]"
+          className="min-h-11 rounded-full border border-[#E5E7EB] px-4 py-2 text-sm font-semibold hover:border-[#15803D]"
         >
           {open ? t('sim.hide') : t('sim.show')}
         </button>
@@ -199,7 +199,7 @@ export default function SimilarVerses({
                         type="button"
                         onClick={() => void selectPartner(p)}
                         aria-expanded={selected?.key === p.key}
-                        className={`flex w-full flex-wrap items-center gap-2 rounded-xl border px-3 py-2.5 text-left text-sm hover:border-[#1FA36B] ${
+                        className={`flex w-full flex-wrap items-center gap-2 rounded-xl border px-3 py-2.5 text-left text-sm hover:border-[#15803D] ${
                           selected?.key === p.key ? 'border-[#FFB800] bg-[#FFFBF2]' : 'border-[#E5E7EB] bg-[#FFFBF2]'
                         }`}
                       >
@@ -211,7 +211,7 @@ export default function SimilarVerses({
                             ? t('sim.sharesOne')
                             : t('sim.sharesMany').replace('{n}', String(p.phrases.length))}
                         </span>
-                        <span className="ml-auto text-xs font-semibold text-[#1FA36B]">
+                        <span className="ml-auto text-xs font-semibold text-[#15803D]">
                           {selected?.key === p.key ? t('sim.comparing') : t('sim.compare')}
                         </span>
                       </button>
@@ -235,7 +235,7 @@ export default function SimilarVerses({
                 {partnerSurah && (
                   <Link
                     href={`/hifz/${partnerSurah.slug}/${selected.key.replace(':', '-')}`}
-                    className="rounded-full bg-[#102E26] min-h-11 px-4 py-2 text-sm font-semibold text-white hover:bg-[#1FA36B]"
+                    className="rounded-full bg-[#102E26] min-h-11 px-4 py-2 text-sm font-semibold text-white hover:bg-[#15803D]"
                   >
                     {t('sim.openLink').replace('{key}', selected.key)}
                   </Link>
@@ -268,7 +268,7 @@ export default function SimilarVerses({
                         <button
                           type="button"
                           onClick={() => setQuizHidden(false)}
-                          className="mt-3 min-h-11 rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1FA36B]"
+                          className="mt-3 min-h-11 rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#15803D]"
                         >
                           {t('sim.reveal')}
                         </button>

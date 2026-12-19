@@ -4,12 +4,9 @@
 // the Quran.com by_page sweep). ~40 KB of compact strings; the big
 // per-word maps stay server-only.
 //
-// WHY: switching print (above all the v1.12 lines-per-page formats —
-// 847/548/1,890 pages against Madani's 604) must keep the reader at
-// the same AYAH, not the same page number. Keeping the page number
-// was tolerable when editions drifted by ≤6 pages; page 300 of 604
-// is half the Quran, page 300 of 1,890 is a sixth. Convert via the
-// first verse of the current page:
+// WHY: switching print must keep the reader at the same AYAH, not
+// the same page number. Convert via the first verse of the current
+// page:
 //
 //   const target = convertEditionPage(edition, page, id);
 //
@@ -77,3 +74,6 @@ export function convertEditionPage(
   if (!first) return fromPage;
   return editionPageForVerse(toId, first);
 }
+
+/** v1.30 page-connection drills: all page-start verse keys for an edition (our data). */
+export function editionPageStarts(id: MushafEditionId): string[] { return [...(FIRSTS[id] ?? [])]; }

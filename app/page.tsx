@@ -4,18 +4,19 @@
 // first paint already has the real text.
 
 import type { Metadata } from 'next';
+import OpeningScreen from './components/OpeningScreen';
 import ReaderScreen from './hifz/components/ReaderScreen';
 import { fetchReaderPage } from './hifz/lib/reader-page';
 
 export const metadata: Metadata = {
   title: 'Read the Quran — Mushaf Reader | I Love Islam',
   description:
-    'Read the Quran in the Madani Mushaf with tajweed colours. Swipe through all 604 pages — Al-Fatihah to An-Nas. Free, no sign-up.',
+    'Read the Quran in your chosen Mushaf edition with tajweed colours — Al-Fatihah to An-Nas, page by page.',
   alternates: { canonical: 'https://www.iloveislam.life/' },
   openGraph: {
     title: 'Read the Quran — Mushaf Reader | I Love Islam',
     description:
-      'Read the Quran in the Madani Mushaf with tajweed colours. Swipe through all 604 pages. Free, no sign-up.',
+      'Read the Quran in your chosen Mushaf edition with tajweed colours, page by page.',
     url: 'https://www.iloveislam.life/',
     siteName: 'I Love Islam',
     type: 'website',
@@ -34,7 +35,7 @@ export const metadata: Metadata = {
     card: 'summary_large_image',
     title: 'Read the Quran — Mushaf Reader | I Love Islam',
     description:
-      'Read the Quran in the Madani Mushaf with tajweed colours. Swipe through all 604 pages — Al-Fatihah to An-Nas. Free, no sign-up.',
+      'Read the Quran in your chosen Mushaf edition with tajweed colours — Al-Fatihah to An-Nas, page by page.',
     images: ['/optimized/og-image.webp'],
   },
 };
@@ -57,10 +58,19 @@ export default async function HomePage() {
     url: 'https://www.iloveislam.life/',
     inLanguage: 'en',
     description:
-      'Read the whole Quran in the Madani Mushaf — all 114 surahs, all 30 juz, all 604 pages — with an AI recitation coach that checks your recitation word by word. Free, no sign-up.',
+      'Read the whole Quran in your chosen Mushaf edition — all 114 surahs, all 30 juz — with an AI recitation coach that checks your recitation word by word.',
   };
   return (
     <>
+      {/* v1.12 opening screen (packaged app only): Bismillah in
+          Arabic on cream instead of a plain white screen. Only on
+          the home route — the app always launches here, and putting
+          this in the root layout repeated it in all ~7,000 static
+          pages and pushed the AAB over Play's 150 MB cap. The
+          component owns show/hide (v1.11's external opening.js never
+          re-ran on soft navigation back home, so the screen stuck);
+          see app/components/OpeningScreen.tsx. */}
+      <OpeningScreen />
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
@@ -68,17 +78,17 @@ export default async function HomePage() {
       <div className="sr-only">
         <h1>Read the Quran — Mushaf Reader</h1>
         <p>
-          Read the whole Quran in the Madani Mushaf — all 114 surahs, all 30
-          juz, all 604 pages from Al-Fatihah to An-Nas — and memorise it with
+          Read the whole Quran in your chosen Mushaf edition — all 114 surahs, all 30
+          juz, from Al-Fatihah to An-Nas — and memorise it with
           an AI recitation coach that listens and gives instant word-by-word
-          feedback. Free forever, no sign-up.
+          feedback.
         </p>
         <nav aria-label="Site">
           <a href="/hifz">Memorise the Quran — Hifz Hub</a>
-          <a href="/hifz/mushaf">Mushaf Reader — all 604 pages</a>
+          <a href="/hifz/mushaf">Mushaf Reader</a>
           <a href="/guides">Quran memorisation guides</a>
           <a href="/guides/how-to-memorize-the-quran">How to Memorize the Quran</a>
-          <a href="/guides/memorize-quran-online-free">Memorize Quran Online Free</a>
+          <a href="/guides/memorize-quran-online-free">Memorize Quran Online</a>
           <a href="/guides/quran-recitation-checker">Quran Recitation Checker</a>
           <a href="/guides/learn-quran-online">Learn Quran Online</a>
           <a href="/guides/best-hifz-app">Best Hifz App</a>

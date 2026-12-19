@@ -24,6 +24,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
 import {
   getSupabase,
   isCloudConfigured,
@@ -40,7 +41,8 @@ import {
   pushDocs,
   SYNC_DOC_TYPES,
 } from '../lib/sync';
-import { resetUiPrefsToDefaults, useT } from '../lib/i18n';
+import { formatDateTime, resetUiPrefsToDefaults, useT, useUiLocale } from '../lib/i18n';
+import { deleteAllLocalData, personalStorageIsEmpty, wipePersonalLocalStorage, NON_PERSONAL_MODEL_KEYS } from '../lib/store';
 
 type View = 'intro' | 'signup' | 'login';
 
@@ -48,7 +50,12 @@ type View = 'intro' | 'signup' | 'login';
 // magic-link code fails (expired / already used / invalid): the link
 // failed, so say so plainly and point at requesting a new one below.
 export default function AccountSection({ authError }: { authError?: string | null }) {
+  // CAPACITOR (packaged app, static export): the server page no longer
+  // passes ?auth= as a prop, so read it client-side.
+  const sp = useSearchParams();
+  const effAuthError = authError ?? (sp.get('auth') === 'link_expired' ? 'link_expired' : null);
   const t = useT();
+  const locale = useUiLocale();
   const configured = isCloudConfigured();
   const [email, setEmail] = useState<string | null>(null);
   const [view, setView] = useState<View>('intro');
@@ -82,14 +89,14 @@ export default function AccountSection({ authError }: { authError?: string | nul
         if (result.ok) {
           setMsg(
             result.merged
-              ? 'Signed in. Your progress on this device was merged with your account backup — nothing was lost.'
-              : 'Signed in. Your progress on this device is now backed up to your account.',
+              ? t('auth.signedInMerged')
+              : t('auth.signedInBackedUp'),
           );
           refreshLastSynced();
         } else {
           // Never claim a backup that did not happen: the progress is
           // safe on this device, and "Back up now" retries the upload.
-          setErr('Could not back up your progress just now — it is safe on this device. Tap “Back up now” to retry.');
+          setErr(t('auth.backupFailed'));
         }
       }
     };
@@ -103,14 +110,14 @@ export default function AccountSection({ authError }: { authError?: string | nul
       alive = false;
       subscription.unsubscribe();
     };
-  }, [configured, refreshLastSynced]);
+  }, [configured, refreshLastSynced, t]);
 
   const submitAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     setErr(null);
     setMsg(null);
     if (!formEmail.trim()) {
-      setErr('Enter your email address.');
+      setErr(t('auth.enterEmail'));
       return;
     }
     setBusy(true);
@@ -118,12 +125,12 @@ export default function AccountSection({ authError }: { authError?: string | nul
       if (useMagicLink) {
         const r = await signInWithMagicLink(formEmail);
         if (!r.ok) setErr(r.error);
-        else setMsg('Check your email — we sent you a sign-in link. Open it on this device.');
+        else setMsg(t('auth.checkEmailLink'));
         return;
       }
       if (view === 'signup') {
         if (password.length < 6) {
-          setErr('Use a password of at least 6 characters.');
+          setErr(t('auth.passwordShort'));
           return;
         }
         const r = await signUpWithPassword(formEmail, password);
@@ -132,15 +139,15 @@ export default function AccountSection({ authError }: { authError?: string | nul
           return;
         }
         if (r.needsEmailConfirmation) {
-          setMsg('Account created. Check your email to confirm it — then your progress on this device will be backed up.');
+          setMsg(t('auth.createdConfirm'));
         } else {
           // No backup claim here: the session watcher runs the migration
           // right after sign-up and reports the real outcome.
-          setMsg('Account created. Backing up your progress on this device…');
+          setMsg(t('auth.createdBackingUp'));
         }
       } else {
         if (!password) {
-          setErr('Enter your password.');
+          setErr(t('auth.enterPassword'));
           return;
         }
         const r = await signInWithPassword(formEmail, password);
@@ -157,15 +164,15 @@ export default function AccountSection({ authError }: { authError?: string | nul
     try {
       const pulled = await pullAndMerge();
       if (!pulled.ok) {
-        setErr('Could not reach the backup server. Your progress is still safe on this device.');
+        setErr(t('auth.serverUnreachable'));
         return;
       }
       const pushed = await pushDocs(SYNC_DOC_TYPES);
       if (pushed) {
-        setMsg('Backed up just now.');
+        setMsg(t('auth.backedUpNow'));
         refreshLastSynced();
       } else {
-        setErr('Could not reach the backup server. Your progress is still safe on this device.');
+        setErr(t('auth.serverUnreachable'));
       }
     } finally {
       setBusy(false);
@@ -176,32 +183,31 @@ export default function AccountSection({ authError }: { authError?: string | nul
     await signOut();
     migratedFor.current = null;
     setEmail(null);
-    setMsg('Signed out. Your progress stays on this device.');
+    setMsg(t('auth.signedOut'));
     refreshLastSynced();
   };
 
-  const doDeleteLocalOnly = () => {
+  const doDeleteLocalOnly = async () => {
     if (
       !window.confirm(
-        'Delete ALL your Hifz progress, mistakes, goals and settings on this device? This cannot be undone. Export a backup file first if you want a copy.' +
-          (email ? '\n\nYou are signed in — your cloud backup stays, and you can sign back in later to restore it. You will be signed out now so the empty device does not overwrite your backup.' : ''),
+        t('auth.deleteLocalConfirm') +
+          (email ? '\n\n' + t('auth.deleteLocalConfirmCloud') : ''),
       )
     ) {
       return;
     }
     try {
-      for (const k of Object.keys(localStorage)) {
-        if (k.startsWith('ili_') || k.startsWith('quran_bookmarks')) localStorage.removeItem(k);
-      }
-      if (typeof indexedDB !== 'undefined') {
-        indexedDB.deleteDatabase('ili-hifz');
-        indexedDB.deleteDatabase('ili-hifz-outbox');
+      wipePersonalLocalStorage(localStorage);
+      const wiped = await deleteAllLocalData();
+      if (!wiped || !personalStorageIsEmpty(localStorage, NON_PERSONAL_MODEL_KEYS)) {
+        setErr(t('auth.deleteFailed'));
+        return;
       }
       resetUiPrefsToDefaults();
       if (email) void signOut().then(() => setEmail(null));
-      setMsg('Everything on this device was deleted. Reload the page to start fresh.');
+      setMsg(t('auth.deletedLocal'));
     } catch {
-      setErr('Delete failed — browser storage is unavailable.');
+      setErr(t('auth.deleteFailed'));
     }
   };
 
@@ -220,22 +226,29 @@ export default function AccountSection({ authError }: { authError?: string | nul
         return;
       }
       // Cloud account gone — wipe the local copy in the same flow.
+      let localWiped = false;
       try {
-        for (const k of Object.keys(localStorage)) {
-          if (k.startsWith('ili_') || k.startsWith('quran_bookmarks')) localStorage.removeItem(k);
-        }
-        if (typeof indexedDB !== 'undefined') {
-          indexedDB.deleteDatabase('ili-hifz');
-          indexedDB.deleteDatabase('ili-hifz-outbox');
-        }
+        wipePersonalLocalStorage(localStorage);
+        localWiped = await deleteAllLocalData()
+          && personalStorageIsEmpty(localStorage, NON_PERSONAL_MODEL_KEYS);
       } catch {
-        /* local wipe failure is reported, not fatal to the account delete */
+        localWiped = false;
+      }
+      if (!localWiped) {
+        // Cloud account is gone; say plainly the local wipe did not
+        // verify instead of claiming a complete deletion.
+        resetUiPrefsToDefaults();
+        migratedFor.current = null;
+        setEmail(null);
+        setConfirmDelete(false);
+        setErr(t('auth.deleteFailed'));
+        return;
       }
       resetUiPrefsToDefaults();
       migratedFor.current = null;
       setEmail(null);
       setConfirmDelete(false);
-      setMsg('Your account and its cloud backup were deleted, and your progress on this device was deleted too.');
+      setMsg(t('auth.deletedAccount'));
     } finally {
       setBusy(false);
     }
@@ -243,14 +256,14 @@ export default function AccountSection({ authError }: { authError?: string | nul
 
   return (
     <section aria-labelledby="account-heading" className="rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-sm sm:p-6">
-      <h2 id="account-heading" className="text-lg font-bold text-[#102E26]">Account &amp; backup</h2>
+      <h2 id="account-heading" className="text-lg font-bold text-[#102E26]">{t('auth.heading')}</h2>
 
       {msg && (
-        <p role="status" className="mt-3 rounded-xl border border-[#E5E7EB] bg-[#E4FFF2] px-4 py-3 text-sm font-semibold text-[#1FA36B]">
+        <p role="status" className="mt-3 rounded-xl border border-[#E5E7EB] bg-[#E4FFF2] px-4 py-3 text-sm font-semibold text-[#15803D]">
           {msg}
         </p>
       )}
-      {authError === 'link_expired' && !email && (
+      {effAuthError === 'link_expired' && !email && (
         <p role="alert" className="mt-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-700">
           {t('auth.linkExpired')}
         </p>
@@ -264,14 +277,10 @@ export default function AccountSection({ authError }: { authError?: string | nul
       {!configured && (
         <div className="mt-3">
           <p className="text-sm leading-relaxed text-[#5b6b62]">
-            <strong className="text-[#102E26]">You are using the app as a guest.</strong> Everything works
-            without an account, and your memorisation progress, bookmarks, goals and settings are saved
-            only on this device. If you clear browser data or lose this device, they are gone.
+            <strong className="text-[#102E26]">{t('auth.guestStrong')}</strong> {t('auth.guestNoCloud')}
           </p>
           <p className="mt-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm leading-relaxed text-[#7a5b00]">
-            Cloud backup is not set up yet, so accounts are not available right now. Your progress is
-            still safe on this device — use “Export progress” below to keep a backup file you can
-            restore from. Nothing is uploaded anywhere.
+            {t('auth.cloudNotSetup')}
           </p>
         </div>
       )}
@@ -279,17 +288,15 @@ export default function AccountSection({ authError }: { authError?: string | nul
       {configured && !email && (
         <div className="mt-3">
           <p className="text-sm leading-relaxed text-[#5b6b62]">
-            <strong className="text-[#102E26]">You are using the app as a guest.</strong> Everything works
-            without an account, and your progress stays only on this device. An optional account adds:
+            <strong className="text-[#102E26]">{t('auth.guestStrong')}</strong> {t('auth.guestAdds')}
           </p>
           <ul className="mt-2 list-disc space-y-1 ps-5 text-sm leading-relaxed text-[#5b6b62]">
-            <li>Save your progress online, so it survives losing or changing phones.</li>
-            <li>Synchronise across devices — memorise on your phone, continue on your tablet.</li>
-            <li>Back up your memorisation history, goals, bookmarks and preferences.</li>
+            <li>{t('auth.addSave')}</li>
+            <li>{t('auth.addSync')}</li>
+            <li>{t('auth.addBackup')}</li>
           </ul>
           <p className="mt-2 text-sm leading-relaxed text-[#5b6b62]">
-            No Quran feature ever needs an account. Your voice is checked on your device and is never
-            uploaded, with or without an account.
+            {t('auth.noAccountNeeded')}
           </p>
 
           {view === 'intro' && (
@@ -297,16 +304,16 @@ export default function AccountSection({ authError }: { authError?: string | nul
               <button
                 type="button"
                 onClick={() => { setView('signup'); setErr(null); setMsg(null); }}
-                className="min-h-11 rounded-full bg-[#102E26] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#1FA36B]"
+                className="min-h-11 rounded-full bg-[#102E26] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#15803D]"
               >
-                Create an account
+                {t('auth.createAccount')}
               </button>
               <button
                 type="button"
                 onClick={() => { setView('login'); setErr(null); setMsg(null); }}
                 className="min-h-11 rounded-full border border-[#102E26] px-5 py-2.5 text-sm font-semibold text-[#102E26] hover:bg-[#E4FFF2]"
               >
-                Log in
+                {t('auth.logIn')}
               </button>
             </div>
           )}
@@ -314,16 +321,16 @@ export default function AccountSection({ authError }: { authError?: string | nul
           {view !== 'intro' && (
             <form onSubmit={submitAuth} className="mt-4 space-y-3">
               <p className="text-sm font-semibold text-[#102E26]">
-                {view === 'signup' ? 'Create an account' : 'Log in'}
+                {view === 'signup' ? t('auth.signUpTitle') : t('auth.logInTitle')}
                 {' — '}
                 <span className="font-normal text-[#5b6b62]">
                   {view === 'signup'
-                    ? 'your progress on this device will be backed up into it. Cancelling changes nothing.'
-                    : 'your progress on this device will be merged with your backup — never deleted.'}
+                    ? t('auth.signUpNote')
+                    : t('auth.logInNote')}
                 </span>
               </p>
               <label className="block text-sm font-semibold">
-                Email address
+                {t('auth.emailAddress')}
                 <input
                   type="email"
                   autoComplete="email"
@@ -335,14 +342,14 @@ export default function AccountSection({ authError }: { authError?: string | nul
               </label>
               {!useMagicLink && (
                 <label className="block text-sm font-semibold">
-                  Password
+                  {t('auth.password')}
                   <input
                     type="password"
                     autoComplete={view === 'signup' ? 'new-password' : 'current-password'}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     className="mt-1 block w-full max-w-sm rounded-lg border border-[#E5E7EB] bg-[#FFFBF2] px-3 py-2.5 text-sm font-normal"
-                    placeholder="At least 6 characters"
+                    placeholder={t('auth.passwordPlaceholder')}
                   />
                 </label>
               )}
@@ -352,31 +359,31 @@ export default function AccountSection({ authError }: { authError?: string | nul
                   checked={useMagicLink}
                   onChange={(e) => setUseMagicLink(e.target.checked)}
                 />
-                Email me a sign-in link instead of using a password
+                {t('auth.magicLinkLabel')}
               </label>
               <div className="flex flex-wrap gap-2">
                 <button
                   type="submit"
                   disabled={busy}
-                  className="min-h-11 rounded-full bg-[#102E26] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#1FA36B] disabled:opacity-50"
+                  className="min-h-11 rounded-full bg-[#102E26] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#15803D] disabled:opacity-50"
                 >
-                  {busy ? 'Please wait…' : useMagicLink ? 'Email me a sign-in link' : view === 'signup' ? 'Create account' : 'Log in'}
+                  {busy ? t('auth.pleaseWait') : useMagicLink ? t('auth.emailMeLink') : view === 'signup' ? t('auth.signUpTitle') : t('auth.logIn')}
                 </button>
                 <button
                   type="button"
                   onClick={() => { setView('intro'); setErr(null); setMsg(null); }}
                   className="min-h-11 rounded-full border border-[#E5E7EB] px-5 py-2.5 text-sm font-semibold text-[#102E26]"
                 >
-                  Cancel
+                  {t('common.cancel')}
                 </button>
               </div>
               <p className="text-xs leading-relaxed text-[#5b6b62]">
                 {view === 'signup' ? (
-                  <>Already have an account?{' '}
-                    <button type="button" className="font-semibold underline" onClick={() => setView('login')}>Log in instead</button> — your progress here will be merged in.</>
+                  <>{t('auth.haveAccount')}{' '}
+                    <button type="button" className="font-semibold underline" onClick={() => setView('login')}>{t('auth.logInInstead')}</button> — {t('auth.mergedIn')}</>
                 ) : (
-                  <>No account yet?{' '}
-                    <button type="button" className="font-semibold underline" onClick={() => setView('signup')}>Create one</button> — it takes a minute.</>
+                  <>{t('auth.noAccount')}{' '}
+                    <button type="button" className="font-semibold underline" onClick={() => setView('signup')}>{t('auth.createOne')}</button> — {t('auth.takesMinute')}</>
                 )}
               </p>
             </form>
@@ -387,43 +394,42 @@ export default function AccountSection({ authError }: { authError?: string | nul
       {configured && email && (
         <div className="mt-3">
           <p className="text-sm leading-relaxed text-[#5b6b62]">
-            Signed in as <strong className="text-[#102E26]">{email}</strong>. Your progress is backed up
-            to your account and synchronised across your devices. It also stays on this device.
+            {t('auth.signedInAs')} <strong className="text-[#102E26]">{email}</strong>. {t('auth.signedInNote')}
           </p>
           <p className="mt-1 text-sm text-[#5b6b62]">
             {lastSynced
-              ? `Last backed up: ${new Date(lastSynced).toLocaleString()}.`
-              : 'Not backed up yet on this device.'}
+              ? t('auth.lastBackedUp').replace('{date}', formatDateTime(new Date(lastSynced), locale))
+              : t('auth.notBackedUp')}
           </p>
           <div className="mt-4 flex flex-wrap gap-2">
             <button
               type="button"
               onClick={doSyncNow}
               disabled={busy}
-              className="min-h-11 rounded-full bg-[#102E26] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#1FA36B] disabled:opacity-50"
+              className="min-h-11 rounded-full bg-[#102E26] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#15803D] disabled:opacity-50"
             >
-              {busy ? 'Please wait…' : 'Back up now'}
+              {busy ? t('auth.pleaseWait') : t('auth.backUpNow')}
             </button>
             <button
               type="button"
               onClick={doSignOut}
               className="min-h-11 rounded-full border border-[#102E26] px-5 py-2.5 text-sm font-semibold text-[#102E26] hover:bg-[#E4FFF2]"
             >
-              Sign out
+              {t('auth.signOut')}
             </button>
           </div>
           <p className="mt-2 text-xs leading-relaxed text-[#5b6b62]">
-            Signing out stops syncing and leaves your progress on this device. It never deletes your cloud backup.
+            {t('auth.signOutNote')}
           </p>
           <div className="mt-4 border-t border-[#E5E7EB] pt-4">
-            <p className="text-sm font-semibold text-[#102E26]">Delete your data</p>
+            <p className="text-sm font-semibold text-[#102E26]">{t('auth.deleteData')}</p>
             <div className="mt-2 flex flex-wrap gap-2">
               <button
                 type="button"
                 onClick={doDeleteLocalOnly}
                 className="min-h-11 rounded-full border border-red-700 px-5 py-2.5 text-sm font-semibold text-red-700 hover:bg-red-50"
               >
-                Delete progress on this device
+                {t('auth.deleteLocal')}
               </button>
               <button
                 type="button"
@@ -431,12 +437,12 @@ export default function AccountSection({ authError }: { authError?: string | nul
                 disabled={busy}
                 className="min-h-11 rounded-full border border-red-700 bg-red-700 px-5 py-2.5 text-sm font-semibold text-white hover:bg-red-800 disabled:opacity-50"
               >
-                {confirmDelete ? 'Tap again to confirm — delete my account and cloud backup' : 'Delete my account'}
+                {confirmDelete ? t('auth.deleteAccountConfirm') : t('auth.deleteAccount')}
               </button>
             </div>
             {confirmDelete && (
               <p role="alert" className="mt-2 text-sm font-semibold text-red-700">
-                This deletes your account, your cloud backup and your progress on this device. It cannot be undone.
+                {t('auth.deleteWarning')}
               </p>
             )}
           </div>

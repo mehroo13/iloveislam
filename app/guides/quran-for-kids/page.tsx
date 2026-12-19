@@ -22,7 +22,7 @@ import {
 
 const TITLE = 'Quran for Kids — How Children Can Learn & Memorize the Quran';
 const DESCRIPTION =
-  'How children can start learning and memorizing the Quran: short surahs, small daily steps, listening and reciting together, and a routine that sticks. Free, no sign-up.';
+  'How children can start learning and memorizing the Quran: short surahs, small daily steps, listening and reciting together, and a routine that sticks. ';
 
 export const metadata: Metadata = {
   title: `${TITLE} | I Love Islam`,
@@ -66,7 +66,7 @@ const FAQS: Faq[] = [
   },
   {
     q: 'Is this site safe for children to use?',
-    a: 'Yes. There is nothing to install and no sign-up, no ads are shown, and no personal data is collected. Recitation audio is processed on the child’s device and never uploaded. A parent should still sit with a young child — the coach listens, but it is not a teacher.',
+    a: 'Yes. No personal data is collected by the coach. Recitation audio is processed on the child’s device and never uploaded. A parent should still sit with a young child — the coach listens, but it is not a teacher.',
   },
   {
     q: 'Does my child need a teacher, or is the website enough?',
@@ -118,7 +118,7 @@ export default function QuranForKidsGuide() {
             This guide explains how children can start learning and memorizing the Quran: which
             surahs to begin with, how long a session should be, how to use listening and the
             AI coach together, and how parents can keep the habit going without turning it
-            into a chore. Everything here is free, with no sign-up.
+            into a chore. Everything here is ready to use.
           </p>
         </div>
 

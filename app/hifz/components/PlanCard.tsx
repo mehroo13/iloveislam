@@ -1,6 +1,6 @@
 // app/hifz/components/PlanCard.tsx — memorisation plan cards (spec §5.2).
 // Client component: "Start this plan" writes the active plan to localStorage.
-// Every plan is free — 7-day, 30-day and the Juz Amma 90-day plan.
+// Plans include 7-day, 30-day and the Juz Amma 90-day plan.
 //
 // Plans + Challenges rebuild (2026-12-05): every day shows a tick once
 // its ayahs are 'learning' or better (computed from the progress the
@@ -58,24 +58,24 @@ function DayList({
         const done = progress !== null && isPlanDayDone(plan, d.day, progress.ayahs);
         return (
           <li key={d.day} className="flex items-baseline gap-2 text-sm">
-            <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#E4FFF2] text-xs font-bold text-[#1FA36B]">
+            <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#E4FFF2] text-xs font-bold text-[#15803D]">
               {d.day}
             </span>
-            <span className={d.isReview ? 'font-semibold text-[#1FA36B]' : ''}>
+            <span className={d.isReview ? 'font-semibold text-[#15803D]' : ''}>
               {d.label}
               {/* P5: the label already starts with "Review —", so the
                   old " · Review" suffix just duplicated it. */}
               {d.isReview && !/^review/i.test(d.label) ? ` · ${t('common.review')}` : ''}
             </span>
             {done && (
-              <span className="shrink-0 font-bold text-[#1FA36B]" aria-label={t('plan.dayDone')}>
+              <span className="shrink-0 font-bold text-[#15803D]" aria-label={t('plan.dayDone')}>
                 ✓
               </span>
             )}
             {linkSlug && (
               <Link
                 href={`/hifz/recite?surah=${linkSlug}&ayah=${linkAyah ?? 1}&from=${encodeURIComponent(from)}`}
-                className="ml-auto inline-block shrink-0 py-1 text-xs font-semibold text-[#1FA36B] underline"
+                className="btn-t ml-auto shrink-0 text-sm"
               >
                 {t('common.recite')}
               </Link>
@@ -135,7 +135,7 @@ export default function PlanCard({
       saveProgress(next);
       setStarted(true);
       setConfirming(false);
-      const n = getStorageNotice();
+      const n0 = getStorageNotice(); const n = n0 ? t(n0) : null;
       if (n) setNotice(n);
     } catch {
       setNotice(t('plan.saveFailed'));
@@ -175,7 +175,7 @@ export default function PlanCard({
       </p>
       <DayList plan={plan} surahSlug={surahSlug} from={from} progress={progress} />
       {isActive && today !== null && !started && (
-        <p className="mt-3 rounded-lg bg-[#E4FFF2] px-3 py-2 text-sm font-semibold text-[#1FA36B]">
+        <p className="mt-3 rounded-lg bg-[#E4FFF2] px-3 py-2 text-sm font-semibold text-[#15803D]">
           ✓ {t('plan.isActive').replace('{day}', String(today))}
         </p>
       )}
@@ -183,11 +183,11 @@ export default function PlanCard({
         <button
           type="button"
           onClick={requestStart}
-          className="rounded-full bg-[#102E26] px-5 py-2 text-sm font-semibold text-white hover:bg-[#1FA36B] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1FA36B] min-h-11"
+          className="rounded-full bg-[#102E26] px-5 py-2 text-sm font-semibold text-white hover:bg-[#15803D] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D] min-h-11"
         >
           {t('plan.start')}
         </button>
-        <Link href="/hifz/my-progress" className="inline-block py-1 text-sm font-semibold text-[#1FA36B] underline">
+        <Link href="/hifz/my-progress" className="btn-t -ml-3">
           {t('plan.seeProgress')}
         </Link>
       </div>
@@ -200,14 +200,14 @@ export default function PlanCard({
             <button
               type="button"
               onClick={doStart}
-              className="min-h-11 rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1FA36B]"
+              className="min-h-11 rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#15803D]"
             >
               {t('plan.replaceIt')}
             </button>
             <button
               type="button"
               onClick={() => setConfirming(false)}
-              className="min-h-11 rounded-full border border-[#E5E7EB] px-4 py-2 text-sm font-semibold hover:border-[#1FA36B]"
+              className="min-h-11 rounded-full border border-[#E5E7EB] px-4 py-2 text-sm font-semibold hover:border-[#15803D]"
             >
               {t('plan.keepMine')}
             </button>
@@ -293,7 +293,7 @@ export function YourPlanCard({ onViewPlan }: { onViewPlan?: (resolved: ResolvedA
         <p className="mt-2 text-sm text-[#5b6b62]">
           {t('plan.todayAyahs')}: {day.label}
           {done && (
-            <span className="ml-2 font-bold text-[#1FA36B]" aria-label={t('plan.dayDone')}>
+            <span className="ml-2 font-bold text-[#15803D]" aria-label={t('plan.dayDone')}>
               ✓ {t('plan.dayDone')}
             </span>
           )}
@@ -303,7 +303,7 @@ export function YourPlanCard({ onViewPlan }: { onViewPlan?: (resolved: ResolvedA
         {reciteSlug && (
           <Link
             href={`/hifz/recite?surah=${reciteSlug}&ayah=${reciteAyah}&from=plans`}
-            className="inline-flex min-h-11 items-center justify-center rounded-full bg-[#102E26] px-5 py-2 text-sm font-semibold text-white hover:bg-[#1FA36B]"
+            className="inline-flex min-h-11 items-center justify-center rounded-full bg-[#102E26] px-5 py-2 text-sm font-semibold text-white hover:bg-[#15803D]"
           >
             {t('common.recite')}
           </Link>
@@ -312,12 +312,12 @@ export function YourPlanCard({ onViewPlan }: { onViewPlan?: (resolved: ResolvedA
           <button
             type="button"
             onClick={() => onViewPlan(resolved)}
-            className="inline-flex min-h-11 items-center justify-center rounded-full border border-[#E5E7EB] px-5 py-2 text-sm font-semibold hover:border-[#1FA36B]"
+            className="inline-flex min-h-11 items-center justify-center rounded-full border border-[#E5E7EB] px-5 py-2 text-sm font-semibold hover:border-[#15803D]"
           >
             {t('plan.viewPlan')}
           </button>
         )}
-        <Link href="/hifz/my-progress" className="inline-flex min-h-11 items-center justify-center py-1 text-sm font-semibold text-[#1FA36B] underline">
+        <Link href="/hifz/my-progress" className="inline-flex min-h-11 items-center justify-center py-1 text-sm font-semibold text-[#15803D] underline">
           {t('plan.seeProgress')}
         </Link>
       </div>

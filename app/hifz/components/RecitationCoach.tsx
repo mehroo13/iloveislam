@@ -66,15 +66,18 @@ import { useT } from '../lib/i18n';
 import { AdaptiveVad } from '../lib/vad';
 import { MicMonitor } from '../lib/mic-monitor';
 import { encodeWavPcm16 } from '../lib/pcm-wav';
-import { micProblemForError, MIC_LOAD_ERROR, MIC_START_ERROR, micProblemMessage } from '../lib/mic-permission';
+import { micProblemForError, micStartError, micProblemMessage, startMicWithOneRetry } from '../lib/mic-permission';
 import { saveSessionAudio } from '../lib/store';
 import { recordCoachSession } from '../lib/session-records';
 import { recordingFileName, type SharedRecording } from './ShareAudio';
 import MicLiveFeedback from './MicLiveFeedback';
+import { StudioBar, readStudioPrefs, readWeakBook, WEAK_BOOK_KEY } from './RecitationStudio';
+import { rememberTake } from '../lib/recitation-studio';
 import MicBannerPill, { IconChevronDown } from './MicBannerPill';
-import MicDevicePicker from './MicDevicePicker';
+import { useModalFocus } from './SharedSheets';
 import SileroVadIndicator, { useSileroVadTake } from './SileroVadIndicator';
 import TakeReplay, { regionsForWords } from './TakeReplay';
+import { readEngineTierChoice } from '../lib/engine-tier';
 import {
   engineSupport,
   engineWarmupState,
@@ -84,7 +87,6 @@ import {
   SILENT_DBFS,
   stageLabel,
   warmWebModule,
-  type EngineLoadProgress,
   type PreparedMicCapture,
   type RecitationEngine,
   type RecitationSession,
@@ -92,6 +94,18 @@ import {
   type StartSessionOptions,
   type WordEvent,
 } from '../lib/tilawa';
+import {
+  TakeGuard,
+  broadcastMicLiveState,
+  claimSessionId,
+  createLoadProgressTracker,
+  describeLoadError,
+  clearLegacyMicFlags,
+  stopStageLabel,
+  type AggregatedLoadProgress,
+  type StopStage,
+} from '../lib/mic-state';
+import { setMicBackHandler, useModalBackHandler } from './HifzShared';
 
 /** One Quran.com audio segment: [wordIndex0, wordPosition1, startMs, endMs]. */
 export type AudioSegment = [number, number, number, number];
@@ -171,15 +185,17 @@ type EngineState = 'idle' | 'loading' | 'ready' | 'failed' | 'unsupported';
 /**
  * Mic states: idle → requesting (permission prompt is up) → recording
  * (mic connected; "Listening" until the VAD confirms a voice, then
- * "Voice detected") → checking (processing the recitation) → idle
- * (result) / denied / unavailable.
+ * "Voice detected") → checking (processing the recitation) → idle.
+ * A denial returns to idle with the error shown (v1.8 items 1+5 —
+ * never persisted, never terminal; the next tap asks again).
+ * 'unavailable' is the non-denial failure state, also re-tappable.
  */
-type MicState = 'idle' | 'requesting' | 'recording' | 'checking' | 'denied' | 'unavailable';
+type MicState = 'idle' | 'requesting' | 'recording' | 'checking' | 'unavailable';
 
 interface FeedbackWord {
   key: string;
   display: string;
-  status: 'correct' | 'missed' | 'wrong' | 'not-reached' | 'uncertain';
+  status: 'correct' | 'missed' | 'wrong' | 'extra' | 'not-reached' | 'uncertain' | 'self-corrected';
   /** True when the checker CONFIRMED this word (reliable); false when the tracker simply never observed it. */
   confirmed: boolean;
   /** REF (Uthmani spoken) 0-based ranks this display word realises — usually one; two on a merge, and the same rank as a sibling display word on a split. Persist the REF word, never the display word. */
@@ -190,10 +206,6 @@ interface FeedbackWord {
 
 function wordKey(surah: number, ayah: number, word: number): string {
   return `${surah}:${ayah}:${word}`;
-}
-
-function clamp01(n: number): number {
-  return Math.max(0, Math.min(1, n));
 }
 
 /** Id for a coach session — also the key of its stored audio, when the
@@ -216,15 +228,18 @@ function newSessionId(): string {
  * reader names the same failure the same way; the copy here is the
  * coach's own. `nextStep` is shown under the error.
  */
-function micErrorFor(err: unknown): { state: 'denied' | 'unavailable'; message: string; nextStep: string } {
-  const { problem, nextStep } = micProblemForError(err);
+function micErrorFor(err: unknown): { denied: boolean; message: string; nextStep: string } {
+  const { problem, nextStep, detail } = micProblemForError(err);
   // Phase 4: the message is the shared one-wording copy
   // (lib/mic-permission.ts) — the reader and the diagnostics engine
   // test name the same failure the same way.
+  // v1.9: the technical name rides in parentheses at the end of the
+  // next-step line (e.g. "(NotReadableError)") — a failure always
+  // names itself, never a bare generic message.
   return {
-    state: problem === 'denied' ? 'denied' : 'unavailable',
+    denied: problem === 'denied',
     message: micProblemMessage(problem),
-    nextStep,
+    nextStep: detail.short ? `${nextStep} (${detail.short})` : nextStep,
   };
 }
 
@@ -366,13 +381,45 @@ export default function RecitationCoach({
 
   // Engine + mic state.
   const [engineState, setEngineState] = useState<EngineState>('idle');
-  const [engineLoadProgress, setEngineLoadProgress] = useState<EngineLoadProgress | null>(null);
+  // v1.7 (B-7/B-8): the aggregated load progress — per-stage
+  // fractions combined into one overall fraction that never
+  // decreases, plus the real tier size label and the lite-downgrade
+  // flag from the loader contract (lib/mic-state.ts tracker).
+  const [engineLoadProgress, setEngineLoadProgress] = useState<AggregatedLoadProgress | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  // The recovery action for the load failure (B-15): retry /
+  // clear-cache / free-space / check-connection — rendered as the
+  // button under the mapped copy.
+  const [loadErrorAction, setLoadErrorAction] = useState<'retry' | 'clear-cache' | 'free-space' | 'check-connection' | 'retry-later' | null>(null);
   // Raw engine-load failure detail (stage + message) for diagnosis —
   // the user-facing copy in loadError stays generic; this is shown
   // verbatim in small text under it (2026-12-01).
   const [loadErrorDetail, setLoadErrorDetail] = useState<string | null>(null);
   const [micState, setMicState] = useState<MicState>('idle');
+  /**
+   * v1.7 (C1/C23): ONE shared take model. `micState` is the single
+   * live state — `recording` below is derived from it, never a
+   * second ref — and `takeGuardRef` stamps every take with a
+   * generation id. Async continuations check isCurrent() before
+   * touching state, so a stale start/stop/timer can never mutate a
+   * newer take. `micStateRef` is the ref mirror for callbacks and
+   * the Back handler (same pattern as the reader's setMic).
+   */
+  const micStateRef = useRef<MicState>('idle');
+  const takeGuardRef = useRef(new TakeGuard());
+  /** Which stop phase the UI is in while micState === 'checking':
+   *  'flushing' (draining live inference) vs 'refining'
+   *  (post-stop re-analysis) — D-03 split label + Cancel target. */
+  const [stopStage, setStopStage] = useState<StopStage | null>(null);
+  // D-03 (v1.7): the take's length at stop time, captured once in
+  // state — the render label needs it to say "first minute" for
+  // takes over 60 s, and reading Date.now()/refs during render is
+  // an impure render (react-hooks lint).
+  const [stopTakeMs, setStopTakeMs] = useState<number | null>(null);
+  /** True when the LAST take attempt was denied (this session only,
+   *  never persisted — v1.8 item 1). Chooses the Settings-path line
+   *  under the error; cleared on the next tap and on success. */
+  const [micDenied, setMicDenied] = useState(false);
   /**
    * True while startRecording is building the session (mic round 2,
    * Job 1): the synchronous ~6 s first-session construction on a
@@ -412,6 +459,16 @@ export default function RecitationCoach({
     sileroDetachRef.current = silero.detach;
     sileroAttachRef.current = silero.attach;
   });
+  // v1.7 (C1/C23): keep the ref mirror of micState fresh every
+  // render — callbacks and the Back handler read the ref, never a
+  // stale closure, and never a second isRecording value.
+  useEffect(() => {
+    micStateRef.current = micState;
+  });
+  // v1.9: hide the AdMob banner while a take is live.
+  useEffect(() => {
+    broadcastMicLiveState(micState);
+  }, [micState]);
   /** This take's recording as a replayable WAV blob (Phase 2), or
    * null when there is none — see takeAudioNote for why. */
   const [takeAudio, setTakeAudio] = useState<SharedRecording | null>(null);
@@ -427,8 +484,10 @@ export default function RecitationCoach({
   const [online, setOnline] = useState<boolean>(() => (typeof navigator === 'undefined' ? true : navigator.onLine));
 
   // Feedback.
-  const [liveWords, setLiveWords] = useState<Record<string, 'correct' | 'wrong' | 'missed' | 'uncertain'>>({});
+  const [liveWords, setLiveWords] = useState<Record<string, 'correct' | 'wrong' | 'missed' | 'extra' | 'uncertain' | 'self-corrected' | 'provisional' | 'tracking'>>({});
   const [result, setResult] = useState<SessionResult | null>(null);
+  const studioHelpRef = useRef<Set<string>>(new Set());
+  const detectMistakesCacheRef=useRef(true); const coachHintPosRef=useRef(0);
   const [feedbackWords, setFeedbackWords] = useState<FeedbackWord[]>([]);
   const [pendingFix, setPendingFix] = useState(false);
   // Word playback (tap a missed word to hear just that word).
@@ -483,6 +542,26 @@ export default function RecitationCoach({
   const sessionIdRef = useRef<string | null>(null);
   const startInFlightRef = useRef(false);
   const stallTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** D-10 (v1.7): the in-flight stop promise — a second stop (or a
+   *  page change, or Back) awaits the same stop instead of running
+   *  the whole post-block twice. Cleared in stopRecording's finally. */
+  const stopInFlightRef = useRef<Promise<void> | null>(null);
+  /** D-01/D-03 (v1.7): cancels the post-stop re-analysis (the Cancel
+   *  button on "Checking…"). Aborting never touches the live drain
+   *  — the live result is still returned. */
+  const stopAbortRef = useRef<AbortController | null>(null);
+  /** Per-load progress aggregator (B-7): one tracker per load, reset
+   *  in loadEngineNow so a retry starts the bar at 0. */
+  const loadProgressTrackerRef = useRef(createLoadProgressTracker());
+  /** Recurring silent-input check (C9, v1.7): the 2.5 s stall timer
+   *  only fires once near take start — this re-checks the live
+   *  health every 2 s for the whole take. */
+  const silenceIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  /** The live take's stream, for track.onended / devicechange
+   *  handling (C9, v1.7). Set when the take starts, cleared on end. */
+  const liveStreamRef = useRef<MediaStream | null>(null);
+  /** True when the live mic track ended mid-take (C9). */
+  const [micDeviceLost, setMicDeviceLost] = useState(false);
   const mistakeSoundKeysRef = useRef(new Set<string>());
   const voiceDetectedRef = useRef(false);
   const vadSpeakingRef = useRef(false);
@@ -555,7 +634,8 @@ export default function RecitationCoach({
       return;
     }
     stopAudio();
-    audio.src = `${AUDIO_BASE}${current.audioUrl}`;
+    // v1.6 FIX 5 — a bundled pack path is local; never prefix it.
+    audio.src = current.audioUrl.startsWith('/') ? current.audioUrl : `${AUDIO_BASE}${current.audioUrl}`;
     // Reference audio plays at the Listen speed (Settings → Listening).
     audio.playbackRate = readListenSpeed();
     setPlaying(true);
@@ -730,6 +810,9 @@ export default function RecitationCoach({
     setEngineState('loading');
     setLoadError(null);
     setLoadErrorDetail(null);
+    setLoadErrorAction(null);
+    // B-7 (v1.7): one tracker per load — a retry restarts the bar.
+    loadProgressTrackerRef.current.reset();
     setEngineLoadProgress(null);
     // Last load stage, for the failure log below. A per-invocation
     // local (not a ref): the onProgress closure writes it, so the
@@ -737,14 +820,19 @@ export default function RecitationCoach({
     let lastStage: string | null = null;
     try {
       const engine = await loadEngine({
-        // Lite, not auto/full: measured 2026-11-21, the 68 MB full model
-        // scores IDENTICALLY to the 25 MB lite model on clean recitation
-        // and is slower to download and run.
-        tier: 'lite',
+        // Lite by default (Mehran, 2026-12-14, reversing the
+        // 2026-12-10 full default): bundled, offline at once, same
+        // A/B scores. Full only when explicitly chosen in Settings.
+        // 'auto' is never used.
+        tier: readEngineTierChoice(),
         signal: abort.signal,
         onProgress: (p) => {
           lastStage = p.stage;
-          setEngineLoadProgress(p);
+          // B-7/B-8 (v1.7): the loader contract already carries
+          // stageFraction / overallFraction (never decreasing),
+          // tier, tierLabel and downgraded — the tracker honours
+          // those and only computes a fallback when they are absent.
+          setEngineLoadProgress(loadProgressTrackerRef.current.update(p));
         },
       });
       // Cancelled while loading (the Cancel button): the shared
@@ -757,6 +845,15 @@ export default function RecitationCoach({
         return;
       }
       engineRef.current = engine;
+      // B-5 (v1.7): the engine reports its real tier — when a
+      // user-chosen full download failed and bundled lite is serving, the
+      // last progress event already carries downgraded: true; keep
+      // it visible after 'ready' so the notice below can render.
+      if (engine.downgraded) {
+        setEngineLoadProgress((prev) =>
+          prev ? { ...prev, downgraded: true, tier: engine.effectiveTier } : prev,
+        );
+      }
       // Mic round 2, Job 1: the warm-up race is gone — loadEngine()
       // chains warmupSession() BEFORE resolving, so 'ready' means
       // the first real session starts fast. No setTimeout race here
@@ -764,23 +861,27 @@ export default function RecitationCoach({
       // the pending-tap effect).
       setEngineState('ready');
     } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
+      if ((err instanceof DOMException && err.name === 'AbortError') || (err instanceof Error && err.name === 'AbortError')) {
         setEngineState('idle');
         setEngineLoadProgress(null);
         return;
       }
-      // The old code discarded `err` entirely, so a load failure was
-      // undiagnosable (2026-12-01): log the real error with the stage
-      // it died at, and keep it visible under the generic message.
-      const stage = lastStage ?? 'unknown';
+      // B-15 (v1.7): the loader classifies the failure (stage +
+      // kind) — map it to the headline and the recovery action that
+      // actually fixes it, instead of one generic "check your
+      // connection" for every failure. The stage comes from the
+      // error itself, never from the last progress event (B-7).
+      const stage = (err as { stage?: unknown })?.stage ?? lastStage ?? 'unknown';
       const detail =
         err instanceof Error
           ? `${err.name}: ${err.message}`
           : `stage=${stage} ${String(err)}`;
       console.error('[RecitationCoach] engine load failed', { stage, error: err });
       setEngineState('failed');
-      setLoadError(MIC_LOAD_ERROR);
-      setLoadErrorDetail(`Load failed at stage "${stage}": ${detail}`);
+      const mapped = describeLoadError(err);
+      setLoadError(mapped.title);
+      setLoadErrorAction(mapped.action);
+      setLoadErrorDetail(t('mic.load.failedStage').replace('{stage}', String(stage)).replace('{detail}', detail));
       // The take this load was for is dead: drop its pending start
       // and release the capture its tap prepared (a retry tap
       // prepares fresh, in its own gesture).
@@ -822,6 +923,16 @@ export default function RecitationCoach({
        * verified. The take simply does not move the streak.
        */
       uncertainOnly?: boolean;
+      /**
+       * D-06 (v1.7): the take stopped before every word of the
+       * passage was reached. Same treatment as uncertainOnly —
+       * minutes still count and confirmed mistakes are still logged,
+       * but the attempt records NEITHER as correct NOR as a miss:
+       * the ayah's correct streak is untouched (neither advanced
+       * nor reset) and earlier mistakes are NOT cleared on evidence
+       * that never covered the whole ayah.
+       */
+      partial?: boolean;
       mistakes: {
         surah: number;
         ayah: number;
@@ -835,7 +946,7 @@ export default function RecitationCoach({
     }) => {
       if (!current) return;
       let progress = loadProgress();
-      if (!opts.uncertainOnly) {
+      if (!opts.uncertainOnly && !opts.partial) {
         progress = markAttempt(
           progress,
           current.surah,
@@ -864,7 +975,12 @@ export default function RecitationCoach({
       // mistakes corrected (history kept, flagged fixed, no longer a
       // weak spot) — including the case where there are no new mistakes.
       // Never on an uncertain-only take: the words were never verified.
-      if (opts.allCorrect && !opts.uncertainOnly) {
+      // Never on a partial take either (D-06): a take that never
+      // reached every word cannot certify the ayah's earlier mistakes
+      // fixed. (allCorrect is already false on a partial take; the
+      // explicit !opts.partial keeps the rule visible at this
+      // recording point instead of implied.)
+      if (opts.allCorrect && !opts.uncertainOnly && !opts.partial) {
         const log = markMistakesCorrected(loadMistakes(), current.surah, current.ayah);
         saveMistakes(log);
       }
@@ -887,6 +1003,15 @@ export default function RecitationCoach({
     }
     monitorRef.current = null;
     setMonitor(null);
+    // C24 (v1.7): the monitor, the silence re-check and the live
+    // stream all end with the take, in the same teardown finally —
+    // every exit path (success, error, cancel, unmount) runs this.
+    if (silenceIntervalRef.current) {
+      clearInterval(silenceIntervalRef.current);
+      silenceIntervalRef.current = null;
+    }
+    liveStreamRef.current = null;
+    setMicDeviceLost(false);
     // The silence hint ends with the take (stop / abort / retry).
     sileroDetachRef.current();
   }, []);
@@ -944,6 +1069,8 @@ export default function RecitationCoach({
     stopAudio();
     setMicError(null);
     setMicErrorNext(null);
+    setMicDenied(false);
+    setMicDeviceLost(false);
     setAudioStalled(false);
     setSilentInput(false);
     setVoiceDetected(false);
@@ -974,7 +1101,8 @@ export default function RecitationCoach({
         prepared = engine.prepareMicrophone();
       } catch (err) {
         const mapped = micErrorFor(err);
-        setMicState(mapped.state);
+        setMicDenied(mapped.denied);
+        setMicState(mapped.denied ? 'idle' : 'unavailable');
         setMicError(mapped.message);
         setMicErrorNext(mapped.nextStep);
         return;
@@ -986,33 +1114,44 @@ export default function RecitationCoach({
     // created in the gesture above, so awaiting the old take's abort
     // here is safe.
     await abortLiveSession();
+    // C1/C23 (v1.7): stamp this take's generation — every async
+    // continuation below checks isCurrent() before touching state,
+    // so a stale start can never install a monitor or light words
+    // on a newer take.
+    const generation = takeGuardRef.current.next();
     sessionIdRef.current = newSessionId();
     const expected = [
       { surah: current.surah, ayah: current.ayah, text: current.text, uthmaniText: current.uthmaniText },
     ];
     // The options object is built first so the call itself can be
     // guarded on one line (see below).
+    studioHelpRef.current = new Set(); coachHintPosRef.current=0; try{detectMistakesCacheRef.current=loadSettings().detectMistakes!==false;}catch{}
     const sessionOpts: StartSessionOptions = {
+      coachMode: readStudioPrefs().mode,
+      // Explicit start ayah (the ayah being practised) so the
+      // scoring floor is anchored, never inferred.
+      startAyah: { surah: current.surah, ayah: current.ayah },
+      helpKeys: studioHelpRef.current,
+      verifySecond: readStudioPrefs().verify,
       surah,
       fromAyah: current.ayah,
       toAyah: current.ayah,
       expected,
       onWord: (e: WordEvent) => {
-        if (e.status === 'not-reached') return; // live events are only correct/wrong/missed/uncertain
+        if (e.status === 'not-reached') return; // live events are correct/wrong/missed/extra/uncertain/self-corrected/provisional/withdrawn
         // Detection off (Settings → Recitation): follow-along only —
         // the live red flags never appear; only confirmed correct
         // words light up green.
-        if (e.status !== 'correct') {
-          try {
-            if (loadSettings().detectMistakes === false) return;
-          } catch {
-            /* settings unreadable — flag as usual */
-          }
+        if (e.status !== 'correct' && e.status !== 'self-corrected' && e.status !== 'withdrawn' && e.status !== 'tracking') {
+          if (!detectMistakesCacheRef.current) return; // v1.30 cached, no parse in hot path
         }
+        if(e.status==='correct'||e.status==='self-corrected') coachHintPosRef.current=e.word;
         // Phase 1: an 'uncertain' word (checker flagged, then doubted)
         // lights amber live — never red, never a mistake sound.
-        const liveStatus: 'correct' | 'wrong' | 'missed' | 'uncertain' =
-          e.status === 'correct' ? 'correct' : e.status === 'wrong' ? 'wrong' : e.status === 'uncertain' ? 'uncertain' : 'missed';
+        const liveStatus: 'correct' | 'wrong' | 'missed' | 'extra' | 'uncertain' | 'self-corrected' | 'provisional' | 'tracking' =
+          e.status === 'correct' || e.status === 'self-corrected' || e.status === 'wrong' || e.status === 'missed' || e.status === 'extra' || e.status === 'uncertain' || e.status === 'provisional' || e.status === 'tracking'
+            ? e.status
+            : 'missed';
         // Live keys are DISPLAY ranks: the engine speaks REF, so
         // translate through the adapter's displayIndex (or, on a
         // split/merge with no 1:1 partner, the whole partner set) —
@@ -1023,6 +1162,15 @@ export default function RecitationCoach({
             ? [e.displayIndex]
             : displayRanksForRef(e.word - 1);
         setLiveWords((prev) => {
+          // v1.17: withdrawn un-lights; identical repeats keep the
+          // same object so React does not re-render the ayah.
+          if (e.status === 'withdrawn') {
+            if (!displayRanks.some((d) => prev[wordKey(e.surah, e.ayah, d + 1)] !== undefined)) return prev;
+            const next = { ...prev };
+            for (const d of displayRanks) delete next[wordKey(e.surah, e.ayah, d + 1)];
+            return next;
+          }
+          if (displayRanks.every((d) => prev[wordKey(e.surah, e.ayah, d + 1)] === liveStatus)) return prev;
           const next = { ...prev };
           for (const d of displayRanks) next[wordKey(e.surah, e.ayah, d + 1)] = liveStatus;
           return next;
@@ -1030,8 +1178,8 @@ export default function RecitationCoach({
         // Mistake Feedback (Settings → Mistake Feedback): one sound +
         // vibration per newly flagged word, not per re-emitted event.
         // Uncertain words are never definite mistakes: no sound.
-        if (e.status === 'wrong' || e.status === 'missed') {
-          const k = wordKey(e.surah, e.ayah, displayRanks[0] + 1);
+        if (e.status === 'wrong' || e.status === 'missed' || e.status === 'extra') {
+          const k = e.feedbackGroup ?? wordKey(e.surah, e.ayah, displayRanks[0] + 1);
           if (!mistakeSoundKeysRef.current.has(k)) {
             mistakeSoundKeysRef.current.add(k);
             playMistakeFeedback();
@@ -1088,7 +1236,7 @@ export default function RecitationCoach({
       prepared.release();
       console.error('[RecitationCoach] startSession failed', err);
       setMicState('unavailable');
-      setMicError(MIC_START_ERROR);
+      setMicError(micStartError());
       return;
     }
     setPreparingSession(false);
@@ -1096,17 +1244,40 @@ export default function RecitationCoach({
     try {
       // listen() takes ownership of `prepared` — on failure it releases
       // the capture itself, so the coach must NOT release it here.
-      await session.startMic(prepared);
+      // v1.9: a transient capture-open failure (NotReadableError /
+      // AbortError) retries ONCE with a fresh prepare before any
+      // error is shown; `prepared` is re-pointed at whichever
+      // capture actually started. Denied / not-found never retry.
+      prepared = await startMicWithOneRetry(
+        (capture) => session.startMic(capture),
+        prepared,
+        () => engine.prepareMicrophone(),
+      );
     } catch (err) {
       startInFlightRef.current = false;
       sessionRef.current = null;
       session.dispose();
       const mapped = micErrorFor(err);
-      setMicState(mapped.state);
+      // v1.8 (items 1+5): denial is shown once, never persisted, and
+      // the mic returns to idle — the next tap asks again.
+      setMicDenied(mapped.denied);
+      setMicState(mapped.denied ? 'idle' : 'unavailable');
       setMicError(mapped.message);
       setMicErrorNext(mapped.nextStep);
       return;
     }
+    // C1 (v1.7): a newer take started while this one was starting —
+    // abandon this one without touching the newer take's state.
+    if (!takeGuardRef.current.isCurrent(generation)) {
+      startInFlightRef.current = false;
+      sessionRef.current = null;
+      void session.abort().catch(() => undefined);
+      return;
+    }
+    // The mic opened: a past denial no longer applies, and any
+    // legacy v1.7 flag is cleared for good.
+    setMicDenied(false);
+    clearLegacyMicFlags();
     startInFlightRef.current = false;
     setMicState('recording');
     setLiveWords({});
@@ -1116,9 +1287,24 @@ export default function RecitationCoach({
     // take still works, just without the live panel.
     try {
       const stream = await prepared.stream;
+      // C12 (v1.7): the monitor is built after an await — if the
+      // take moved on meanwhile, destroy the just-built monitor
+      // instead of installing a never-destroyed one.
+      if (!takeGuardRef.current.isCurrent(generation)) {
+        void session.abort().catch(() => undefined);
+        return;
+      }
       const live = new MicMonitor(stream, prepared.context);
       monitorRef.current = live;
       setMonitor(live);
+      // C9 (v1.7): device loss mid-take — the track ending (headset
+      // unplugged) flags the take instead of recording silence.
+      liveStreamRef.current = stream;
+      for (const track of stream.getAudioTracks()) {
+        track.onended = () => {
+          if (takeGuardRef.current.isCurrent(generation)) setMicDeviceLost(true);
+        };
+      }
     } catch {
       monitorRef.current = null;
       setMonitor(null);
@@ -1153,9 +1339,43 @@ export default function RecitationCoach({
         setSilentInput(true);
       }
     }, 2500);
+    // C9 (v1.7): the stall timer above fires once, near take start —
+    // re-check the live health every 2 s for the whole take, so a
+    // headset unplugged (or a mic muted) mid-take warns instead of
+    // recording silence to the end. Paused takes are skipped, and a
+    // live track ending is reported by track.onended above.
+    if (silenceIntervalRef.current) clearInterval(silenceIntervalRef.current);
+    silenceIntervalRef.current = setInterval(() => {
+      if (!takeGuardRef.current.isCurrent(generation)) return;
+      const s = sessionRef.current;
+      if (!s || s.paused) return;
+      const health = s.getAudioHealth();
+      if (health.silentInput) setSilentInput(true);
+      const tracks = liveStreamRef.current?.getAudioTracks() ?? [];
+      if (tracks.length > 0 && tracks.every((t) => t.readyState === 'ended')) {
+        setMicDeviceLost(true);
+      }
+    }, 2000);
   }, [current, surah, settings, stopAudio, abortLiveSession, displayRanksForRef]);
 
   const stopRecording = useCallback(async () => {
+    // D-10 (v1.7): one stop per take — a second stop (double-tap,
+    // page change, Back) awaits the in-flight stop instead of
+    // running the whole post-block (and save) twice.
+    if (stopInFlightRef.current) {
+      await stopInFlightRef.current;
+      return;
+    }
+    let releaseStopGate!: () => void;
+    const stopGate = new Promise<void>((resolve) => {
+      releaseStopGate = resolve;
+    });
+    stopInFlightRef.current = stopGate;
+    // The generation stamped at take start (C1): a stop that
+    // finishes after the user moved on must not write its result,
+    // feedback or session onto the new screen.
+    const generation = takeGuardRef.current.current;
+    try {
     const session = sessionRef.current;
     if (!session || !current) return;
     if (timerRef.current) {
@@ -1175,8 +1395,42 @@ export default function RecitationCoach({
     // after session.stop() (Phase 2).
     let pendingRecording: SharedRecording | null = null;
     setMicState('checking');
-    const res = await session.stop();
-    sessionRef.current = null;
+    setStopTakeMs(Date.now() - recordingStartRef.current);
+    // D-02/C6 (v1.7): the stop is guarded — a rejecting
+    // session.stop() used to strand micState at 'checking' forever
+    // with no error and no retry. On failure the take ends in
+    // 'unavailable' with honest copy instead.
+    // D-01/D-03 (v1.7): the stop reports its two stages and the
+    // re-analysis is cancellable via stopAbortRef (Cancel button).
+    const stopAbort = new AbortController();
+    stopAbortRef.current = stopAbort;
+    let res: SessionResult;
+    try {
+      res = await session.stop({
+        signal: stopAbort.signal,
+        onStage: (stage) => {
+          setStopStage(stage);
+        },
+      });
+    } catch (err) {
+      console.error('[RecitationCoach] stop failed', err);
+      if (sessionRef.current === session) sessionRef.current = null;
+      setStopStage(null);
+      if (takeGuardRef.current.isCurrent(generation)) {
+        setMicState('unavailable');
+        setMicError('The check could not finish. Your recitation was not scored — try the mic again.');
+        setMicErrorNext(null);
+      }
+      return;
+    } finally {
+      if (stopAbortRef.current === stopAbort) stopAbortRef.current = null;
+    }
+    // D-10 (v1.7): only the current take may clear the session ref
+    // or reset the mic state — a newer take owns them now.
+    const stillCurrent = takeGuardRef.current.isCurrent(generation);
+    if (sessionRef.current === session) sessionRef.current = null;
+    if (!stillCurrent) return;
+    setStopStage(null);
     setMicState('idle');
     setVoiceDetected(false);
     voiceDetectedRef.current = false;
@@ -1188,6 +1442,15 @@ export default function RecitationCoach({
     setFramesSeen(0);
     levelCountRef.current = 0;
     setResult(res);
+    // v1.29 weak-ayah spaced revision (follow/unclear excluded inside).
+    try {
+      if (loadSettings().detectMistakes !== false) {
+        localStorage.setItem(WEAK_BOOK_KEY, JSON.stringify(rememberTake(readWeakBook(), {
+          words: res.words as never, peeked, followOnly: res.followOnly,
+          unclear: res.unclear, reachedCount: res.reachedCount,
+        }, Date.now())));
+      }
+    } catch { /* best-effort */ }
 
     // Take replay (Phase 2): the adapter recorded the take as PCM
     // via the worklet tap — the old MediaRecorder path emitted zero
@@ -1213,12 +1476,12 @@ export default function RecitationCoach({
         }
       } else {
         setTakeAudio(null);
-        setTakeAudioNote('No audio was captured for this take, so there is nothing to replay.');
+        setTakeAudioNote(t('coach.noAudioTake'));
       }
     } catch {
       /* recording unavailable — reciting still counts */
       setTakeAudio(null);
-      setTakeAudioNote('No audio was captured for this take, so there is nothing to replay.');
+      setTakeAudioNote(t('coach.noAudioTake'));
     }
 
     const resWordsByRef = new Map(res.words.map((rw) => [rw.word, rw]));
@@ -1230,7 +1493,8 @@ export default function RecitationCoach({
     // only words whose final status is wrong/missed count as confirmed.
     const confirmedKeys = new Set<string>();
     for (const m of res.mistakes) {
-      if (resWordsByRef.get(m.location.word)?.status === 'uncertain') continue;
+      const finalStatus = resWordsByRef.get(m.location.word)?.status;
+      if (finalStatus === 'uncertain' || finalStatus === 'self-corrected') continue;
       for (const d of displayRanksForRef(m.location.word - 1)) {
         confirmedKeys.add(wordKey(m.location.surah, m.location.ayah, d + 1));
       }
@@ -1246,15 +1510,15 @@ export default function RecitationCoach({
     // Phase 1: 'uncertain' ranks between 'correct' and 'missed' — a
     // word the checker doubted is not definitely right, but it is not
     // a definite mistake either.
-    const statusRank = (s: FeedbackWord['status']): number =>
-      s === 'wrong' ? 4 : s === 'missed' ? 3 : s === 'uncertain' ? 2 : s === 'correct' ? 1 : 0;
+    const statusRank = (s: FeedbackWord['status'] | 'provisional' | 'withdrawn'): number =>
+      s === 'wrong' ? 4 : s === 'missed' ? 3 : s === 'uncertain' ? 2 : s === 'correct' || s === 'self-corrected' ? 1 : 0;
     const feedback: FeedbackWord[] = [];
     for (const w of words) {
       const refRanks = refRanksForDisplay(w.engineIndex);
       let status: FeedbackWord['status'] = 'not-reached';
       for (const r of refRanks) {
         const found = resWordsByRef.get(r + 1);
-        if (found && statusRank(found.status) > statusRank(status)) status = found.status;
+        if (found && found.status !== 'provisional' && found.status !== 'withdrawn' && found.status !== 'tracking' && statusRank(found.status) > statusRank(status)) status = found.status;
       }
       feedback.push({
         key: wordKey(current.surah, current.ayah, w.engineIndex + 1),
@@ -1268,15 +1532,25 @@ export default function RecitationCoach({
     setFeedbackWords(feedback);
     setPhase('feedback');
 
-    const missedWords = feedback.filter((w) => w.status === 'missed' || w.status === 'wrong');
+    const missedWords = feedback.filter((w) => w.status === 'missed' || w.status === 'wrong' || w.status === 'extra');
     const uncertainWords = feedback.filter((w) => w.status === 'uncertain');
+    // D-06 (v1.7) — THE SCORING RULE: a take counts as clean ONLY
+    // when EVERY word of the passage was reached. 'not-reached' words
+    // are words the take never got to (early stop) — the reached
+    // words may all be correct, but the ayah was never fully
+    // recited, so the take is partial, not clean. An uncertain word
+    // still counts as reached (the tracker observed it, the checker
+    // doubted it) — uncertainty is handled by uncertainOnly below,
+    // not by this predicate.
+    const complete =
+      feedback.length > 0 && feedback.every((w) => w.status !== 'not-reached');
     // Phase 1: an uncertain word is not a mistake, so it does not
     // block allCorrect by itself — but the take is not recorded as a
     // clean 'correct' either (see persistAttempt's uncertainOnly: the
     // streak does not move on evidence the checker doubted).
     const allCorrect =
-      !peeked && !res.unclear && missedWords.length === 0 && res.reachedCount > 0 &&
-      feedback.every((w) => w.status === 'correct' || w.status === 'not-reached' || w.status === 'uncertain');
+      complete && !peeked && !res.unclear && missedWords.length === 0 && res.reachedCount > 0 &&
+      feedback.every((w) => w.status === 'correct' || w.status === 'self-corrected' || w.status === 'uncertain');
     const minutes = Math.max(res.durationMs / 60000, 0.1);
     // Mistake detection, read fresh (Settings → Recitation): off means
     // the take is follow-along only, whatever the engine flagged.
@@ -1286,7 +1560,7 @@ export default function RecitationCoach({
     } catch {
       /* settings unreadable — judge as usual */
     }
-    if (!detectMistakes) {
+    if (!detectMistakes || res.followOnly || res.words.some((w) => w.helped)) {
       // Follow-along: highlight only, no judgement — count the minutes,
       // never log a mistake or touch the streak.
       let p = loadProgress();
@@ -1308,6 +1582,10 @@ export default function RecitationCoach({
       // counts its minutes but moves neither the streak nor the
       // corrected-mistakes list (see persistAttempt).
       uncertainOnly: uncertainWords.length > 0 && missedWords.length === 0 && !peeked,
+      // D-06: an early-stop take is partial — its minutes count and
+      // its confirmed mistakes are logged, but it moves neither the
+      // streak nor the corrected-mistakes list (see persistAttempt).
+      partial: !complete,
       // Stage 5 (§10/§11): each mistake carries its word position and
       // the checker's own class. Recognition uncertainty is never logged
       // as a mistake: only CONFIRMED checker events reach here (Phase 1:
@@ -1370,9 +1648,12 @@ export default function RecitationCoach({
     // Session record + persisted audio. Accuracy is the REAL measured
     // accuracy from this session's result (correct / reached words),
     // never a formula derived from the mistake log.
+    // D-04/D-10 (v1.7): one record per take id — a re-entered stop
+    // claims the id once; the repeat saves neither audio nor record.
     const sessionId = sessionIdRef.current ?? newSessionId();
+    const firstSave = claimSessionId(sessionId);
     let audioId: string | undefined;
-    if (pendingRecording && settings?.saveAudio === true) {
+    if (firstSave && pendingRecording && settings?.saveAudio === true) {
       const saved = await saveSessionAudio(sessionId, pendingRecording.blob, {
         date: new Date().toISOString(),
         rangeLabel,
@@ -1383,16 +1664,31 @@ export default function RecitationCoach({
         audioId = sessionId;
       }
     }
-    recordCoachSession({
-      id: sessionId,
-      date: new Date().toISOString(),
-      range: rangeLabel,
-      surah: surahName,
-      durationSec: Math.round(res.durationMs / 1000),
-      accuracy: res.reachedCount > 0 ? (res.correctCount / res.reachedCount) * 100 : 0,
-      mistakes: missedWords.length,
-      ...(audioId ? { audioId } : {}),
-    });
+    if (firstSave) {
+      recordCoachSession({
+        id: sessionId,
+        date: new Date().toISOString(),
+        range: rangeLabel,
+        surah: surahName,
+        durationSec: Math.round(res.durationMs / 1000),
+        accuracy: res.reachedCount > 0 ? (res.correctCount / res.reachedCount) * 100 : 0,
+        mistakes: missedWords.length,
+        // D-06: coverage — a partial take records how far it got, so
+        // history never presents "1 of 7 words, all correct" as a
+        // clean take. reached = words whose status is not 'not-reached'.
+        reachedWords: feedback.filter((w) => w.status !== 'not-reached').length,
+        totalWords: feedback.length,
+        complete,
+        ...(audioId ? { audioId } : {}),
+      });
+    }
+    } finally {
+      // D-10 (v1.7): the stop gate always clears — even on a failed
+      // stop or an early return — so the next stop is never stuck
+      // behind a settled gate.
+      if (stopInFlightRef.current === stopGate) stopInFlightRef.current = null;
+      releaseStopGate();
+    }
   }, [current, words, surah, surahName, rangeLabel, peeked, persistAttempt, settings, refRanksForDisplay, displayRanksForRef, clearLiveMonitor]);
 
   /** Pause the live take (Phase 2): suspends the adapter's
@@ -1435,7 +1731,7 @@ export default function RecitationCoach({
     // needs only the web module (warmed at mount — no model
     // download), so the AudioContext is created + resumed and
     // getUserMedia starts while the gesture is fresh, even on a cold
-    // first tap when the 25 MB model still has to download. The old
+    // first tap while the model is still loading. The old
     // order awaited the engine load first and prepared in the
     // pending-start effect seconds later, outside the gesture — the
     // context stayed suspended and zero frames reached the model
@@ -1514,12 +1810,26 @@ export default function RecitationCoach({
   // Mic round 2, Job 1: the shared engine is refcounted, not unloaded
   // — releaseEngine() drops this screen's ref; the engine itself
   // lives until pagehide so the next screen starts warm.
+  // C4/C24 (v1.7): the teardown runs in one place — invalidate the
+  // take generation (an in-flight startMic aborts itself on its next
+  // generation check instead of starting a take on an unmounted
+  // screen), cancel the load and any in-flight re-analysis, release
+  // the prepared capture, destroy the monitor, and dispose the
+  // session. Nothing live survives the screen.
   useEffect(() => {
+    // Capture the guard object (not its .current) for the cleanup —
+    // reading takeGuardRef.current inside the cleanup is a stale-ref
+    // lint warning and the guard itself never changes identity.
+    const guard = takeGuardRef.current;
     return () => {
+      guard.invalidate();
       if (timerRef.current) clearInterval(timerRef.current);
       if (stallTimerRef.current) clearTimeout(stallTimerRef.current);
+      if (silenceIntervalRef.current) clearInterval(silenceIntervalRef.current);
       startInFlightRef.current = false;
       pendingStartRef.current = false;
+      loadAbortRef.current?.abort();
+      stopAbortRef.current?.abort();
       preparedCaptureRef.current?.release();
       preparedCaptureRef.current = null;
       try {
@@ -1528,13 +1838,122 @@ export default function RecitationCoach({
         /* already destroyed */
       }
       monitorRef.current = null;
-      sessionRef.current?.dispose();
+      const s = sessionRef.current;
       sessionRef.current = null;
+      if (s) {
+        void s.abort().catch(() => undefined);
+        s.dispose();
+      }
       engineRef.current = null;
       releaseEngine();
       stopAudio();
     };
   }, [stopAudio]);
+
+  // C4/C10 (v1.7): system Back during a live take stops the take
+  // first and stays — it never exits the app or navigates away with
+  // a live mic and no UI. During 'checking' Back cancels the
+  // re-check (the live result stands). While the engine is still
+  // loading with a prepared capture, Back cancels the load and
+  // releases the capture. Otherwise Back behaves as normal.
+  const stopRecordingRef = useRef<() => Promise<void>>(async () => undefined);
+  const cancelLoadRef = useRef<() => void>(() => undefined);
+  const micBackHandlerRef = useRef<() => boolean>(() => false);
+  // v1.8 (item 6): state the previous Back already acted on (watchdog).
+  const micBackWatchRef = useRef<string | null>(null);
+  // Ref mirrors are assigned in an effect, not during render (the
+  // react-hooks ref rule): the effect runs after every render, so
+  // the mirrors are fresh before any Back press can use them.
+  useEffect(() => {
+    stopRecordingRef.current = stopRecording;
+    cancelLoadRef.current = cancelLoad;
+    micBackHandlerRef.current = () => {
+      const state = micStateRef.current;
+      if (state !== 'recording' && state !== 'checking' && state !== 'requesting') {
+        micBackWatchRef.current = null;
+        return false;
+      }
+      // v1.8 (item 6) stuck-state watchdog: a second Back in the
+      // SAME state means the first action never landed — force
+      // idle instead of consuming every Back forever.
+      if (micBackWatchRef.current === state) {
+        micBackWatchRef.current = null;
+        takeGuardRef.current.invalidate();
+        loadAbortRef.current?.abort();
+        stopAbortRef.current?.abort();
+        pendingStartRef.current = false;
+        const session = sessionRef.current;
+        sessionRef.current = null;
+        if (session) {
+          void session.abort().catch(() => undefined);
+          session.dispose();
+        } else {
+          preparedCaptureRef.current?.release();
+        }
+        preparedCaptureRef.current = null;
+        setMicState('idle');
+        return true;
+      }
+      // True ONLY when an action was actually taken.
+      if (state === 'recording') {
+        micBackWatchRef.current = state;
+        void stopRecordingRef.current();
+        return true;
+      }
+      if (state === 'checking' && stopAbortRef.current) {
+        micBackWatchRef.current = state;
+        stopAbortRef.current.abort();
+        return true;
+      }
+      if (state === 'requesting') {
+        micBackWatchRef.current = state;
+        cancelLoadRef.current();
+        return true;
+      }
+      return false;
+    };
+  });
+  useEffect(() => {
+    const owner = {};
+    setMicBackHandler(owner, () => micBackHandlerRef.current());
+    return () => setMicBackHandler(owner, null);
+  }, []);
+  /* Mic lifecycle (v1.17): backgrounding ends a live take (saved as
+   * a normal stop); a lost device (call/headset/track ended) stops
+   * instead of recording silence. */
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.hidden && micStateRef.current === 'recording') {
+        void stopRecordingRef.current();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, []);
+  useEffect(() => {
+    if (micDeviceLost && micStateRef.current === 'recording') {
+      void stopRecordingRef.current();
+    }
+  }, [micDeviceLost]);
+
+  // C9 (v1.7): the mic device list changing mid-take (headset
+  // unplugged/plugged) — re-check the live track and warn instead
+  // of recording silence. The track.onended handler in
+  // startRecording catches the track itself ending; this catches
+  // the device disappearing from the system list.
+  useEffect(() => {
+    if (micState !== 'recording') return;
+    const md = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined;
+    if (!md?.addEventListener) return;
+    const onChange = () => {
+      const tracks = liveStreamRef.current?.getAudioTracks() ?? [];
+      if (tracks.length > 0 && tracks.every((t) => t.readyState === 'ended')) {
+        setMicDeviceLost(true);
+      }
+    };
+    md.addEventListener('devicechange', onChange);
+    return () => md.removeEventListener('devicechange', onChange);
+  }, [micState]);
 
   /* ---------------- word playback (tap a missed word) ---------------- */
 
@@ -1579,7 +1998,7 @@ export default function RecitationCoach({
       // Light the display word(s) sounding: the first display partner
       // of the REF word.
       setPlayingWordKey(wordKey(current.surah, current.ayah, displayRanksForRef(refRank)[0] + 1));
-      audio.src = `${AUDIO_BASE}${current.audioUrl}`;
+      audio.src = current.audioUrl.startsWith('/') ? current.audioUrl : `${AUDIO_BASE}${current.audioUrl}`;
       try {
         audio.playbackRate = readListenSpeed();
       } catch {
@@ -1650,6 +2069,23 @@ export default function RecitationCoach({
     [current, micState, stopAudio, t, displayRanksForRef],
   );
 
+  /* v1.6 FIX 1 — preload the ayah MP3 when feedback renders, so
+   *  tapping a missed word plays at once instead of waiting on a cold
+   *  MP3 load (up to a 4 s metadata wait in playWord). Only while the
+   *  mic is idle and nothing is playing; the element is the same one
+   *  playWord seeks on, so the metadata is already warm on tap. */
+  useEffect(() => {
+    if (phase !== 'feedback' || !current?.audioUrl) return;
+    if (micState !== 'idle') return;
+    const audio = audioRef.current;
+    if (!audio) return;
+    const src = current.audioUrl.startsWith('/') ? current.audioUrl : `${AUDIO_BASE}${current.audioUrl}`;
+    if (audio.src !== src) {
+      audio.src = src;
+      audio.load();
+    }
+  }, [phase, current?.audioUrl, micState]);
+
   /* ---------------- navigation ---------------- */
 
   const resetAttempt = useCallback(() => {
@@ -1672,10 +2108,20 @@ export default function RecitationCoach({
     setPhase('ready');
   }, [stopAudio]);
 
-  const tryAgain = useCallback(() => {
+  /** v1.6 FIX 3 — "Recite again": clear the colours/result and start
+   *  a fresh take in the same tap, so the gesture stays fresh for the
+   *  mic prepare (beginTake prepares synchronously in the tap).
+   *  C2 (v1.7): guarded against the stop window — while a stop is
+   *  still checking, a reset here would race the stop's post-block
+   *  (and its persist) onto the new take. The button only renders
+   *  in feedback, but the guard makes the race impossible even if
+   *  the phase flips early. */
+  const reciteAgain = useCallback(() => {
+    if (micStateRef.current === 'checking' || stopInFlightRef.current) return;
     resetAttempt();
     setArabicHidden(true);
-  }, [resetAttempt]);
+    void beginTake();
+  }, [resetAttempt, beginTake]);
 
   /**
    * Retry the take (Phase 2): abandon the live take cleanly and start
@@ -1697,8 +2143,13 @@ export default function RecitationCoach({
   // Drill mode bypasses the "don't progress until fixed" hold — the
   // drill's Next is owned by the parent, and stranding the user on a
   // drilled word would break the queue.
-  const nextBlockedByFix = !drillMode && pendingFix && feedbackWords.some((w) => w.status === 'missed' || w.status === 'wrong');
+  const nextBlockedByFix = !drillMode && pendingFix && feedbackWords.some((w) => w.status === 'missed' || w.status === 'wrong' || w.status === 'extra');
   const nextAyah = useCallback(() => {
+    // D-10 (v1.7): never navigate while a stop is being checked —
+    // the in-flight stop's post-block would land on the new ayah.
+    // The Next button is disabled while checking; this guards the
+    // parent-owned path too.
+    if (micStateRef.current === 'checking' || stopInFlightRef.current) return;
     // Leaving mid-take (the main-row Next ayah is always visible):
     // end the live session first so no invisible mic session survives
     // the move. The parent-owned path remounts the coach anyway; the
@@ -1742,6 +2193,24 @@ export default function RecitationCoach({
      new translation/reciter (onSettingsChange). Only rendered when
      the parent owns that refetch (the /hifz/recite screen). */
   const [pickerOpen, setPickerOpen] = useState(false);
+  /* G10 (v1.7 repair): the Translation & voice sheet traps focus
+     (initial focus inside, Tab stays inside, focus returns to the
+     trigger on close) via the shared hook; Escape closes it. */
+  const pickerPanelRef = useRef<HTMLDivElement | null>(null);
+  useModalFocus(pickerPanelRef, pickerOpen);
+  // v1.8 (item 6): system Back closes the picker sheet first.
+  useModalBackHandler(pickerOpen, () => {
+    setPickerOpen(false);
+    return true;
+  });
+  useEffect(() => {
+    if (!pickerOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPickerOpen(false);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [pickerOpen]);
   const [pickerTranslationId, setPickerTranslationId] = useState<number | null>(null);
   const [pickerReciterId, setPickerReciterId] = useState<number | null>(null);
   const openPicker = useCallback(() => {
@@ -1786,30 +2255,35 @@ export default function RecitationCoach({
   /* ---------------- derived render state ---------------- */
 
   const recording = micState === 'recording';
-  const correctCount = Object.values(liveWords).filter((v) => v === 'correct').length;
+  const correctCount = Object.values(liveWords).filter((v) => v === 'correct' || v === 'self-corrected').length;
   const progress = words.length > 0 ? correctCount / words.length : 0;
-  const missedWords = feedbackWords.filter((w) => w.status === 'missed' || w.status === 'wrong');
+  const missedWords = feedbackWords.filter((w) => w.status === 'missed' || w.status === 'wrong' || w.status === 'extra');
   const uncertainWords = feedbackWords.filter((w) => w.status === 'uncertain');
   const notHeardCount = feedbackWords.filter((w) => w.status === 'not-reached').length;
-  const rightCount = feedbackWords.filter((w) => w.status === 'correct').length;
+  const rightCount = feedbackWords.filter((w) => w.status === 'correct' || w.status === 'self-corrected').length;
   const unclear = !!result && (result.unclear || result.noSpeech || result.reachedCount === 0);
   const timer = `${Math.floor(recordingSecs / 60)}:${String(recordingSecs % 60).padStart(2, '0')}`;
   const statusText = recording
     ? takePaused
-      ? `Paused · ${timer}`
+      ? `${t('mic.paused')} · ${timer}`
       : vadSpeaking
-        ? `Voice detected · ${timer}`
+        ? `${t('coach.statusVoiceDetected')} · ${timer}`
         : voiceDetected
-          ? `Paused — keep reciting · ${timer}`
+          ? `${t('coach.statusPausedKeep')} · ${timer}`
           : framesSeen === 0
-            ? `Mic connected · ${timer}`
-            : `Listening — recite the ayah · ${timer}`
+            ? `${t('coach.statusMicConnected')} · ${timer}`
+            : `${t('coach.statusListening')} · ${timer}`
     : micState === 'requesting'
       ? preparingSession
-        ? 'Preparing recognition engine…'
-        : 'Asking for the microphone…'
+        ? t('coach.statusPreparing')
+        : t('coach.statusAskingMic')
       : micState === 'checking'
-        ? 'Checking what you said…'
+        ? stopStage
+          // D-03 (v1.7): the two stop stages are labelled separately
+          // — finishing the last second of audio vs re-checking the
+          // recording — so the wait reads honestly.
+          ? stopStageLabel(stopStage, stopTakeMs ?? undefined)
+          : t('coach.statusChecking')
         : null;
 
   /** Class for one word in the ayah line: live colours while reciting,
@@ -1823,15 +2297,16 @@ export default function RecitationCoach({
     if (listenWordKey === key) return 'live-word-correct';
     if (phase === 'feedback') {
       const fw = feedbackWords.find((f) => f.key === key);
-      if (fw?.status === 'correct') return 'live-word-correct';
-      if (fw?.status === 'missed' || fw?.status === 'wrong') return 'live-word-wrong';
+      if (fw?.status === 'correct' || fw?.status === 'self-corrected') return 'live-word-correct';
+      if (fw?.status === 'missed' || fw?.status === 'wrong' || fw?.status === 'extra') return 'live-word-wrong';
       if (fw?.status === 'uncertain') return 'live-word-uncertain';
       return undefined;
     }
     const live = liveWords[key];
-    if (live === 'correct') return 'live-word-correct';
-    if (live === 'wrong' || live === 'missed') return 'live-word-wrong';
-    if (live === 'uncertain') return 'live-word-uncertain';
+    if (live === 'correct' || live === 'self-corrected') return 'live-word-correct';
+    if (live === 'wrong' || live === 'missed' || live === 'extra') return 'live-word-wrong';
+    if (live === 'uncertain' || live === 'provisional') return 'live-word-uncertain';
+    if (live === 'tracking') return 'live-word-tracking';
     // Practise target: amber — never green/red, which mean
     // "sounding now" / "mistake". Live + feedback colours win.
     if (
@@ -1844,12 +2319,12 @@ export default function RecitationCoach({
   };
 
   return (
-    <section aria-label={`Recite ${surahName}`} className="rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-sm">
+    <section aria-label={t('coach.reciteNamed').replace('{name}', surahName)} className="mint-tint rounded-2xl p-5 shadow-card">
       <audio ref={audioRef} preload="none" className="hidden" />
 
       {!online && (
         <p role="status" className="mb-3 text-sm text-[#5b6b62]">
-          You are offline. Listen needs a connection; the mic still works on-device.
+          {t('coach.offlineNote')}
         </p>
       )}
 
@@ -1896,7 +2371,7 @@ export default function RecitationCoach({
       )}
 
       {/* The ayah — big Arabic, translation small underneath in grey. */}
-      <div className="rounded-xl border border-[#E5E7EB] px-4 py-5">
+      <div className="px-1 py-2">
         <p ref={ayahTextRef} dir="rtl" lang="ar" translate="no" className="font-quran text-right text-3xl leading-loose text-[#1C2420]">
           {words.map((w) => {
             const key = wordKey(current?.surah ?? surah, current?.ayah ?? 0, w.engineIndex + 1);
@@ -1905,6 +2380,7 @@ export default function RecitationCoach({
               !arabicHidden ||
               phase === 'feedback' ||
               live === 'correct' ||
+              live === 'self-corrected' ||
               live === 'wrong' ||
               live === 'missed' ||
               w.engineIndex < revealedCount ||
@@ -1929,14 +2405,20 @@ export default function RecitationCoach({
               </span>
             );
           })}
-          <span className="hidden-ayah-rosette" aria-hidden="true"> ◯</span>
+          <span className="mx-1 inline-flex h-8 w-8 items-center justify-center align-middle text-muted" aria-hidden="true">
+            <svg viewBox="0 0 40 40" className="h-full w-full" fill="none" stroke="currentColor" strokeWidth="1.5">
+              <circle cx="20" cy="20" r="14.5" />
+              <rect x="9.5" y="9.5" width="21" height="21" />
+              <rect x="9.5" y="9.5" width="21" height="21" transform="rotate(45 20 20)" />
+            </svg>
+          </span>
         </p>
         {current?.translation && (
           <p
             lang={translationLangTag(settings?.translationId ?? 20)}
             dir={translationLangDir(settings?.translationId ?? 20)}
             translate="no"
-            className="mt-3 text-sm leading-relaxed text-[#5b6b62]"
+            className="mt-4 border-t border-hairline pt-3 text-[15px] leading-relaxed text-muted"
           >
             {current.translation}
           </p>
@@ -1951,18 +2433,18 @@ export default function RecitationCoach({
             onClick={peekNext}
             className="min-h-11 rounded-full border border-[#E5E7EB] bg-white px-4 py-2 text-sm font-semibold text-[#1C2420] hover:border-[#1C2420] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
           >
-            Peek at the next word
+            {t('coach.peekNext')}
           </button>
           <button
             type="button"
             onClick={peekRest}
             className="min-h-11 rounded-full border border-[#E5E7EB] bg-white px-4 py-2 text-sm font-semibold text-[#1C2420] hover:border-[#1C2420] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
           >
-            Show all words
+            {t('coach.showAllWords')}
           </button>
           {peeked && (
             <p role="status" className="text-xs text-[#5b6b62]">
-              You peeked{peekCount > 1 ? ` ${peekCount} times` : ''} — this try won&apos;t count as fully correct.
+              {peekCount > 1 ? t('coach.peekedTimes').replace('{n}', String(peekCount)) : t('coach.peekedOnce')}
             </p>
           )}
         </div>
@@ -1981,16 +2463,21 @@ export default function RecitationCoach({
           )}
           {audioStalled && (
             <p role="alert" className="mx-auto mt-2 max-w-md rounded-lg border border-[#E5E7EB] bg-white px-3 py-2 text-sm">
-              The mic isn&apos;t sending any sound. Stop and try again, or run a{' '}
+              {t('coach.audioStalled')}{' '}
               <Link href="/hifz/diagnostics" className="font-semibold text-[#1C2420] underline">
-                mic check
+                {t('coach.micCheck')}
               </Link>
               .
             </p>
           )}
           {silentInput && !audioStalled && (
             <p role="alert" className="mx-auto mt-2 max-w-md rounded-lg border border-[#E5E7EB] bg-white px-3 py-2 text-sm">
-              The mic is connected but silent — check it isn&apos;t muted or covered. Stop and try again.
+              {t('coach.micSilent')}
+            </p>
+          )}
+          {micDeviceLost && (
+            <p role="alert" className="mx-auto mt-2 max-w-md rounded-lg border border-[#E5E7EB] bg-white px-3 py-2 text-sm">
+              {t('coach.micDisconnected')}
             </p>
           )}
           {/* Live waveform + level (Phase 2): real mic data, drawn
@@ -2013,28 +2500,34 @@ export default function RecitationCoach({
                     Silero VAD on the same audio Tilawa hears. Hint only —
                     it never stops the take; Stop is still the user's. */}
                 <SileroVadIndicator state={silero.uiState} pauseCount={silero.pauseCount} />
+                <StudioBar active paused={takePaused} result={result}
+                  currentKey={`${current.surah}:${current.ayah}`}
+                  hintWords={words.map((w) => w.display)}
+                  hintPos={coachHintPosRef.current}
+                  onHint={(level)=>{ const pos=coachHintPosRef.current; const n=level>=5?words.length:level===4?3:1; const start=level>=5?0:pos; for(let d=0;d<n;d++){const w=words[start+d]; if(w) studioHelpRef.current.add(`${current.surah}:${current.ayah}:${w.engineIndex+1}`);} return words.slice(start,start+n).map(w=>w.display).join(' '); }}
+                  onPause={pauseTake} onResume={resumeTake} />
                 <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
                   <button
                     type="button"
                     onClick={() => void (takePaused ? resumeTake() : pauseTake())}
-                    aria-label={takePaused ? 'Resume reciting' : 'Pause reciting'}
-                    className="min-h-10 rounded-full border border-[#E5E7EB] bg-white px-4 py-2 text-sm font-semibold text-[#1C2420] hover:border-[#1C2420] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
+                    aria-label={takePaused ? t('mic.resumeReciting') : t('mic.pauseReciting')}
+                    className="min-h-11 rounded-full border border-[#E5E7EB] bg-white px-4 py-2 text-sm font-semibold text-[#1C2420] hover:border-[#1C2420] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
                   >
-                    {takePaused ? 'Resume' : 'Pause'}
+                    {takePaused ? t('mic.resume') : t('mic.pause')}
                   </button>
                   <button
                     type="button"
                     onClick={() => void retryTake()}
-                    aria-label="Retry this ayah"
-                    className="min-h-10 rounded-full border border-[#E5E7EB] bg-white px-4 py-2 text-sm font-semibold text-[#1C2420] hover:border-[#1C2420] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
+                    aria-label={t('coach.retryAyah')}
+                    className="min-h-11 rounded-full border border-[#E5E7EB] bg-white px-4 py-2 text-sm font-semibold text-[#1C2420] hover:border-[#1C2420] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
                   >
-                    Retry
+                    {t('common.retry')}
                   </button>
                   <button
                     type="button"
                     onClick={() => setMicExpanded(false)}
-                    aria-label="Hide mic details"
-                    className="flex min-h-10 min-w-10 items-center justify-center rounded-full border border-[#E5E7EB] bg-white px-2 py-2 text-[#1C2420] hover:border-[#1C2420] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
+                    aria-label={t('mic.hideDetails')}
+                    className="flex min-h-11 min-w-11 items-center justify-center rounded-full border border-[#E5E7EB] bg-white px-2 py-2 text-[#1C2420] hover:border-[#1C2420] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
                   >
                     <IconChevronDown />
                   </button>
@@ -2058,41 +2551,87 @@ export default function RecitationCoach({
         </div>
       )}
 
-      {/* Engine loading — the model downloads on the first mic tap. */}
+      {/* Engine loading — lite loads from the bundle; a chosen full
+          model downloads on its first use. */}
       {engineState === 'loading' && engineLoadProgress && !recording && (
         <div className="mt-4">
           <p role="status" className="text-sm font-semibold text-[#1C2420]">
-            {stageLabel(engineLoadProgress.stage)}… {Math.round(engineLoadProgress.fraction * 100)}%
-            {engineLoadProgress.fromCache ? ' — loaded from this device' : ''}
+            {/* B-7/B-8 (v1.7): per-stage progress — the stage's own %
+                plus the overall bar (never decreases) and the real
+                download size from the tier label. */}
+            {stageLabel(engineLoadProgress.stage)}… {Math.round(engineLoadProgress.stageFraction * 100)}%
+            {engineLoadProgress.tierLabel ? ` (${engineLoadProgress.tierLabel})` : ''}
+            {engineLoadProgress.fromCache ? ` — ${t('coach.loadedFromDevice')}` : ''}
           </p>
           <div className="mt-2 h-1 overflow-hidden rounded-full bg-[#E5E7EB]" aria-hidden="true">
-            <div className="h-full bg-[#1C2420]" style={{ width: `${Math.round(engineLoadProgress.fraction * 100)}%` }} />
+            <div className="h-full bg-[#1C2420]" style={{ width: `${Math.round(engineLoadProgress.overallFraction * 100)}%` }} />
           </div>
           <button
             type="button"
             onClick={cancelLoad}
-            className="mt-2 text-sm font-semibold text-[#1C2420] underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
+            className="mt-2 inline-flex min-h-11 items-center rounded-full border border-[#E5E7EB] bg-white px-4 py-2 text-sm font-semibold text-[#1C2420] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
           >
-            Cancel
+            {t('common.cancel')}
           </button>
         </div>
+      )}
+      {/* B-5 (v1.7): only a user who chose Full in Settings can see
+          this — its download failed, so Lite is serving. One line,
+          never silent; default (lite) users never see a downgrade. */}
+      {engineState === 'ready' && engineLoadProgress?.downgraded && (
+        <p role="status" className="mt-4 rounded-lg border border-[#E5E7EB] bg-white px-3 py-2 text-sm text-[#1C2420]">
+          {t('coach.liteChecker')}
+        </p>
       )}
       {micState === 'requesting' && statusText && !recording && (
         <p role="status" className="mt-4 text-center text-sm font-semibold text-[#1C2420]">{statusText}</p>
       )}
       {micState === 'checking' && statusText && (
-        <p role="status" className="mt-4 text-center text-sm font-semibold text-[#1C2420]">{statusText}</p>
+        <div className="mt-4 flex flex-col items-center gap-2">
+          <p role="status" className="text-center text-sm font-semibold text-[#1C2420]">{statusText}</p>
+          {/* D-01/D-03 (v1.7): Cancel the re-check — the live result
+              stands and the take is not saved as re-checked. Shown
+              once the stop reaches the refining stage; during the
+              flush the drain itself is seconds. */}
+          {stopStage === 'refining' && (
+            <button
+              type="button"
+              onClick={() => stopAbortRef.current?.abort()}
+              className="min-h-11 rounded-full border border-[#E5E7EB] bg-white px-4 py-2 text-sm font-semibold text-[#1C2420] hover:border-[#1C2420] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
+            >
+              {t('coach.cancelRecheck')}
+            </button>
+          )}
+        </div>
       )}
       {micError && (
         <div role="alert" className="mt-4 rounded-lg border border-[#E5E7EB] bg-white px-3 py-2 text-sm text-[#1C2420]">
           <p>{micError}</p>
           {micErrorNext && <p className="mt-1 text-[#5b6b62]">{micErrorNext}</p>}
+          {/* v1.8 (item 1): after a genuine denial in this tap, the
+              next step names the Android system Settings path. */}
+          {micDenied && (
+            <p className="mt-1 text-[#5b6b62]">{t('coach.permsPath')}</p>
+          )}
         </div>
       )}
       {engineState === 'failed' && loadError && !micError && (
-        <p role="alert" className="mt-4 rounded-lg border border-[#E5E7EB] bg-white px-3 py-2 text-sm text-[#1C2420]">
-          {loadError}
-        </p>
+        <div role="alert" className="mt-4 rounded-lg border border-[#E5E7EB] bg-white px-3 py-2 text-sm text-[#1C2420]">
+          <p>{loadError}</p>
+          {/* B-15 (v1.7): the recovery action for this failure —
+              retry, or clear the recognition cache (Diagnostics) for
+              a damaged download, or free space for a storage failure. */}
+          <button
+            type="button"
+            onClick={() => void loadEngineNow()}
+            className="mt-2 inline-flex min-h-11 items-center rounded-full border border-[#E5E7EB] bg-white px-4 py-2 text-sm font-semibold text-[#1C2420] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
+          >
+            {loadErrorAction === 'clear-cache' ? t('coach.retryDownload') : loadErrorAction === 'free-space' ? t('coach.tryAfterSpace') : t('coach.tryAgain')}
+          </button>
+          {loadErrorAction === 'clear-cache' && (
+            <p className="mt-1 text-[#5b6b62]">If it keeps failing, clear the recognition cache in Diagnostics → Engine.</p>
+          )}
+        </div>
       )}
       {engineState === 'failed' && loadErrorDetail && !micError && (
         <p className="mt-2 px-1 text-xs text-[#6B7280]">{loadErrorDetail}</p>
@@ -2108,7 +2647,7 @@ export default function RecitationCoach({
               disabled={!current?.audioUrl}
               className="min-h-11 rounded-full border border-[#E5E7EB] bg-white px-5 py-2.5 text-sm font-semibold text-[#1C2420] hover:border-[#1C2420] disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
             >
-              {playing ? 'Stop' : 'Listen'}
+              {playing ? t('coach.stop') : t('coach.listen')}
             </button>
             <button
               type="button"
@@ -2116,7 +2655,7 @@ export default function RecitationCoach({
               aria-pressed={arabicHidden}
               className="min-h-11 rounded-full border border-[#E5E7EB] bg-white px-5 py-2.5 text-sm font-semibold text-[#1C2420] hover:border-[#1C2420] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
             >
-              {arabicHidden ? 'Show' : 'Hide'}
+              {arabicHidden ? t('coach.show') : t('coach.hide')}
             </button>
             <button
               type="button"
@@ -2124,7 +2663,7 @@ export default function RecitationCoach({
               disabled={!canGoNext || nextBlockedByFix || micState === 'requesting' || micState === 'checking'}
               className="min-h-11 rounded-full border border-[#E5E7EB] bg-white px-5 py-2.5 text-sm font-semibold text-[#1C2420] hover:border-[#1C2420] disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
             >
-              {nextLabel ?? 'Next ayah'}
+              {nextLabel ?? t('coach.nextAyah')}
             </button>
           </div>
           {!current?.audioUrl && (
@@ -2141,11 +2680,11 @@ export default function RecitationCoach({
             type="button"
             onClick={onMicTap}
             disabled={micState === 'requesting' || micState === 'checking' || engineState === 'loading'}
-            aria-label={recording ? 'Stop reciting' : 'Recite with the microphone'}
-            className="mt-4 flex h-20 w-20 items-center justify-center rounded-full border-2 border-[#1C2420] bg-white text-[#1C2420] hover:bg-[#F4F5F7] disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420] focus-visible:ring-offset-2"
+            aria-label={recording ? t('coach.stopReciting') : t('coach.reciteMic')}
+            className={`mt-5 flex h-20 w-20 items-center justify-center rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D] focus-visible:ring-offset-2 ${recording ? 'animate-pulse bg-[#DC2626] text-white' : 'mic-btn'} ${engineState === 'loading' ? 'animate-pulse' : ''}`}
           >
             {recording ? (
-              <span aria-hidden="true" className="block h-6 w-6 rounded-[4px] bg-[#1C2420]" />
+              <span aria-hidden="true" className="block h-6 w-6 rounded-[4px] bg-white" />
             ) : (
               <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="h-8 w-8">
                 <rect x="9" y="2" width="6" height="12" rx="3" />
@@ -2153,28 +2692,22 @@ export default function RecitationCoach({
               </svg>
             )}
           </button>
-          <p className="mt-2 text-sm font-semibold text-[#1C2420]">
-            {recording ? 'Tap to stop' : engineState === 'loading' ? 'Loading…' : 'Tap the mic to recite'}
+          <p className="mt-3 text-[15px] font-semibold text-ink">
+            {recording ? t('coach.tapToStop') : engineState === 'loading' ? t('common.loading') : t('coach.tapMic')}
           </p>
-          {engineState === 'ready' && !recording && micState === 'idle' && (
-            <p className="mt-1 text-center text-xs text-[#5b6b62]">Ready to recite</p>
-          )}
-          {/* Mic round 2, capture job: optional mic picker (renders
-              nothing on a single-mic phone). */}
-          {!recording && <MicDevicePicker />}
           <p className="mt-1 text-center text-xs text-[#5b6b62]">
-            Word accuracy only — this does not judge tajweed.
+            {t('coach.wordAccuracyOnly')}
           </p>
           {onSettingsChange && (
             <button
               type="button"
               onClick={openPicker}
-              aria-label="Change translation and voice"
+              aria-label={t('coach.changeTranslation')}
               className="mt-3 min-h-11 max-w-full rounded-full border border-[#E5E7EB] bg-white px-4 py-2 text-sm font-semibold text-[#1C2420] hover:border-[#1C2420] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
             >
               <span className="block max-w-full truncate">
-                {settings ? translationName(settings.translationId).split(',')[0] : 'Translation'} ·{' '}
-                {settings ? reciterName(settings.reciterId) : 'Voice'} ⌄
+                {settings ? translationName(settings.translationId).split(',')[0] : t('coach.translationFallback')} ·{' '}
+                {settings ? reciterName(settings.reciterId) : t('coach.voiceFallback')} ⌄
               </span>
             </button>
           )}
@@ -2190,13 +2723,13 @@ export default function RecitationCoach({
                   with the reader (i18n `coach.unclear`, Phase 1). */}
               <p role="status" className="text-sm leading-relaxed text-[#1C2420]">{t('coach.unclear')}</p>
               {(result.noSpeech || result.reachedCount === 0) && (
-                <p className="mt-2 text-sm text-[#5b6b62]">No words were heard in this try.</p>
+                <p className="mt-2 text-sm text-[#5b6b62]">{t('coach.noWordsHeard')}</p>
               )}
             </>
           ) : (
             <>
               <p className="text-base font-bold text-[#1C2420]">
-                {rightCount} of {feedbackWords.length} words right
+                {t('coach.scoreLine').replace('{right}', String(rightCount)).replace('{total}', String(feedbackWords.length))}
               </p>
               {/* Post-stop re-analysis (mic fix, 2026-12-07): when the
                   second listen of the recording recovered words the
@@ -2205,11 +2738,19 @@ export default function RecitationCoach({
               {result.reanalysis?.ran && result.reanalysis.upgradedKeys.length > 0 && (
                 <p className="mt-2 text-sm text-[#5b6b62]">
                   Checked the recording again after you stopped — {result.reanalysis.upgradedKeys.length} more {result.reanalysis.upgradedKeys.length === 1 ? 'word' : 'words'} counted as right.
+                  {/* D-01 (v1.7): honest coverage — the re-check feeds
+                      at most the first minute, so a longer take says
+                      so instead of implying the whole take was
+                      re-verified. */}
+                  {typeof result.reanalysis.totalMs === 'number' &&
+                    typeof result.reanalysis.coverageMs === 'number' &&
+                    result.reanalysis.totalMs > result.reanalysis.coverageMs &&
+                    ` (First minute of a ${Math.round(result.reanalysis.totalMs / 1000)}-second take.)`}
                 </p>
               )}
               {missedWords.length > 0 && (
                 <>
-                  <p className="mt-3 text-sm font-semibold text-[#1C2420]">Words to check — tap one to hear it:</p>
+                  <p className="mt-3 text-sm font-semibold text-[#1C2420]">{t('coach.wordsToCheck')}</p>
                   <div className="mt-2 flex flex-wrap gap-2">
                     {missedWords.map((w) => {
                       const sounding = playingWordKey === w.key;
@@ -2258,14 +2799,14 @@ export default function RecitationCoach({
                 </>
               )}
               {missedWords.length === 0 && uncertainWords.length === 0 && !peeked && (
-                <p className="mt-2 text-sm text-[#5b6b62]">Every word heard was right — well done.</p>
+                <p className="mt-2 text-sm text-[#5b6b62]">{t('coach.allRight')}</p>
               )}
               {peeked && (
-                <p className="mt-2 text-sm text-[#5b6b62]">You peeked during this try, so it doesn&apos;t count as fully correct.</p>
+                <p className="mt-2 text-sm text-[#5b6b62]">{t('coach.peekedNote')}</p>
               )}
               {notHeardCount > 0 && (
                 <p className="mt-2 text-sm text-[#5b6b62]">
-                  {notHeardCount} {notHeardCount === 1 ? 'word' : 'words'} {notHeardCount === 1 ? 'wasn’t' : 'weren’t'} heard clearly — say the ayah again to check {notHeardCount === 1 ? 'it' : 'them'}.
+                  {notHeardCount === 1 ? t('coach.notHeardOne') : t('coach.notHeard').replace('{n}', String(notHeardCount))}
                 </p>
               )}
               {notHeardCount > 0 && (
@@ -2286,10 +2827,11 @@ export default function RecitationCoach({
           <div className="mt-4 flex flex-wrap gap-2">
             <button
               type="button"
-              onClick={tryAgain}
-              className="min-h-11 rounded-full border border-[#E5E7EB] bg-white px-5 py-2.5 text-sm font-semibold text-[#1C2420] hover:border-[#1C2420] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
+              onClick={reciteAgain}
+              data-testid="coach-recite-again"
+              className="min-h-11 rounded-full bg-[#15803D] px-5 py-2.5 text-sm font-bold text-white hover:bg-[#166534] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
             >
-              Try again
+              ↻ {t('coach.reciteAgain')}
             </button>
             <button
               type="button"
@@ -2297,12 +2839,12 @@ export default function RecitationCoach({
               disabled={!canGoNext || nextBlockedByFix}
               className="min-h-11 rounded-full border border-[#E5E7EB] bg-white px-5 py-2.5 text-sm font-semibold text-[#1C2420] hover:border-[#1C2420] disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
             >
-              {nextLabel ?? 'Next ayah'}
+              {nextLabel ?? t('coach.nextAyah')}
             </button>
           </div>
           {nextBlockedByFix && (
             <p className="mt-2 text-sm text-[#5b6b62]">
-              Your settings hold you on this ayah until it comes back clean — try again.
+              {t('coach.holdNote')}
             </p>
           )}
         </div>
@@ -2312,27 +2854,28 @@ export default function RecitationCoach({
       {pickerOpen && onSettingsChange && (
         <div
           role="dialog"
-          aria-label="Translation and voice"
+          aria-label={t('coach.translationVoice')}
           className="fixed inset-0 z-50 flex items-end justify-center bg-black/40"
           onClick={() => setPickerOpen(false)}
         >
           <div
-            className="max-h-[80vh] w-full max-w-xl overflow-y-auto rounded-t-2xl border border-[#E5E7EB] bg-white p-4 shadow-lg"
+            ref={pickerPanelRef}
+            className="safe-pb-8 max-h-[80vh] w-full max-w-xl overflow-y-auto rounded-t-2xl border border-[#E5E7EB] bg-white p-4 shadow-lg"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
-              <p className="text-base font-bold text-[#1C2420]">Translation &amp; voice</p>
+              <p className="text-base font-bold text-[#1C2420]">{t('coach.translationVoice')}</p>
               <button
                 type="button"
                 onClick={() => setPickerOpen(false)}
-                aria-label="Close"
-                className="flex h-9 w-9 items-center justify-center rounded-full border border-[#E5E7EB] text-[#1C2420] hover:border-[#1C2420] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
+                aria-label={t('common.close')}
+                className="hit-48-36 flex h-9 w-9 items-center justify-center rounded-full border border-[#E5E7EB] text-[#1C2420] hover:border-[#1C2420] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
               >
                 ✕
               </button>
             </div>
             <label className="mt-4 block text-sm font-semibold text-[#1C2420]">
-              Translation
+              {t('coach.translationFallback')}
               <select
                 value={pickerTranslationId ?? ''}
                 onChange={(e) => changeTranslation(Number(e.target.value))}
@@ -2350,7 +2893,7 @@ export default function RecitationCoach({
               </select>
             </label>
             <label className="mt-4 block text-sm font-semibold text-[#1C2420]">
-              Voice
+              {t('coach.voiceFallback')}
               <select
                 value={pickerReciterId ?? ''}
                 onChange={(e) => changeReciter(Number(e.target.value))}
@@ -2364,14 +2907,14 @@ export default function RecitationCoach({
               </select>
             </label>
             <p className="mt-3 text-xs leading-relaxed text-[#5b6b62]">
-              Saved at once — the ayah reloads with your new translation and voice, and Settings stays in sync.
+              {t('coach.savedAtOnce')}
             </p>
             <button
               type="button"
               onClick={() => setPickerOpen(false)}
               className="mt-3 min-h-11 w-full rounded-full border border-[#1C2420] bg-white px-5 py-2.5 text-sm font-semibold text-[#1C2420] hover:bg-[#F4F5F7] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
             >
-              Done
+              {t('common.done')}
             </button>
           </div>
         </div>

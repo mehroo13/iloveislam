@@ -23,7 +23,7 @@
  * RULE: if audio is received but recognition cannot understand it, this
  * page NEVER says "No voice detected" — it says "Voice detected, but
  * Arabic recognition is unavailable" (or "...could not follow the words").
- * Everything is free, on-device, no accounts. All tests are
+ * Everything is on-device. All tests are
  * user-initiated (no mic prompt on load); everything is stopped on
  * unmount. Quran text for the engine test is fetched at runtime from the
  * same /api/quran proxy the coach uses — no verse text is pasted in here.
@@ -31,11 +31,12 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { API } from '../../quran/lib';
+import { readEngineTierChoice } from '../lib/engine-tier';
 import {
   AUDIBLE_DBFS,
+  clearRecognitionCache,
   engineSupport,
   engineWarmupState,
-  getSelectedMicDeviceId,
   loadEngine,
   releaseEngine,
   SILENT_DBFS,
@@ -48,26 +49,38 @@ import {
   type RecitationSession,
   type SessionResult,
 } from '../lib/tilawa';
-import MicDevicePicker from '../components/MicDevicePicker';
 import { AdaptiveVad } from '../lib/vad';
 import {
   CLIP_PEAK_DBFS,
-  LEVEL_WARNING_COPY,
+  levelWarningCopy,
   LevelWarnings,
   type LevelWarning,
 } from '../lib/mic-monitor';
 import {
-  MIC_LOAD_ERROR,
-  MIC_START_ERROR,
+  micLoadError,
+  micStartError,
+  micErrorCopy,
+  micErrorDetail,
   micProblemForError,
-  micProblemMessage,
 } from '../lib/mic-permission';
 import {
   qualityChecks,
   type QualityCheck,
 } from '../lib/recording-quality';
 import { READER_POS_KEY } from '../lib/reader-position';
-import { useT } from '../lib/i18n';
+import { t as translate, useT } from '../lib/i18n';
+import { loadSettings } from '../progress';
+import {
+  audioHealthLabel,
+  deviceTier,
+  isVerseKey,
+  readLiveReports,
+  recordDisputeLocally,
+  restoreDisputeLocally,
+  type AudioHealthLabel,
+  type DeviceTier,
+  type LiveReport,
+} from '../lib/ai-feedback';
 
 /* ------------------------------------------------------------------ */
 /*  VAD — the coach's display VAD (app/hifz/lib/vad.ts), shared here  */
@@ -138,8 +151,38 @@ function dbfs(rms: number): number {
 function engineMicError(err: unknown): string {
   // Mic round 2, capture job: always show the next step with the
   // message — the old code showed it only for 'unknown'.
-  const { problem, nextStep } = micProblemForError(err);
-  return `${micProblemMessage(problem)} ${nextStep}`;
+  // v1.9: Diagnostics shows the FULL technical detail (error name,
+  // Tilawa reason, cause name + message) after the plain copy, so a
+  // phone report from this page identifies the failure exactly.
+  // No automatic retry here on purpose: this test must show the raw
+  // first failure, not mask it (reader/coach takes retry once).
+  return `${micErrorCopy(err)} ${translate('diag.details').replace('{detail}', micProblemForError(err).detail.technical)}`;
+}
+
+/**
+ * AudioWorklet probe (v1.9): can this device load a worklet module
+ * from a blob: URL — exactly what Tilawa's listen() does with its
+ * tap processor? Capture-pass + engine-fail + probe-fail points at
+ * the worklet path; probe-pass rules it out. Runs on the capture
+ * test's own context, before the mic is opened, so its result is
+ * shown even when getUserMedia itself fails. Never throws.
+ */
+async function probeAudioWorklet(ctx: AudioContext): Promise<string> {
+  if (!ctx.audioWorklet || typeof ctx.audioWorklet.addModule !== 'function') {
+    return translate('diag.workletFail');
+  }
+  const code =
+    "class IliDiagProbe extends AudioWorkletProcessor { process() { return false; } } " +
+    "registerProcessor('ili-diag-probe', IliDiagProbe);";
+  const url = URL.createObjectURL(new Blob([code], { type: 'application/javascript' }));
+  try {
+    await ctx.audioWorklet.addModule(url);
+    return translate('diag.pass');
+  } catch (err) {
+    return translate('diag.failDetail').replace('{detail}', micErrorDetail(err).technical);
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }
 
 function fmtDb(db: number | null): string {
@@ -148,7 +191,7 @@ function fmtDb(db: number | null): string {
 
 function Pill({ ok, warn, children }: { ok?: boolean; warn?: boolean; children: React.ReactNode }) {
   const cls = ok
-    ? 'bg-[#E4FFF2] text-[#102E26] border-[#1FA36B]/40'
+    ? 'bg-[#E4FFF2] text-[#102E26] border-[#15803D]/40'
     : warn
       ? 'bg-[#FFFBF2] text-[#102E26] border-[#FFB800]'
       : 'bg-[#FDECEC] text-[#7A1F1F] border-[#DC2626]/40';
@@ -206,6 +249,90 @@ export default function DiagnosticsClient() {
     setReaderPosRaw(window.localStorage.getItem(READER_POS_KEY));
   }, []);
 
+  /* ---- v1.34 recognition check & report (lib/ai-feedback.ts) ----
+     Read-only device/model/lag labels from data this page and the
+     coach already measured, plus the local "Report recognition
+     issue" action. Outside the mic controls on purpose: reporting
+     never starts the mic, never re-grades, never uploads. The
+     original score/history are untouched. v1.35 scope: a WORD
+     report excludes only that word from weak practice (the ayah
+     stays in revision); a WHOLE-AYAH report excludes the ayah.
+     Both are undoable from the live-reports list below (restore
+     appends a confirm event; history is never deleted). */
+  const [devTier, setDevTier] = useState<DeviceTier>('unknown');
+  const [modelTier, setModelTier] = useState<string>('—');
+  const [bench, setBench] = useState<{ median: number; p95: number } | null>(null);
+  const [liveReports, setLiveReports] = useState<LiveReport[]>([]);
+  const [reportKey, setReportKey] = useState('');
+  const [reportScope, setReportScope] = useState<'ayah' | 'word'>('ayah');
+  const [reportWord, setReportWord] = useState<{ pos: number; text?: string } | null>(null);
+  // Words of the ayah in the report box, fetched for the picker
+  // (position = 1-based word number, matching wordKey). Keyed by
+  // verse key so a stale fetch for another ayah never shows.
+  const [reportWords, setReportWords] = useState<{ key: string; words: { pos: number; text?: string }[] } | null>(null);
+  const [reportWordsState, setReportWordsState] = useState<'idle' | 'loading' | 'failed'>('idle');
+  const [reportMsg, setReportMsg] = useState<string | null>(null);
+  useEffect(() => {
+    const nav = navigator as Navigator & { deviceMemory?: number; connection?: { saveData?: boolean } };
+    setDevTier(deviceTier({
+      deviceMemoryGb: nav.deviceMemory,
+      hardwareConcurrency: nav.hardwareConcurrency,
+      saveData: nav.connection?.saveData,
+    }));
+    try {
+      setModelTier(readEngineTierChoice());
+      const b = loadSettings().mic31?.bench;
+      if (b && Number.isFinite(b.median) && Number.isFinite(b.p95)) {
+        setBench({ median: b.median, p95: b.p95 });
+      }
+    } catch { /* labels stay at their honest defaults */ }
+    try { setLiveReports(readLiveReports()); } catch { setLiveReports([]); }
+  }, []);
+  // Word picker data: when a valid ayah is in the box and word scope
+  // is chosen, fetch that ayah's words (same /api/quran proxy as the
+  // engine test; word_fields carries each word's own Indo-Pak text
+  // and 1-based position). A failed fetch only empties the picker —
+  // the whole-ayah report below keeps working offline.
+  useEffect(() => {
+    const key = reportKey.trim();
+    if (reportScope !== 'word' || !isVerseKey(key)) return;
+    if (reportWords?.key === key) return;
+    let cancelled = false;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setReportWordsState('loading');
+    fetch(`${API}/verses/by_key/${key}?fields=text_indopak&words=true&word_fields=text_indopak,position,char_type_name`)
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json();
+      })
+      .then((data: { verse?: { words?: Record<string, unknown>[] } }) => {
+        if (cancelled) return;
+        const words = (data.verse?.words ?? [])
+          .filter((w) => w.char_type_name === 'word' && Number.isInteger(Number(w.position)) && Number(w.position) >= 1)
+          .map((w) => ({
+            pos: Number(w.position),
+            text: typeof w.text_indopak === 'string' && w.text_indopak.trim() ? w.text_indopak.trim() : undefined,
+          }))
+          .sort((a, b) => a.pos - b.pos);
+        if (!words.length) throw new Error('no words');
+        setReportWords({ key, words });
+        setReportWordsState('idle');
+      })
+      .catch(() => {
+        if (!cancelled) setReportWordsState('failed');
+      });
+    return () => { cancelled = true; };
+  }, [reportKey, reportScope, reportWords]);
+  // Prefill the report box with the stored reader ayah once known.
+  useEffect(() => {
+    if (readerPosParsed?.ayah && isVerseKey(readerPosParsed.ayah)) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setReportKey((prev) => prev || readerPosParsed.ayah!);
+    }
+    // readerPosParsed is derived from readerPosRaw each render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [readerPosRaw]);
+
   /* ---- microphone capture test ---- */
   const [permission, setPermission] = useState<PermissionState>('not-requested');
   const [deviceCount, setDeviceCount] = useState<number | null>(null);
@@ -233,6 +360,9 @@ export default function DiagnosticsClient() {
   // user gesture. The analyser then delivers nothing, whatever the mic
   // does, and the test must say so instead of reporting flat levels.
   const [ctxSuspended, setCtxSuspended] = useState(false);
+  // v1.9 AudioWorklet blob-module probe result ('Pass' / 'Fail (…)'),
+  // set by the capture test; null = not tested yet.
+  const [workletProbe, setWorkletProbe] = useState<string | null>(null);
   /* ---- recording quality test (Phase 3, mic upgrade §4.4 row 5) ----
      The capture test below already measures level / peak / VAD; the
      quality checklist turns those measurements into pass / check
@@ -270,6 +400,31 @@ export default function DiagnosticsClient() {
   /** ONNX backend + provider fallbacks (mic round 2, Job 0). */
   const [engineBackend, setEngineBackend] = useState<string | null>(null);
   const [engineFallbacks, setEngineFallbacks] = useState<string[]>([]);
+  /**
+   * Recognition-cache clear (B-4, v1.7): deleting the `tilawa-models`
+   * Cache API cache is the recovery for a corrupt cached model or
+   * reference. The next mic use reloads the model — lite from the
+   * bundle, or a re-download (about 68 MB) if Full was chosen in
+   * Settings. An engine already loaded in this page keeps working
+   * until the page reloads.
+   */
+  const [cacheClearMsg, setCacheClearMsg] = useState<string | null>(null);
+  const [cacheClearing, setCacheClearing] = useState(false);
+  const clearEngineCache = useCallback(async () => {
+    if (cacheClearing || engineState === 'loading') return;
+    setCacheClearing(true);
+    setCacheClearMsg(null);
+    try {
+      const cleared = await clearRecognitionCache();
+      setCacheClearMsg(
+        cleared
+          ? t('diag.cacheCleared')
+          : t('diag.cacheClearFail'),
+      );
+    } finally {
+      setCacheClearing(false);
+    }
+  }, [cacheClearing, engineState]);
   const engineRef = useRef<RecitationEngine | null>(null);
   const engineSessionRef = useRef<RecitationSession | null>(null);
   const engineTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -346,7 +501,7 @@ export default function DiagnosticsClient() {
         const devices = await md.enumerateDevices();
         const inputs = devices.filter((d) => d.kind === 'audioinput');
         setDeviceCount(inputs.length);
-        setDeviceLabels(inputs.map((d, i) => d.label || `Microphone ${i + 1}`));
+        setDeviceLabels(inputs.map((d, i) => d.label || t('diag.microphoneN').replace('{n}', String(i + 1))));
       } catch {
         /* keep the last list */
       }
@@ -365,6 +520,7 @@ export default function DiagnosticsClient() {
     setTrackMuted(false);
     setTrackEnded(false);
     setCtxSuspended(false);
+    setWorkletProbe(null);
     setLevelDb(null);
     setPeakDb(-120);
     setSpreadDb(0);
@@ -393,6 +549,13 @@ export default function DiagnosticsClient() {
     const ctx = new Ctor();
     void ctx.resume().catch(() => undefined);
 
+    // v1.9: probe AudioWorklet blob-module loading on this context
+    // BEFORE opening the mic, so the result is on screen even if
+    // getUserMedia fails — that pairing (capture result + worklet
+    // result) is what separates a capture-start failure from a
+    // worklet failure in a phone report.
+    setWorkletProbe(await probeAudioWorklet(ctx));
+
     // 1. Permission state (best effort — the Permissions API is absent
     // in some browsers, and Safari reports 'prompt' until asked).
     try {
@@ -407,36 +570,28 @@ export default function DiagnosticsClient() {
       setPermission('unknown');
     }
 
-    // 2. Open the mic (same constraints as the coach — and the
-    //    selected device when the user picked one, capture job).
+    // 2. Open the mic with the coach's constraints and OS routing
+    //    (v1.8 item 3: no picker, no pinned device — the phone mic,
+    //    or a connected handsfree/headset, as the system decides).
     let stream: MediaStream;
     try {
-      const selectedDevice = getSelectedMicDeviceId();
-      const constraints: MediaStreamConstraints = selectedDevice
-        ? {
-            audio: {
-              channelCount: 1,
-              echoCancellation: false,
-              noiseSuppression: false,
-              autoGainControl: false,
-              deviceId: { exact: selectedDevice },
-            },
-          }
-        : MIC_CONSTRAINTS;
-      stream = await navigator.mediaDevices.getUserMedia(constraints);
+      stream = await navigator.mediaDevices.getUserMedia(MIC_CONSTRAINTS);
     } catch (err) {
       // The context created above is no longer needed — close it so a
       // denied test does not leave a live AudioContext behind.
       void ctx.close().catch(() => undefined);
       const name = (err as { name?: string })?.name ?? '';
       setPermission(name === 'NotAllowedError' || name === 'SecurityError' ? 'denied' : 'unknown');
-      setMicError(
+      // v1.9: full technical detail after the plain copy (error name
+      // + message) — this raw test is the one-tap observation that
+      // identifies a capture-start failure on a real phone.
+      const plain =
         name === 'NotAllowedError'
           ? t('diag.micDenied')
           : name === 'NotFoundError'
             ? t('diag.micNotFound')
-            : t('diag.micOpenFail').replace('{err}', name || 'unknown error'),
-      );
+            : t('diag.micOpenFail').replace('{err}', name || t('diag.unknownError'));
+      setMicError(`${plain} ${t('diag.details').replace('{detail}', micErrorDetail(err).technical)}`);
       return;
     }
     setPermission('granted');
@@ -461,7 +616,7 @@ export default function DiagnosticsClient() {
       const devices = await navigator.mediaDevices.enumerateDevices();
       const inputs = devices.filter((d) => d.kind === 'audioinput');
       setDeviceCount(inputs.length);
-      setDeviceLabels(inputs.map((d, i) => d.label || `Microphone ${i + 1}`));
+      setDeviceLabels(inputs.map((d, i) => d.label || t('diag.microphoneN').replace('{n}', String(i + 1))));
     } catch {
       setDeviceCount(null);
     }
@@ -537,7 +692,7 @@ export default function DiagnosticsClient() {
         const w = canvas.width;
         const h = canvas.height;
         c2d.clearRect(0, 0, w, h);
-        c2d.strokeStyle = '#1FA36B';
+        c2d.strokeStyle = '#15803D';
         c2d.lineWidth = 1.5;
         c2d.beginPath();
         const step = Math.max(1, Math.floor(buf.length / w));
@@ -591,7 +746,9 @@ export default function DiagnosticsClient() {
     let lastStage: string | null = null;
     try {
       const engine = await loadEngine({
-        tier: 'lite',
+        // Same tier the coach uses: lite by default (Mehran,
+        // 2026-12-14), full only when chosen in Settings. Not 'auto'.
+        tier: readEngineTierChoice(),
         onProgress: (p) => {
           lastStage = p.stage;
           setEngineProgress(p);
@@ -616,7 +773,7 @@ export default function DiagnosticsClient() {
           : `stage=${stage} ${String(err)}`;
       console.error('[Diagnostics] engine load failed', { stage, error: err });
       setEngineState('failed');
-      setEngineError(`${MIC_LOAD_ERROR} (Load failed at stage "${stage}": ${detail})`);
+      setEngineError(`${micLoadError()} (${t('mic.load.failedStage').replace('{stage}', String(stage)).replace('{detail}', detail)})`);
     }
   }, [engineState]);
 
@@ -668,7 +825,7 @@ export default function DiagnosticsClient() {
       // The prepared mic is no longer needed — release it so the test
       // does not leave a live AudioContext and mic stream behind.
       prepared.release();
-      setEngineError('Could not load the test verse (Al-Fatihah 1:1) — check the connection and try again.');
+      setEngineError(t('diag.testVerseFail'));
       return;
     }
     // startSession() builds the tracker/checker synchronously (~6 s of
@@ -681,7 +838,7 @@ export default function DiagnosticsClient() {
     // "Preparing recognition engine…" actually shows before the main
     // thread blocks. Job 0: log which warm-up path this test used.
     console.log('[Diagnostics] test-start:', JSON.stringify({ warmup: engineWarmupState() }));
-    setEngineLive('Preparing recognition engine…');
+    setEngineLive(t('diag.preparingEngine'));
     await new Promise((r) => setTimeout(r, 0));
     let session: RecitationSession;
     try {
@@ -690,7 +847,7 @@ export default function DiagnosticsClient() {
         fromAyah: 1,
         toAyah: 1,
         expected: [{ surah: 1, ayah: 1, text }],
-        onTrackerState: (s) => setEngineLive((prev) => (prev?.startsWith('Tracker:') ? prev : `Tracker: ${s}`)),
+        onTrackerState: (s) => setEngineLive((prev) => (prev?.startsWith(t('diag.trackerState').split('{state}')[0]) ? prev : t('diag.trackerState').replace('{state}', s))),
         onTrackerHold: (holding) => {
           engineHoldingRef.current = holding;
         },
@@ -700,7 +857,7 @@ export default function DiagnosticsClient() {
       // — release it rather than leaking a live mic stream.
       prepared.release();
       console.error('[Diagnostics] startSession failed', err);
-      setEngineError(MIC_START_ERROR);
+      setEngineError(micStartError());
       return;
     }
     engineSessionRef.current = session;
@@ -726,7 +883,7 @@ export default function DiagnosticsClient() {
           .replace('{heard}', h.everAudible ? t('diag.voiceHeard') : t('diag.noVoiceYet'))
           // Mic round 2, Job 0: surface a tracker hold ("Finding your
           // place…", not an error) instead of a frozen "Listening".
-          + (engineHoldingRef.current ? ' · Finding your place…' : ''),
+          + (engineHoldingRef.current ? t('diag.findingPlace') : ''),
       );
     }, 500);
   }, []);
@@ -760,6 +917,41 @@ export default function DiagnosticsClient() {
   const qualityPassed = quality.filter((q) => q.status === 'pass').length;
   const qualityToCheck = quality.filter((q) => q.status === 'check').length;
   const qualityNotTested = quality.filter((q) => q.status === 'not-tested').length;
+
+  const submitReport = useCallback(() => {
+    const key = reportKey.trim();
+    if (!isVerseKey(key)) {
+      setReportMsg(translate('ai.reportInvalid'));
+      return;
+    }
+    if (reportScope === 'word' && !reportWord) {
+      setReportMsg(translate('ai.reportPickWord'));
+      return;
+    }
+    recordDisputeLocally({
+      createdAt: Date.now(),
+      source: 'diagnostics',
+      verseKey: key,
+      scope: reportScope,
+      ...(reportScope === 'word' && reportWord
+        ? { wordKey: `${key}:${reportWord.pos}`, wordText: reportWord.text }
+        : {}),
+      engineTier: modelTier === 'full' ? 'full' : modelTier === 'lite' ? 'lite' : 'unknown',
+      lagP50Ms: engineResult?.diagnostics?.p50 ?? bench?.median ?? null,
+      lagP95Ms: engineResult?.diagnostics?.p95 ?? bench?.p95 ?? null,
+      peakDb: peakDb === -120 ? null : peakDb,
+      noiseFloorDb,
+    });
+    try { setLiveReports(readLiveReports()); } catch { /* list refreshes next visit */ }
+    setReportMsg(translate(reportScope === 'word' ? 'ai.reportWordSaved' : 'ai.reportSaved'));
+  }, [reportKey, reportScope, reportWord, modelTier, engineResult, bench, peakDb, noiseFloorDb]);
+  const restoreReport = useCallback((r: LiveReport) => {
+    restoreDisputeLocally(r.verseKey, undefined, {
+      wordKey: r.wordKey, wordText: r.wordText, source: 'diagnostics',
+    });
+    try { setLiveReports(readLiveReports()); } catch { setLiveReports([]); }
+    setReportMsg(translate('ai.reportRestored'));
+  }, []);
 
   return (
     <div className="space-y-6">
@@ -858,16 +1050,16 @@ export default function DiagnosticsClient() {
       </section>
 
       {/* ---------- stored reader position (read-only) ---------- */}
-      <section data-testid="reader-position" aria-label="Stored reader position" className="rounded-2xl bg-white border border-[#E5E7EB] p-4 sm:p-6 shadow-sm">
-        <h2 className="text-lg font-bold text-[#102E26]">Stored reader position</h2>
+      <section data-testid="reader-position" aria-label={t('diag.storedPos')} className="rounded-2xl bg-white border border-[#E5E7EB] p-4 sm:p-6 shadow-sm">
+        <h2 className="text-lg font-bold text-[#102E26]">{t('diag.storedPos')}</h2>
         <p className="mt-1 text-sm text-[#5b6b62]">
-          The position the home reader restores from when the app reopens (read-only — this page never changes it).
+          {t('diag.storedPosNote')}
         </p>
         <dl className="mt-3 space-y-1 text-sm">
-          <div className="flex flex-wrap justify-between gap-2"><dt className="font-semibold">Key</dt><dd className="font-mono break-all">{READER_POS_KEY}</dd></div>
-          <div className="flex flex-wrap justify-between gap-2"><dt className="font-semibold">Stored value</dt><dd data-testid="reader-position-raw" className="font-mono break-all">{readerPosRaw === null ? '— (none stored)' : readerPosRaw}</dd></div>
-          <div className="flex flex-wrap justify-between gap-2"><dt className="font-semibold">Page</dt><dd data-testid="reader-position-page" className="font-mono font-bold">{readerPosParsed?.page ?? '—'}</dd></div>
-          <div className="flex flex-wrap justify-between gap-2"><dt className="font-semibold">Ayah</dt><dd data-testid="reader-position-ayah" className="font-mono font-bold">{readerPosParsed?.ayah ?? '—'}</dd></div>
+          <div className="flex flex-wrap justify-between gap-2"><dt className="font-semibold">{t('diag.key')}</dt><dd className="font-mono break-all">{READER_POS_KEY}</dd></div>
+          <div className="flex flex-wrap justify-between gap-2"><dt className="font-semibold">{t('diag.storedValue')}</dt><dd data-testid="reader-position-raw" className="font-mono break-all">{readerPosRaw === null ? t('diag.noneStored') : readerPosRaw}</dd></div>
+          <div className="flex flex-wrap justify-between gap-2"><dt className="font-semibold">{t('diag.page')}</dt><dd data-testid="reader-position-page" className="font-mono font-bold">{readerPosParsed?.page ?? '—'}</dd></div>
+          <div className="flex flex-wrap justify-between gap-2"><dt className="font-semibold">{t('diag.ayah')}</dt><dd data-testid="reader-position-ayah" className="font-mono font-bold">{readerPosParsed?.ayah ?? '—'}</dd></div>
         </dl>
       </section>
 
@@ -894,7 +1086,7 @@ export default function DiagnosticsClient() {
             <button
               type="button"
               onClick={() => void runMicTest()}
-              className="rounded-full bg-[#102E26] min-h-11 px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#1FA36B] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1FA36B]"
+              className="rounded-full bg-[#102E26] min-h-11 px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#15803D] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
             >
               {t('diag.runMicTest')}
             </button>
@@ -930,7 +1122,7 @@ export default function DiagnosticsClient() {
         </div>
         {liveWarnings.map((w) => (
           <p key={w} role="alert" className="mt-1 text-center text-sm font-semibold text-[#1C2420]">
-            {LEVEL_WARNING_COPY[w]}
+            {levelWarningCopy(w)}
           </p>
         ))}
         <dl className="mt-3 space-y-1 text-sm">
@@ -942,12 +1134,13 @@ export default function DiagnosticsClient() {
           <div className="flex flex-wrap justify-between gap-2"><dt className="font-semibold">{t('diag.sampleRate')}</dt><dd className="font-mono">{sampleRate === null ? '—' : `${sampleRate} Hz${trackSampleRate !== null && trackSampleRate !== sampleRate ? ` (mic: ${trackSampleRate} Hz)` : ''}`}</dd></div>
           <div className="flex flex-wrap justify-between gap-2"><dt className="font-semibold">{t('diag.vad')}</dt><dd>{vadSpeaking ? <Pill ok>{t('diag.speakingNow')}</Pill> : voiceDetected ? <Pill ok>{t('diag.heardSpeech')}</Pill> : <Pill warn>{t('diag.notDetected')}</Pill>}</dd></div>
           <div className="flex flex-wrap justify-between gap-2"><dt className="font-semibold">{t('diag.audioContext')}</dt><dd className="font-mono">{ctxState}{sampleRate ? ` · ${sampleRate} Hz` : ''}</dd></div>
+          <div className="flex flex-wrap justify-between gap-2"><dt className="font-semibold">{t('diag.workletModule')}</dt><dd className="font-mono">{workletProbe ?? t('diag.notTestedRunMic')}</dd></div>
           <div className="flex flex-wrap justify-between gap-2"><dt className="font-semibold">{t('diag.micTrack')}</dt><dd className="font-mono">{trackInfo}</dd></div>
           {(trackMuted || trackEnded) && (
             <div className="flex flex-wrap justify-between gap-2"><dt className="font-semibold">{t('diag.trackStatus')}</dt><dd>{trackEnded ? <Pill>{t('diag.endedMidTest')}</Pill> : <Pill warn>{t('diag.mutedItself')}</Pill>}</dd></div>
           )}
           {deviceLabels.length > 0 && (
-            <div className="flex flex-wrap justify-between gap-2"><dt className="font-semibold">{t('diag.inputsFound')}</dt><dd>{deviceLabels.join(', ')}</dd></div>
+            <div className="flex flex-wrap justify-between gap-2"><dt className="font-semibold">{t('diag.inputsFound')}</dt><dd>{deviceLabels.map((l) => (l.length > 24 ? `${l.slice(0, 24)}…` : l)).join(', ')}</dd></div>
           )}
           <div className="flex flex-wrap justify-between gap-2"><dt className="font-semibold">{t('diag.framesAnalysed')}</dt><dd className="font-mono">{framesSeen}</dd></div>
         </dl>
@@ -963,7 +1156,7 @@ export default function DiagnosticsClient() {
           <button
             type="button"
             onClick={() => void loadEngineTest()}
-            className="mt-4 rounded-full bg-[#102E26] min-h-11 px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#1FA36B] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1FA36B]"
+            className="mt-4 rounded-full bg-[#102E26] min-h-11 px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#15803D] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
           >
             {t('diag.loadEngine')}
           </button>
@@ -977,30 +1170,43 @@ export default function DiagnosticsClient() {
         {engineError && <p role="alert" className="mt-3 rounded-lg bg-[#FFFBF2] border border-[#E5E7EB] px-3 py-2 text-sm">{engineError}</p>}
         {engineInfo && <p className="mt-3 text-sm text-[#5b6b62]">{engineInfo}</p>}
         {/* Mic round 2, Job 0: backend + fallbacks were never displayed
-            anywhere; fromCache per stage is the honest load record. */}
+            anywhere; fromCache per stage is the honest load record.
+            E-01 (v1.7): the label now names the resolved ONNX provider
+            outright — "webgpu" means WebGPU engaged on this phone,
+            "wasm" means it fell back to single-thread WASM (the
+            fallbacks say why). The full backend string stays in
+            parentheses for precision; the same value is also in the
+            '[tilawa] model-info' console log. */}
         {engineBackend && (
           <p className="mt-1 text-sm text-[#5b6b62]">
-            Backend: {engineBackend}
-            {engineFallbacks.length > 0 ? ` · fallbacks: ${engineFallbacks.join('; ')}` : ' · no fallbacks'}
+            {t('diag.onnxProvider').replace('{provider}', engineBackend.split('/').pop() ?? '').replace('{backend}', engineBackend)}
+            {engineFallbacks.length > 0 ? t('diag.fallbacks').replace('{list}', engineFallbacks.join('; ')) : t('diag.noFallbacks')}
             {Object.keys(engineFromCache).length > 0
-              ? ` · from this device: ${Object.entries(engineFromCache).filter(([, v]) => v).map(([k]) => k).join(', ') || 'none'}`
+              ? t('diag.fromDevice').replace('{list}', Object.entries(engineFromCache).filter(([, v]) => v).map(([k]) => k).join(', ') || t('diag.none'))
               : ''}
           </p>
         )}
-        {engineState === 'ready' && (
-          <p className="mt-1 text-sm font-semibold text-[#102E26]">Ready to recite</p>
-        )}
-        {/* Mic round 2, capture job: optional mic picker — the
-            capture test below opens the picked device, so the test
-            measures the mic the user actually recites with. */}
-        <MicDevicePicker className="mt-3 flex flex-col items-start gap-1 text-xs text-[#5b6b62]" />
+        {/* B-4 (v1.7): clear the recognition cache — the recovery when
+            a cached model/reference is corrupt. Disabled while the
+            engine is loading, so the clear cannot race a download. */}
+        <div className="mt-4">
+          <button
+            type="button"
+            onClick={() => void clearEngineCache()}
+            disabled={cacheClearing || engineState === 'loading'}
+            className="rounded-full border border-[#E5E7EB] bg-white min-h-11 px-5 py-2.5 text-sm font-semibold text-[#102E26] hover:bg-[#FFFBF2] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D] disabled:opacity-50"
+          >
+            {cacheClearing ? t('diag.clearing') : t('diag.clearCache')}
+          </button>
+          {cacheClearMsg && <p role="status" className="mt-2 text-sm text-[#5b6b62]">{cacheClearMsg}</p>}
+        </div>
         {(engineState === 'ready' || engineState === 'listening') && (
           <div className="mt-4 flex flex-wrap gap-2">
             {engineState === 'ready' ? (
               <button
                 type="button"
                 onClick={() => void startEngineTest()}
-                className="rounded-full bg-[#1FA36B] min-h-11 px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#102E26] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1FA36B]"
+                className="rounded-full bg-[#15803D] min-h-11 px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#102E26] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
               >
                 {t('diag.startEngineTest')}
               </button>
@@ -1029,13 +1235,16 @@ export default function DiagnosticsClient() {
             {/* Mic round 2, Jobs 0/3: first-lock detail + latency splits
                 + anchor, in the UI instead of console-only. */}
             <p className="mt-1 font-mono text-xs">
-              First lock: {engineResult.firstLock
-                ? `${engineResult.firstLock.span ?? '—'} · per ${engineResult.firstLock.spanPer ?? '—'} · conf ${engineResult.firstLock.spanConf ?? '—'} · ${engineResult.firstLock.wordsBefore ?? '—'} words before`
-                : 'never locked'}
-              {' · '}Anchor: {engineResult.anchorKey ?? '—'} (index {engineResult.anchorIndex ?? '—'})
-              {' · '}Tap → first sample: {engineResult.latency?.tapToFirstSampleMs ?? '—'} ms
-              {' · '}First sample → first lock: {engineResult.latency?.firstSampleToFirstLockMs ?? '—'} ms
-              {' · '}Tap → listen: {engineResult.latency?.tapToListenMs ?? '—'} ms
+              {t('diag.firstLock').replace('{value}', engineResult.firstLock
+                ? `${engineResult.firstLock.span ?? '—'} · per ${engineResult.firstLock.spanPer ?? '—'} · conf ${engineResult.firstLock.spanConf ?? '—'} · ${t('diag.wordsBefore').replace('{n}', String(engineResult.firstLock.wordsBefore ?? '—'))}`
+                : t('diag.neverLocked'))}
+              {' · '}{t('diag.anchor').replace('{key}', engineResult.anchorKey ?? '—').replace('{index}', String(engineResult.anchorIndex ?? '—'))}
+              {' · '}{t('diag.tapFirstSample').replace('{n}', String(engineResult.latency?.tapToFirstSampleMs ?? '—'))}
+              {' · '}{t('diag.firstSampleLock').replace('{n}', String(engineResult.latency?.firstSampleToFirstLockMs ?? '—'))}
+              {' · '}{t('diag.tapListen').replace('{n}', String(engineResult.latency?.tapToListenMs ?? '—'))}
+              {' · '}stop first {engineResult.stopTiming?.firstResultMs ?? '—'}ms final {engineResult.stopTiming?.finalMs ?? '—'}ms
+              {engineResult.gradingFallback ? ' · grading-fallback' : ''}
+              {(engineResult.captureLossKeys?.length ?? 0) > 0 ? ` · capture-loss ${engineResult.captureLossKeys!.length}` : ''}
             </p>
             {engineResult.noSpeech && engineResult.micHeardAudio ? (
               <p role="alert" className="mt-2 font-semibold">
@@ -1078,6 +1287,167 @@ export default function DiagnosticsClient() {
             </li>
           ))}
         </ul>
+      </section>
+
+      {/* ---------- v1.34 recognition check & report ---------- */}
+      <section aria-label={t('ai.diagTitle')} className="rounded-2xl bg-white border border-[#E5E7EB] p-4 sm:p-6 shadow-sm">
+        <h2 className="text-lg font-bold text-[#102E26]">{t('ai.diagTitle')}</h2>
+        <p className="mt-1 text-sm text-[#5b6b62]">{t('ai.diagIntro')}</p>
+        <dl className="mt-3 space-y-1 text-sm">
+          <div className="flex flex-wrap justify-between gap-2">
+            <dt className="font-semibold">{t('ai.deviceTier')}</dt>
+            <dd>{t(devTier === 'low' ? 'ai.tierLow' : devTier === 'mid' ? 'ai.tierMid' : devTier === 'high' ? 'ai.tierHigh' : 'ai.tierUnknown')}</dd>
+          </div>
+          <div className="flex flex-wrap justify-between gap-2">
+            <dt className="font-semibold">{t('ai.modelTier')}</dt>
+            <dd className="font-mono">{modelTier}</dd>
+          </div>
+          {(() => {
+            const lag = engineResult?.diagnostics?.p50 != null && engineResult?.diagnostics?.p95 != null
+              ? { median: engineResult.diagnostics.p50, p95: engineResult.diagnostics.p95, source: t('ai.lagFromTest') }
+              : bench
+                ? { median: bench.median, p95: bench.p95, source: t('ai.lagFromRecitation') }
+                : null;
+            return lag ? (
+              <>
+                <div className="flex flex-wrap justify-between gap-2">
+                  <dt className="font-semibold">{t('ai.lagMedian')}</dt>
+                  <dd className="font-mono">{Math.round(lag.median)} ms</dd>
+                </div>
+                <div className="flex flex-wrap justify-between gap-2">
+                  <dt className="font-semibold">{t('ai.lagP95')}</dt>
+                  <dd className="font-mono">{Math.round(lag.p95)} ms · {lag.source}</dd>
+                </div>
+              </>
+            ) : (
+              <div className="flex flex-wrap justify-between gap-2">
+                <dt className="font-semibold">{t('ai.lagMedian')} / {t('ai.lagP95')}</dt>
+                <dd>{t('ai.lagNone')}</dd>
+              </div>
+            );
+          })()}
+          <div className="flex flex-wrap justify-between gap-2">
+            <dt className="font-semibold">{t('ai.audioHealth')}</dt>
+            <dd>{(() => {
+              const h: AudioHealthLabel = audioHealthLabel({
+                framesSeen,
+                peakDb: peakDb === -120 ? null : peakDb,
+                noiseFloorDb,
+                clipFrames,
+              });
+              return h === 'good' ? <Pill ok>{t('ai.healthGood')}</Pill>
+                : h === 'quiet' ? <Pill warn>{t('ai.healthQuiet')}</Pill>
+                : h === 'clipping' ? <Pill>{t('ai.healthClipping')}</Pill>
+                : h === 'noisy' ? <Pill warn>{t('ai.healthNoisy')}</Pill>
+                : <Pill warn>{t('ai.healthNotTested')}</Pill>;
+            })()}</dd>
+          </div>
+        </dl>
+        <div className="mt-4 border-t border-[#E5E7EB] pt-4">
+          <p className="text-sm text-[#5b6b62]">{t('ai.reportIntro')}</p>
+          <div className="mt-3 flex flex-wrap items-end gap-2">
+            <label className="grid gap-1 text-sm font-semibold">
+              {t('ai.verseKeyLabel')}
+              <input
+                value={reportKey}
+                onChange={(e) => { setReportKey(e.target.value); setReportWord(null); }}
+                inputMode="numeric"
+                placeholder="2:255"
+                className="min-h-11 w-32 rounded-lg border border-[#E5E7EB] px-3 py-2 font-mono text-sm"
+              />
+            </label>
+            <div className="flex flex-wrap gap-2" role="group" aria-label={t('ai.reportIssue')}>
+              {(['ayah', 'word'] as const).map((scope) => (
+                <button
+                  key={scope}
+                  type="button"
+                  aria-pressed={reportScope === scope}
+                  onClick={() => setReportScope(scope)}
+                  className={`min-h-11 rounded-full border px-4 py-2 text-sm font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D] ${reportScope === scope ? 'border-[#15803D] bg-[#E4FFF2] text-[#102E26]' : 'border-[#E5E7EB] hover:bg-[#FFFBF2]'}`}
+                >
+                  {t(scope === 'word' ? 'ai.reportScopeWord' : 'ai.reportScopeAyah')}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={submitReport}
+              className="rounded-full bg-[#102E26] min-h-11 px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#15803D] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
+            >
+              {t('ai.reportIssue')}
+            </button>
+          </div>
+          {reportScope === 'word' && (
+            <div className="mt-3 grid gap-2" data-testid="diagnostics-report-picker">
+              <p className="text-sm font-semibold">{t('ai.reportPickWord')}</p>
+              {!isVerseKey(reportKey.trim()) ? (
+                <p className="text-sm text-[#5b6b62]">{t('ai.reportInvalid')}</p>
+              ) : reportWordsState === 'loading' && reportWords?.key !== reportKey.trim() ? (
+                <p role="status" className="text-sm text-[#5b6b62]">{t('wbw.loading')}</p>
+              ) : reportWords?.key !== reportKey.trim() ? (
+                <p className="text-sm text-[#5b6b62]">{t('wbw.unavailable')}</p>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {reportWords.words.map((w) => {
+                    const wordKey = `${reportKey.trim()}:${w.pos}`;
+                    const already = liveReports.some((r) => r.wordKey === wordKey);
+                    const selected = reportWord?.pos === w.pos;
+                    return (
+                      <button
+                        key={wordKey}
+                        type="button"
+                        disabled={already}
+                        aria-pressed={selected || already}
+                        onClick={() => setReportWord(w)}
+                        className={`min-h-11 rounded-full border px-4 py-2 text-sm font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D] disabled:opacity-50 ${selected ? 'border-[#15803D] bg-[#E4FFF2] text-[#102E26]' : 'border-[#E5E7EB] hover:bg-[#FFFBF2]'}`}
+                      >
+                        {w.text
+                          ? <span dir="rtl" lang="ar" className="font-quran text-lg leading-[1.9]">{w.text}</span>
+                          : t('ai.reportWordLabel').replace('{n}', String(w.pos))}
+                        {' · '}{t('ai.reportWordLabel').replace('{n}', String(w.pos))}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+          {reportMsg && <p role="status" className="mt-2 text-sm font-semibold">{reportMsg}</p>}
+          <p className="mt-3 text-sm font-semibold">{t('ai.reportedTitle')}</p>
+          <p className="mt-1 text-sm text-[#5b6b62]">{t('ai.reportedIntro')}</p>
+          {liveReports.length === 0 ? (
+            <p className="mt-1 text-sm text-[#5b6b62]">{t('ai.reportNone')}</p>
+          ) : (
+            <ul className="mt-1 space-y-1 text-sm">
+              {liveReports.map((r) => (
+                <li key={r.id} className="flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    <span className="font-mono">{r.verseKey}</span>
+                    {' · '}{t(r.scope === 'word' ? 'ai.reportScopeWord' : 'ai.reportScopeAyah')}
+                    {r.scope === 'word' && r.wordKey
+                      ? ` · ${t('ai.reportWordLabel').replace('{n}', r.wordKey.split(':')[2] ?? '')}`
+                      : ''}
+                    {r.wordText ? (
+                      <>{' '}<span dir="rtl" lang="ar" className="font-quran text-lg leading-[1.9]">{r.wordText}</span></>
+                    ) : null}
+                    {' · '}{t(r.source === 'diagnostics' ? 'ai.reportSourceDiagnostics'
+                      : r.source === 'reader' ? 'ai.reportSourceReader'
+                      : r.source === 'earlier' ? 'ai.reportSourceEarlier'
+                      : 'ai.reportSourceStudio')}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => restoreReport(r)}
+                    data-testid={`diagnostics-restore-report-${r.id}`}
+                    className="min-h-11 rounded-full border border-[#E5E7EB] px-4 py-2 text-sm font-semibold hover:bg-[#FFFBF2] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
+                  >
+                    {t('ai.restoreReport')}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
       </section>
 
       <p className="text-xs text-[#5b6b62]">

@@ -20,7 +20,7 @@ export const metadata: Metadata = {
 
 export default function DiagnosticsPage() {
   return (
-    <main className="mx-auto max-w-3xl px-4 pb-16 pt-6 sm:pt-8">
+    <main className="mx-auto max-w-3xl safe-page-pt-6 safe-pb-16 safe-px-5 px-5">
       <Breadcrumb
         items={[
           { label: 'Home', href: '/' },

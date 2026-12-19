@@ -32,7 +32,7 @@
 // ReaderScreen's mistake handling.
 
 /** The mistake kinds: word-level (Tilawa checker) + test-mode peek. */
-export type ReaderMistakeType = 'wrong' | 'missed' | 'peek' | 'uncertain';
+export type ReaderMistakeType = 'wrong' | 'missed' | 'extra' | 'peek' | 'uncertain' | 'provisional' | 'tracking';
 
 export interface ReaderMistake {
   /**
@@ -70,7 +70,24 @@ export function mistakeTypeLabel(type: ReaderMistakeType): string {
   // Phase 1 (mic upgrade): 'uncertain' is not a mistake — the checker
   // flagged the word and then doubted it. Neutral label, never "wrong".
   if (type === 'uncertain') return 'Not sure';
+  // v1.17: a due omission, still owed — provisional, not a mistake yet.
+  if (type === 'provisional') return 'Still owed';
+  if (type === 'tracking') return 'Tracking';
+  if (type === 'extra') return 'Extra word';
   return type === 'wrong' ? 'Wrong word' : 'Skipped word';
+}
+
+/** Translated badge text for a mistake kind (H-02, v1.7) — the
+ *  reader's labels ("Wrong word" / "Skipped word") are different
+ *  from the progress-taxonomy labels in MistakeAudioButton and
+ *  must NOT be swapped for them. */
+export function readerMistakeTypeLabelT(type: ReaderMistakeType, t: (key: string) => string): string {
+  if (type === 'peek') return t('mistakes.labelPeeked');
+  if (type === 'uncertain') return t('mistakes.labelNotSure');
+  if (type === 'provisional') return t('mistakes.labelStillOwed');
+  if (type === 'tracking') return t('studio.trackingBlue');
+  if (type === 'extra') return t('mistakes.labelExtra');
+  return type === 'wrong' ? t('mistakes.labelWrong') : t('mistakes.labelSkipped');
 }
 
 import { loadMistakes } from '../progress';

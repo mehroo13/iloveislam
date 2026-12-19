@@ -15,7 +15,8 @@
 // MushafReader (no layout/edition/ayah) still restores here — the
 // layout falls back to the stored layout pref, the edition to the
 // settings doc, the ayah to the top of the page.
-//   page    — mushaf page number (1..604 Madani, 1..610 Indo-Pak)
+//   page    — mushaf page number in the edition below (604 Madani,
+//             610 Indo-Pak)
 //   mode    — MushafReader's mode: 'page' = its own page-by-page
 //             view, 'continuous' = Quran Text or Translation (kept
 //             so a spot saved here still restores there, and vice
@@ -42,7 +43,11 @@
 //             exactly, not just at the page top. Null in Book mode
 //             (the whole page is always in view).
 
-import type { MushafEditionId } from './mushaf-edition';
+import {
+  normalizeMushafEditionId,
+  totalPagesForEdition,
+  type MushafEditionId,
+} from './mushaf-edition';
 import type { ReaderLayoutMode } from './layout-mode';
 
 export const READER_POS_KEY = 'ili_mushaf_reader_pos_v1';
@@ -59,15 +64,6 @@ export interface ReaderSavedPos {
   ayah?: string | null;
 }
 
-const EDITIONS: readonly string[] = [
-  'madani-1405',
-  'madani-1421',
-  'madani-1441',
-  'indopak',
-  'indopak-13',
-  'indopak-16',
-  'indopak-9',
-];
 const LAYOUTS: readonly string[] = ['text', 'translation'];
 const AYAH_RE = /^\d+:\d+$/;
 
@@ -94,8 +90,16 @@ export function readReaderSavedPos(totalPages = 604): ReaderSavedPos | null {
     if (typeof p.layout === 'string' && LAYOUTS.includes(p.layout)) {
       pos.layout = p.layout as ReaderLayoutMode;
     }
-    if (typeof p.edition === 'string' && EDITIONS.includes(p.edition)) {
-      pos.edition = p.edition as MushafEditionId;
+    if (typeof p.edition === 'string') {
+      // The page number belongs to its edition (13-line Indo-Pak
+      // runs to 847 pages): clamp against that edition's own total,
+      // never the 604 default. The removed 9-line format normalises
+      // to Indo-Pak 15 and clamps into its 610 pages.
+      const edition = normalizeMushafEditionId(p.edition);
+      if (edition) {
+        pos.edition = edition;
+        pos.page = clampPage(p.page, totalPagesForEdition(edition));
+      }
     }
     if (typeof p.ayah === 'string' && AYAH_RE.test(p.ayah)) pos.ayah = p.ayah;
     else if (p.ayah === null) pos.ayah = null;

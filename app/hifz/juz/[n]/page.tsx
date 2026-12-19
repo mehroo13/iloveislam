@@ -6,11 +6,12 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound, permanentRedirect } from 'next/navigation';
 import { getJuz, JUZ_PAGES } from '../../juz';
-import { JUZ_FIRST_PAGE } from '../../mushaf';
 import { getSurahById } from '../../surahs';
-import { Breadcrumb, Attribution, BackToReader } from '../../components/HifzShared';
+import { Breadcrumb, BackToReader } from '../../components/HifzShared';
 import ResumeWriter from '../../components/ResumeWriter';
+import MushafDeepLink from '../../components/MushafDeepLink';
 import { SITE_URL } from '../../lib/fetch';
+import { T, TNamed, JuzMeta, SegmentRange, JuzRunsFrom } from '../../components/LocalizedText';
 
 export async function generateStaticParams() {
   return JUZ_PAGES.map((j) => ({ n: String(j.n) }));
@@ -63,7 +64,7 @@ export default async function JuzPage({ params }: { params: Promise<{ n: string 
   const next = getJuz(juz.n + 1);
 
   return (
-    <main className="mx-auto max-w-3xl px-4 pb-16 pt-6 sm:pt-8">
+    <main className="mx-auto max-w-3xl safe-page-pt-6 safe-pb-16 safe-px-5 px-5">
       {/* Reader resume (2026-11-28): opening this Juz is where the user
           left off — record its first page + first ayah, or reopening
           returns to the old reader spot, not this Juz. */}
@@ -84,81 +85,64 @@ export default async function JuzPage({ params }: { params: Promise<{ n: string 
         <p dir="rtl" lang="ar" className="font-quran text-3xl text-[#FFB800]">
           {juz.arabic}
         </p>
-        <h1 className="mt-3 text-2xl font-bold tracking-tight sm:text-3xl">
-          Juz {juz.n} — {juz.name}
-        </h1>
-        <p className="mt-1 text-sm text-white/70">
-          {juz.totalAyahs} ayahs · {juz.segments.length}{' '}
-          {juz.segments.length === 1 ? 'surah' : 'surahs'} · Part {juz.n} of 30
-        </p>
+        <h1 className="mt-3 text-2xl font-bold tracking-tight sm:text-3xl"><TNamed k="juz.title" name={juz.name} n={juz.n} /></h1>
+        <JuzMeta ayahs={juz.totalAyahs} surahs={juz.segments.length} part={juz.n} className="mt-1 text-sm text-white/70" />
         {firstSurah && (
           <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
             <Link
               href={`/hifz/recite?surah=${firstSurah.slug}&ayah=1&from=juz:${juz.n}`}
               className="inline-block rounded-full bg-[#FFB800] px-6 py-3 text-sm font-bold text-[#102E26] hover:brightness-110"
             >
-              Start reciting — Surah {firstSurah.name}
+              <TNamed k="juz.startReciting" name={firstSurah.name} />
             </Link>
-            <Link
-              href={`/hifz/mushaf/${JUZ_FIRST_PAGE[juz.n]}`}
+            <MushafDeepLink
+              juz={juz.n}
+              labelKey="deep.readAsMushafShort"
               className="inline-block rounded-full border border-white/40 px-6 py-3 text-sm font-bold text-white hover:bg-white/10"
-            >
-              Read as Mushaf →
-            </Link>
+            />
           </div>
         )}
       </header>
 
       <section aria-labelledby="surahs-heading" className="mt-8">
-        <h2 id="surahs-heading" className="text-xl font-bold text-[#102E26]">
-          Surahs in Juz {juz.n}
-        </h2>
+        <h2 id="surahs-heading" className="text-xl font-bold text-[#102E26]"><T k="juz.surahsIn" n={juz.n} /></h2>
         <ul className="mt-3 divide-y divide-[#E5E7EB] rounded-2xl border border-[#E5E7EB] bg-white shadow-sm">
           {juz.segments.map((seg) => {
             const surah = getSurahById(seg.surahId);
             if (!surah) return null;
-            const range =
-              seg.fromAyah === 1 && seg.toAyah === surah.ayahCount
-                ? `all ${surah.ayahCount} ayahs`
-                : seg.fromAyah === seg.toAyah
-                  ? `ayah ${seg.fromAyah}`
-                  : `ayahs ${seg.fromAyah}–${seg.toAyah}`;
             return (
               <li key={seg.surahId}>
                 <Link
                   href={`/hifz/${surah.slug}`}
                   className="flex min-w-0 items-center gap-3 px-4 py-3 hover:bg-[#FFFBF2]"
                 >
-                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#E4FFF2] text-xs font-bold text-[#1FA36B]">
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#E4FFF2] text-xs font-bold text-[#15803D]">
                     {surah.id}
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate font-semibold text-[#102E26]">
-                      Surah {surah.name}
+                      <TNamed k="juz.surahNamed" name={surah.name} />
                     </span>
                     <span className="block truncate text-sm text-[#5b6b62]">
-                      {surah.meaning} · {range}
+                      {surah.meaning} · <SegmentRange from={seg.fromAyah} to={seg.toAyah} total={surah.ayahCount} />
                     </span>
                   </span>
-                  <span aria-hidden="true" className="shrink-0 font-bold text-[#1FA36B]">→</span>
+                  <span aria-hidden="true" className="shrink-0 font-bold text-[#15803D]">→</span>
                 </Link>
               </li>
             );
           })}
         </ul>
-        <p className="mt-3 text-sm text-[#5b6b62]">
-          Juz {juz.n} runs from {firstSurah?.name} {firstSurah?.id}:{first.fromAyah} to{' '}
-          {getSurahById(last.surahId)?.name} {last.surahId}:{last.toAyah}.
-        </p>
+        <p className="mt-3 text-sm text-[#5b6b62]"><JuzRunsFrom n={juz.n} fromName={firstSurah?.name ?? ''} fromRef={`${firstSurah?.id}:${first.fromAyah}`} toName={getSurahById(last.surahId)?.name ?? ''} toRef={`${last.surahId}:${last.toAyah}`} /></p>
       </section>
 
-      <nav aria-label="More juz" className="mt-8 flex items-center justify-between gap-3">
+      <nav aria-label="Juz" className="mt-8 flex items-center justify-between gap-3">
         {prev ? (
           <Link
             href={prev.n === 30 ? '/hifz/juz-amma' : `/hifz/juz/${prev.n}`}
-            className="rounded-full border border-[#102E26]/15 bg-white px-4 py-2 text-sm font-semibold text-[#1FA36B] hover:border-[#FFB800]"
+            className="rounded-full border border-[#102E26]/15 bg-white px-4 py-2 text-sm font-semibold text-[#15803D] hover:border-[#FFB800]"
           >
-            ← Juz {prev.n} — {prev.name}
+            <TNamed k="juz.prevLink" name={prev.name} n={prev.n} />
           </Link>
         ) : (
           <span />
@@ -166,16 +150,15 @@ export default async function JuzPage({ params }: { params: Promise<{ n: string 
         {next ? (
           <Link
             href={next.n === 30 ? '/hifz/juz-amma' : `/hifz/juz/${next.n}`}
-            className="rounded-full border border-[#102E26]/15 bg-white px-4 py-2 text-sm font-semibold text-[#1FA36B] hover:border-[#FFB800]"
+            className="rounded-full border border-[#102E26]/15 bg-white px-4 py-2 text-sm font-semibold text-[#15803D] hover:border-[#FFB800]"
           >
-            Juz {next.n} — {next.name} →
+            <TNamed k="juz.nextLink" name={next.name} n={next.n} />
           </Link>
         ) : (
           <span />
         )}
       </nav>
 
-      <Attribution reciterName="Mishary Alafasy" />
     </main>
   );
 }

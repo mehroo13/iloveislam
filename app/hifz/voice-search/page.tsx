@@ -3,8 +3,17 @@
 // inside the search pill on the one search screen, so this route
 // redirects there. The redirect keeps every old link, bookmark and
 // PWA shortcut working.
-import { redirect } from 'next/navigation';
+// CAPACITOR: server redirect() is unsupported with output: 'export',
+// so the redirect runs client-side instead.
+'use client';
+
+import { useEffect } from 'react';
+import { useRouter } from 'next/navigation';
 
 export default function VoiceSearchPage() {
-  redirect('/hifz/search');
+  const router = useRouter();
+  useEffect(() => {
+    router.replace('/hifz/search');
+  }, [router]);
+  return null;
 }

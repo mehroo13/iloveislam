@@ -5,15 +5,10 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ALL_SURAHS, getSurahBySlug } from '../../surahs';
-import {
-  fetchVerseByKey, fetchVerseWords, fetchTafsir, ayahJsonLd, SITE_URL,
-} from '../../lib/fetch';
-import { cleanTranslationText, cleanIndopak, KHATTAB_TRANSLATION_ID } from '../../../quran/lib';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import type { SimilarPartner } from '../../components/SimilarVerses';
+import { ayahJsonLd, SITE_URL } from '../../lib/fetch';
+import { cleanTranslationText, cleanIndopak, type Verse } from '../../../quran/lib';
 import AyahClient from '../../components/AyahClient';
-import { Breadcrumb, Attribution, BackToReader } from '../../components/HifzShared';
+import { Breadcrumb, BackToReader } from '../../components/HifzShared';
 
 export async function generateStaticParams() {
   const params: { slug: string; ref: string }[] = [];
@@ -31,26 +26,6 @@ function parseRef(ref: string): { surahId: number; ayah: number } | null {
   return { surahId: Number(m[1]), ayah: Number(m[2]) };
 }
 
-/* Similar-verse partners for one ayah, read server-side from the
-   public/mutashabihat.json dataset (SEO Finding 6) so the partner list
-   is in the served HTML. Module-level cache: the 1.3 MB file is parsed
-   once per server process, not once per ayah page. This lives in the
-   server page file only — never in a file imported by client
-   components (node:fs must not reach the client bundle). */
-let mutashabihatCache: Record<string, SimilarPartner[]> | null = null;
-function getSimilarPartners(key: string): SimilarPartner[] {
-  if (!mutashabihatCache) {
-    try {
-      const data = JSON.parse(
-        readFileSync(join(process.cwd(), 'public', 'mutashabihat.json'), 'utf8'),
-      ) as { byAyah?: Record<string, SimilarPartner[]> };
-      mutashabihatCache = data.byAyah ?? {};
-    } catch {
-      mutashabihatCache = {};
-    }
-  }
-  return mutashabihatCache[key] ?? [];
-}
 
 export async function generateMetadata({
   params,
@@ -107,20 +82,15 @@ export default async function AyahPage({
   if (parsed.ayah < 1 || parsed.ayah > surah.ayahCount) notFound();
 
   const key = `${surah.id}:${parsed.ayah}`;
-  const [verse, words, tafsir] = await Promise.all([
-    fetchVerseByKey(key, KHATTAB_TRANSLATION_ID),
-    fetchVerseWords(key),
-    fetchTafsir(key),
-  ]);
-  if (!verse) {
-    return (
-      <main className="mx-auto max-w-3xl px-4 pb-16 pt-6">
-        <p role="alert" className="rounded-2xl border border-red-200 bg-white px-5 py-4 text-sm text-red-700">
-          This ayah could not be loaded right now. Check your connection and reload the page.
-        </p>
-      </main>
-    );
-  }
+  // CAPACITOR (packaged app, static export): this page is prerendered as
+  // a SHELL — no verse/words/tafsir fetched at build time. That data is
+  // ~160KB per ayah page x 6,236 pages and would not fit in the 150MB
+  // Play AAB. AyahClient fetches the verse + words on mount (shell
+  // effect there); the tafsir loads on demand via TafsirBlock; similar
+  // verses fall back to their client fetch (initialPartners null).
+  // The placeholder keeps the render null-safe (AyahClient guards every
+  // verse field with ?. / ?? '').
+  const verse: Verse = { verse_key: key, verse_number: parsed.ayah, text_indopak: '', text_uthmani: '' };
 
   const description = `Read Surah ${surah.name} verse ${parsed.ayah} with Indo-Pak Arabic, Dr. Mustafa Khattab, The Clear Quran translation, word-by-word, audio and tafsir.`;
   const prevKey = parsed.ayah > 1 ? `${surah.id}:${parsed.ayah - 1}` : null;
@@ -129,7 +99,7 @@ export default async function AyahPage({
   const nextLink = nextKey;
 
   return (
-    <main className="mx-auto max-w-3xl px-4 pb-16 pt-6 sm:pt-8">
+    <main className="mx-auto max-w-3xl safe-page-pt-6 safe-pb-16 safe-px-5 px-5">
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{
@@ -176,9 +146,9 @@ export default async function AyahPage({
           surah={surah}
           ayah={parsed.ayah}
           initialVerse={verse}
-          initialWords={words}
-          initialTafsir={tafsir}
-          initialPartners={getSimilarPartners(key)}
+          initialWords={[]}
+          initialTafsir={''}
+          initialPartners={null}
           prevKey={prevLink}
           nextKey={nextLink}
         />
@@ -188,24 +158,24 @@ export default async function AyahPage({
         <h2 id="more-heading" className="text-lg font-bold text-[#102E26]">More from Surah {surah.name}</h2>
         <ul className="mt-3 space-y-2 text-sm">
           <li>
-            <Link href={`/hifz/${surah.slug}`} className="font-semibold text-[#1FA36B] hover:underline">
+            <Link href={`/hifz/${surah.slug}`} className="font-semibold text-[#15803D] hover:underline">
               Study the whole surah — read, listen and memorise →
             </Link>
           </li>
           {isKursi && (
             <li>
-              <Link href="/hifz/ayat-al-kursi" className="font-semibold text-[#1FA36B] hover:underline">
+              <Link href="/hifz/ayat-al-kursi" className="font-semibold text-[#15803D] hover:underline">
                 Ayat al-Kursi — the single-ayah study page →
               </Link>
             </li>
           )}
           <li>
-            <Link href="/hifz/test" className="font-semibold text-[#1FA36B] hover:underline">
+            <Link href="/hifz/test" className="font-semibold text-[#15803D] hover:underline">
               Test yourself on this ayah in Test Mode →
             </Link>
           </li>
           <li>
-            <Link href="/hifz/my-progress" className="font-semibold text-[#1FA36B] hover:underline">
+            <Link href="/hifz/my-progress" className="font-semibold text-[#15803D] hover:underline">
               My progress — streak, mistakes and export →
             </Link>
           </li>
@@ -217,7 +187,6 @@ export default async function AyahPage({
         )}
       </section>
 
-      <Attribution reciterName="Mishary Alafasy" />
     </main>
   );
 }

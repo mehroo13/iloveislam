@@ -1,8 +1,14 @@
 // app/hifz/bookmarks/page.tsx — Bookmarks list (Stage 5, §6).
+// Rebuilt 2026-12-10 (v1.5 FIX 2) in the new design: the screen now
+// matches the rebuilt screens (Mistakes overview / My Progress):
+// light-grey page, BackToReader + 22px ink heading, white cards.
+// Metadata/SEO unchanged; all functionality lives in
+// BookmarksClient (rebuilt in the same pass).
 import type { Metadata } from 'next';
 import BookmarksClient from '../components/BookmarksClient';
-import { Breadcrumb, Attribution, BackToReader } from '../components/HifzShared';
+import { Breadcrumb, BackToReader } from '../components/HifzShared';
 import { SITE_URL } from '../lib/fetch';
+import PageHeader from '../components/PageHeader';
 
 export const metadata: Metadata = {
   title: 'Bookmarks — Saved Ayahs & Mushaf Pages | I Love Islam',
@@ -14,7 +20,7 @@ export const metadata: Metadata = {
 
 export default function BookmarksPage() {
   return (
-    <main className="mx-auto max-w-3xl px-4 pb-16 pt-6 sm:pt-8">
+    <main className="mx-auto max-w-3xl bg-[#F4F5F7] safe-page-pt-4 safe-pb-16 safe-px-5 px-5">
       <Breadcrumb
         items={[
           { label: 'Home', href: '/' },
@@ -23,17 +29,10 @@ export default function BookmarksPage() {
         ]}
       />
       <BackToReader />
-      <header className="mt-4">
-        <h1 className="text-3xl font-bold tracking-tight text-[#102E26] sm:text-4xl">Bookmarks</h1>
-        <p className="mt-2 text-sm leading-relaxed text-[#5b6b62] sm:text-base">
-          Ayahs and Mushaf pages you saved, with a note on each if you added one.
-          Stored only on this device — and included when you export your progress.
-        </p>
-      </header>
+      <PageHeader titleKey="page.bookmarks.title" introKey="page.bookmarks.intro" headerClassName="mt-2" titleClassName="page-title text-[22px] font-bold text-[#111827]" introClassName="mt-1 text-sm leading-relaxed text-[#6B7280]" />
       <div className="mt-6">
         <BookmarksClient />
       </div>
-      <Attribution reciterName="Mishary Alafasy" />
     </main>
   );
 }

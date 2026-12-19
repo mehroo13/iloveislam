@@ -33,17 +33,26 @@ export interface ParsedTajweedAyah {
   segments: TajweedSegment[];
 }
 
-/** Colours per tajweed code (null = default black). */
+/** Colours per tajweed code (null = default black).
+ *  v1.7 (item 13d): these are the per-theme --tj-* CSS variables
+ *  (globals.css :root / [data-theme="dark"] / [data-theme="sepia"]),
+ *  NOT fixed hex — the fixed hex failed WCAG AA in both themes
+ *  (light blue #38BDF8 2.00:1 on light, dark red #991B1B 2.32:1 on
+ *  dark). Every variable is ≥4.5:1 against its own theme's page
+ *  colour, for letter bodies and the small vowel marks alike (a
+ *  mark inherits its base letter's colour below). The rule
+ *  categories are unchanged, and the word-level .tj-* classes in
+ *  globals.css read the same variables. */
 export const TAJWEED_CODE_COLORS: Record<string, string | null> = {
   h: null,
   l: null,
-  n: '#CA8A04',
-  p: '#F97D1D',
-  m: '#991B1B',
-  s: '#9CA3AF',
-  g: '#16A34A',
-  q: '#38BDF8',
-  o: '#EA580C',
+  n: 'var(--tj-madd-tabeei)',
+  p: 'var(--tj-madd-permissible)',
+  m: 'var(--tj-madd-laazim)',
+  s: 'var(--tj-silent)',
+  g: 'var(--tj-ghunna)',
+  q: 'var(--tj-qalqalah)',
+  o: 'var(--tj-madd-wajib)',
   f: null,
   a: null,
   u: null,
@@ -53,8 +62,10 @@ export const TAJWEED_CODE_COLORS: Record<string, string | null> = {
   d: null,
 };
 
-/** Steel blue for tafkhim (heavy) letters. */
-export const TAFKHIM_COLOR = '#0F5E7F';
+/** Steel blue for tafkhim (heavy) letters — also a theme variable
+ *  now (light #0F5E7F 6.69:1, dark #93C5FD 9.34:1 on the card,
+ *  sepia #0F5E7F 6.09:1). */
+export const TAFKHIM_COLOR = 'var(--tj-tafkhim-letter)';
 /** Default text colour. */
 /** Default letter colour — the reader ink, as a CSS variable so the
  *  Light / Dark toggle restyles uncoloured letters too (Phase 7).

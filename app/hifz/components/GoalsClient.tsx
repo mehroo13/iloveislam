@@ -2,7 +2,7 @@
 // Intention model: Goal Name + Action (Review / Memorize / Recite) + Range
 // + Portion + Schedule; flexible ("all") vs portion-based; multiple ranges;
 // reverse-order; recurring goals; auto daily plan; session bars. Stored on
-// this device only. All free — no limits on how many goals you set.
+// this device only. No limits on how many goals you set.
 //
 // Stage 6 (§17): goal progress is REAL, computed from the stored ayah
 // records — "X of Y ayahs in this range memorised" plus the last 7 days
@@ -18,12 +18,12 @@ import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ALL_SURAHS } from '../surahs';
 import { getJuz } from '../juz';
-import { loadProgress, ayahsPractisedOn, localDateString, type HifzProgress } from '../progress';
+import { loadProgress, ayahsPractisedOn, localDateString, localDayOfIso, type HifzProgress } from '../progress';
 import { useT } from '../lib/i18n';
 // The goal store lives in lib/goals.ts (Phase 4) so the reader
 // dashboard writes the same shape to the same key.
 import { loadGoals, saveGoals, newGoalId, GOALS_KEY, type Goal, type GoalAction } from '../lib/goals';
-import { setPageBackHandler } from './HifzShared';
+import { EmptyState, setPageBackHandler } from './HifzShared';
 
 /**
  * The ayahs a goal's range covers, as "surah:ayah" keys — from the real
@@ -82,7 +82,39 @@ function currentMonthEnd(): string {
 type Suggestion = { label: string; note: string; action: GoalAction; range: string; portion: string; schedule: string };
 
 export default function GoalsClient({ preset, createOpenSignal }: { preset?: string; createOpenSignal?: number }) {
+  // CAPACITOR (packaged app, static export): the server page cannot read
+  // ?preset=, so read it client-side when no preset prop was passed.
+  const [urlPreset, setUrlPreset] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    try {
+      const pr = new URLSearchParams(window.location.search).get('preset');
+      if (pr) setUrlPreset(pr);
+    } catch { /* ignore */ }
+  }, []);
+  const effectivePreset = preset ?? urlPreset;
   const t = useT();
+  // v1.24: stored goal values stay canonical English (existing saves keep
+  // working); only their DISPLAY is localized through these maps.
+  const ACTION_LABEL: Record<string,string> = { Memorize: t('goal.memorize'), Review: t('common.review'), Recite: t('common.recite') };
+  const PORTION_LABEL: Record<string,string> = {
+    '1 ayah a day': t('goal.ayahADay1'), '3 ayahs a day': t('goal.ayahADay3'),
+    '5 ayahs a day': t('goal.ayahADay5'), '1 page a day': t('goal.pageADay'),
+    '15 minutes a day': t('goal.minutesADay'), 'Whole surah': t('goal.wholeSurah'),
+    '1 surah a day': t('goal.surahADay'),
+  };
+  const SCHEDULE_LABEL: Record<string,string> = {
+    'Every day': t('goal.everyDay'), 'Weekdays': t('goal.weekdays'),
+    'Every Friday': t('goal.everyFriday'), '3 days a week': t('goal.threeDays'),
+  };
+  const rangeLabel = (r: string): string => {
+    if (r.startsWith('Whole Quran')) return t('goal.wholeQuran');
+    const jm = /^Juz (\d+)$/.exec(r.replace(/\s*\([^)]*\)\s*$/, '').trim());
+    if (jm) return t('goal.juzN').replace('{n}', jm[1]);
+    if (r.startsWith('Surah ')) return t('goal.surahNamed').replace('{name}', r.slice(6));
+    return r;
+  };
+  const portionLabel = (v: string) => PORTION_LABEL[v] ?? v;
+  const scheduleLabel = (v: string) => SCHEDULE_LABEL[v] ?? v;
   const SUGGESTIONS: Suggestion[] = [
     { label: t('hub.completeQuran'), note: t('hub.completeQuranNote'), action: 'Recite', range: 'Whole Quran (114 surahs)', portion: '1 page a day', schedule: 'Every day' },
     { label: t('hub.kahf'), note: t('hub.kahfNote'), action: 'Recite', range: 'Surah Al-Kahf', portion: 'Whole surah', schedule: 'Every Friday' },
@@ -179,7 +211,7 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
     // Deep-link only: the create form opens when a suggestion preset
     // asked for it. It stays closed otherwise — even with no goals yet,
     // so the Goals tab shows the START A NEW GOAL card like Tarteel.
-    const p = preset ? PRESETS[preset] : undefined;
+    const p = effectivePreset ? PRESETS[effectivePreset] : undefined;
     if (p) {
       setShowCreate(true);
       setName(p.name);
@@ -194,7 +226,7 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
     } catch {
       setProgress(null);
     }
-  }, [preset]);
+  }, [effectivePreset]);
 
   // Opened from My Progress → Dashboard ("Start a new goal"): open the
   // create form when the signal changes.
@@ -236,7 +268,7 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
         return next;
       });
       persist(updated);
-      setSavedMsg(`${t('goal.savedA')}${name.trim()}${t('goal.savedB')} ${portion}, ${schedule.toLowerCase()}.`);
+      setSavedMsg(`${t('goal.savedA')}${name.trim()}${t('goal.savedB')} ${portionLabel(portion)}, ${scheduleLabel(schedule)}.`);
       setEditingId(null);
       setName('');
       setShowCreate(false);
@@ -258,7 +290,7 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
     };
     if (!g.name) return;
     persist([g, ...goals]);
-    setSavedMsg(`${t('goal.savedA')}${g.name}${t('goal.savedB')} ${g.portion}, ${g.schedule.toLowerCase()}.`);
+    setSavedMsg(`${t('goal.savedA')}${g.name}${t('goal.savedB')} ${portionLabel(g.portion)}, ${scheduleLabel(g.schedule)}.`);
     setName('');
   };
 
@@ -323,7 +355,7 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
       const perDay = Math.max(1, Math.ceil(keys.length / daysLeft));
       return t('goal.planFlexibleDeadline').replace('{n}', String(perDay)).replace('{date}', deadline);
     }
-    return `${t('goal.planPortionA')} ${portion.toLowerCase()} ${t('goal.planPortionB')} ${schedule.toLowerCase()}.`;
+    return `${t('goal.planPortionA')} ${portionLabel(portion)} ${t('goal.planPortionB')} ${scheduleLabel(schedule)}.`;
   };
 
   // --- Stage 6 (§17): real progress + due reminders, from stored data.
@@ -360,7 +392,7 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
       else if (a.status === 'learning') learning += 1;
       if (a.lastPractised) {
         practised += 1;
-        const day = a.lastPractised.slice(0, 10);
+        const day = localDayOfIso(a.lastPractised);
         if (days.includes(day)) practisedDays.add(day);
       }
     }
@@ -405,16 +437,16 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
       <li className="flex flex-wrap items-center gap-2 rounded-xl bg-[#F4F5F7] px-3 py-2 text-sm">
         <span className="font-semibold text-[#111827]">{g.name}</span>
         <span className="text-[#6B7280]">
-          {g.range} · {g.portion} · {g.schedule}
+          {rangeLabel(g.range)} · {portionLabel(g.portion)} · {scheduleLabel(g.schedule)}
         </span>
         {pct !== null && (
-          <span className="font-bold text-[#1FA36B]">
+          <span className="font-bold text-[#15803D]">
             {g.action === 'Review'
               ? t('rb.goals.pctReviewed').replace('{n}', String(pct))
               : t('rb.goals.pctMemorised').replace('{n}', String(pct))}
           </span>
         )}
-        <Link href="/hifz/recite?from=goals" className="ml-auto font-semibold text-[#1FA36B] underline">
+        <Link href="/hifz/recite?from=goals" className="btn-t ml-auto">
           {t('goal.practiseNow')}
         </Link>
       </li>
@@ -424,7 +456,7 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
   return (
     <div className="space-y-6">
       {savedMsg && (
-        <p role="status" className="rounded-xl border border-[#E8EAED] bg-white px-4 py-3 text-sm font-semibold text-[#1FA36B]">
+        <p role="status" className="rounded-xl border border-[#E8EAED] bg-white px-4 py-3 text-sm font-semibold text-[#15803D]">
           {savedMsg}
         </p>
       )}
@@ -432,7 +464,7 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
       {/* Stage 6 (§17): opt-in in-app reminders. Only when a reminded goal
           is due and nothing has been practised today yet. */}
       {dueReminders.length > 0 && (
-        <section aria-label={t('rb.goals.reminders')} className="rounded-2xl border border-[#FFB800] bg-[#F4F5F7] p-5 shadow-sm">
+        <section aria-label={t('rb.goals.reminders')} className="gold-tint rounded-2xl p-5 shadow-card">
           <h2 className="text-lg font-bold text-[#111827]">{t('rb.goals.reminderTitle')}</h2>
           <ul className="mt-2 space-y-1 text-sm text-[#6B7280]">
             {dueReminders.map((g) => (
@@ -466,7 +498,7 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
             }
             setShowCreate((v) => !v);
           }}
-          className="flex min-h-14 w-full items-center justify-center gap-3 rounded-2xl border border-[#E8EAED] bg-white px-4 py-3 text-sm font-bold text-[#111827] shadow-sm hover:border-[#1FA36B]"
+          className="btn-s w-full"
         >
           <span className="shrink-0 whitespace-nowrap">{showCreate ? t('rb.dash.closeForm') : t('rb.dash.startNewGoal')}</span>
           {/* Fix 5: when the form is open this is a CLOSE button, so the
@@ -498,15 +530,15 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
               <article key={g.id} className="rounded-2xl border border-[#E8EAED] bg-white p-5 shadow-sm">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <h3 className="text-lg font-bold text-[#111827]">{g.name}</h3>
-                  <span className="rounded-full bg-[#E4FFF2] px-3 py-1 text-xs font-bold text-[#1FA36B]">
-                    {g.action} · {g.shape === 'flexible' ? t('goal.flexibleLabel') : t('goal.portionBased')}
+                  <span className="rounded-full bg-[#E4FFF2] px-3 py-1 text-xs font-bold text-[#15803D]">
+                    {ACTION_LABEL[g.action] ?? g.action} · {g.shape === 'flexible' ? t('goal.flexibleLabel') : t('goal.portionBased')}
                     {g.recurring ? ` · ${t('goal.recurringLabel')}` : ''}
                     {g.reverse ? ` · ${t('goal.reverseLabel')}` : ''}
                     {g.deadline ? ` · by ${g.deadline}` : ''}
                   </span>
                 </div>
                 <p className="mt-1 text-sm text-[#6B7280]">
-                  {g.range} · {g.portion} · {g.schedule}
+                  {rangeLabel(g.range)} · {portionLabel(g.portion)} · {scheduleLabel(g.schedule)}
                 </p>
                 {p === null ? (
                   <p className="mt-3 text-sm text-[#6B7280]">
@@ -525,17 +557,17 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
                             : t('rb.goals.memorisedOf').replace('{a}', String(p.memorised)).replace('{b}', String(p.total))}
                         {p.learning > 0 ? ` · ${t('rb.list.nLearning').replace('{n}', String(p.learning))}` : ''}
                       </span>
-                      <span className="font-bold text-[#1FA36B]">{pct}%</span>
+                      <span className="font-bold text-[#15803D]">{pct}%</span>
                     </div>
                     <div className="mt-1 h-2 overflow-hidden rounded-full bg-[#E8EAED]" role="progressbar" aria-valuenow={pct ?? 0} aria-valuemin={0} aria-valuemax={100} aria-label={t('rb.goals.progressOn').replace('{name}', g.name)}>
-                      <div className="h-full rounded-full bg-[#1FA36B]" style={{ width: `${pct ?? 0}%` }} />
+                      <div className="h-full rounded-full bg-[#15803D]" style={{ width: `${pct ?? 0}%` }} />
                     </div>
                     <div className="mt-3 flex items-end gap-1" aria-label={t('rb.goals.practiceRange')}>
                       {p.days.map((d) => (
                         <span
                           key={d.date}
                           title={`${d.date}: ${d.practised ? t('rb.goals.practisedRange') : t('rb.dash.stNoPractice')}`}
-                          className={`w-6 rounded-t ${d.practised ? 'bg-[#16A34A]' : 'bg-[#E8EAED]'}`}
+                          className={`w-6 rounded-t ${d.practised ? 'bg-[#15803D]' : 'bg-[#E8EAED]'}`}
                           style={{ height: '20px' }}
                         />
                       ))}
@@ -572,7 +604,7 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
                 <div className="mt-3 flex flex-wrap gap-2">
                   <Link
                     href="/hifz/recite?from=goals"
-                    className="inline-flex min-h-11 items-center justify-center rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1FA36B]"
+                    className="inline-flex min-h-11 items-center justify-center rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#15803D]"
                   >
                     {t('goal.practiseNow')}
                   </Link>
@@ -581,21 +613,21 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
                   <button
                     type="button"
                     onClick={() => startEdit(g)}
-                    className="min-h-11 rounded-full border border-[#E8EAED] px-4 py-2 text-sm font-semibold hover:border-[#1FA36B]"
+                    className="min-h-11 rounded-full border border-[#E8EAED] px-4 py-2 text-sm font-semibold hover:border-[#15803D]"
                   >
                     {t('goal.edit')}
                   </button>
                   <button
                     type="button"
                     onClick={() => markComplete(g.id)}
-                    className="min-h-11 rounded-full border border-[#1FA36B] px-4 py-2 text-sm font-semibold text-[#1FA36B] hover:bg-[#E4FFF2]"
+                    className="min-h-11 rounded-full border border-[#15803D] px-4 py-2 text-sm font-semibold text-[#15803D] hover:bg-[#E4FFF2]"
                   >
                     {t('goal.markComplete')}
                   </button>
                   <button
                     type="button"
                     onClick={() => setArchived(g.id, true)}
-                    className="text-sm font-semibold text-[#6B7280] underline"
+                    className="btn-t"
                   >{t('rb.goals.archive')}</button>
                   {confirmDeleteId === g.id ? (
                     <span className="flex flex-wrap items-center gap-2">
@@ -603,14 +635,14 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
                       <button
                         type="button"
                         onClick={() => deleteGoal(g.id)}
-                        className="text-sm font-semibold text-red-700 underline"
+                        className="btn-danger"
                       >
                         {t('goal.yesDelete')}
                       </button>
                       <button
                         type="button"
                         onClick={() => setConfirmDeleteId(null)}
-                        className="text-sm font-semibold text-[#6B7280] underline"
+                        className="btn-t"
                       >
                         {t('rb.dash.keepThem')}
                       </button>
@@ -619,7 +651,7 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
                     <button
                       type="button"
                       onClick={() => setConfirmDeleteId(g.id)}
-                      className="text-sm font-semibold text-red-700 underline"
+                      className="btn-danger"
                     >
                       {t('goal.deleteGoal')}
                     </button>
@@ -635,33 +667,33 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
       {/* Today's goals — small-caps label + white card, like the reference. */}
       <section aria-labelledby="today-heading">
         <h2 id="today-heading" className="text-xs font-bold uppercase tracking-wide text-[#111827]">{t('rb.goals.todayGoals')}</h2>
-        <div className="mt-2 rounded-2xl border border-[#E8EAED] bg-white p-4 shadow-sm">
-          {todaysGoals.length === 0 ? (
-            <p className="text-center text-base text-[#111827]">{t('rb.goals.none')}</p>
-          ) : (
+        {todaysGoals.length === 0 ? (
+          <div className="mt-2"><EmptyState icon="target" tone="gold" title={t('rb.goals.none')} /></div>
+        ) : (
+          <div className="mt-2 rounded-2xl border border-hairline bg-card p-5 shadow-card">
             <ul className="space-y-2">
               {todaysGoals.map((g) => (
                 <GoalRow key={g.id} g={g} />
               ))}
             </ul>
-          )}
-        </div>
+          </div>
+        )}
       </section>
 
       {/* Upcoming goals — small-caps label + white card, like the reference. */}
       <section aria-labelledby="upcoming-heading">
         <h2 id="upcoming-heading" className="text-xs font-bold uppercase tracking-wide text-[#111827]">{t('rb.goals.upcoming')}</h2>
-        <div className="mt-2 rounded-2xl border border-[#E8EAED] bg-white p-4 shadow-sm">
-          {upcomingGoals.length === 0 ? (
-            <p className="text-center text-base text-[#111827]">{t('rb.goals.none')}</p>
-          ) : (
+        {upcomingGoals.length === 0 ? (
+          <div className="mt-2"><EmptyState icon="calendar" tone="gold" title={t('rb.goals.none')} /></div>
+        ) : (
+          <div className="mt-2 rounded-2xl border border-hairline bg-card p-5 shadow-card">
             <ul className="space-y-2">
               {upcomingGoals.map((g) => (
                 <GoalRow key={g.id} g={g} />
               ))}
             </ul>
-          )}
-        </div>
+          </div>
+        )}
       </section>
 
       {/* Archived goals — chevron header + description, like the reference;
@@ -671,42 +703,40 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
           type="button"
           aria-expanded={showArchived}
           onClick={() => setShowArchived((v) => !v)}
-          className="flex w-full items-center justify-between text-left"
+          className="press flex min-h-[48px] w-full items-center justify-between text-left"
         >
           <h2 id="archived-heading" className="text-xl font-bold text-[#111827]">{t('rb.goals.archived')}</h2>
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#9CA3AF" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={`transition-transform ${showArchived ? 'rotate-180' : ''}`}>
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={`transition-transform ${showArchived ? 'rotate-180' : ''}`}>
             <path d="m6 9 6 6 6-6" />
           </svg>
         </button>
         <p className="mt-1 text-sm text-[#6B7280]">{t('rb.dash.archivedDesc')}</p>
         {showArchived &&
           (archivedGoals.length === 0 ? (
-            <div className="mt-2 rounded-2xl border border-[#E8EAED] bg-white p-4 shadow-sm">
-              <p className="text-center text-base text-[#111827]">{t('rb.goals.none')}</p>
-            </div>
+            <div className="mt-2"><EmptyState icon="check" title={t('rb.goals.none')} /></div>
           ) : (
             <ul className="mt-3 space-y-2">
               {archivedGoals.map((g) => (
                 <li key={g.id} className="flex flex-wrap items-center gap-2 rounded-xl bg-[#F4F5F7] px-3 py-2 text-sm">
                   <span className="font-semibold text-[#111827]">{g.name}</span>
                   {g.completed && (
-                    <span className="rounded-full bg-[#E4FFF2] px-2 py-0.5 text-xs font-bold text-[#1FA36B]">{t('goal.completedBadge')}</span>
+                    <span className="rounded-full bg-[#E4FFF2] px-2 py-0.5 text-xs font-bold text-[#15803D]">{t('goal.completedBadge')}</span>
                   )}
-                  <span className="text-[#6B7280]">{g.range} · {g.portion} · {g.schedule}</span>
+                  <span className="text-[#6B7280]">{rangeLabel(g.range)} · {portionLabel(g.portion)} · {scheduleLabel(g.schedule)}</span>
                   <span className="ml-auto flex gap-3">
-                    <button type="button" onClick={() => setArchived(g.id, false)} className="font-semibold text-[#1FA36B] underline">{t('rb.goals.unarchive')}</button>
+                    <button type="button" onClick={() => setArchived(g.id, false)} className="btn-t">{t('rb.goals.unarchive')}</button>
                     {confirmDeleteId === g.id ? (
                       <span className="flex flex-wrap items-center gap-2">
                         <span className="text-sm font-semibold text-red-700">{t('goal.confirmDelete')}</span>
-                        <button type="button" onClick={() => deleteGoal(g.id)} className="font-semibold text-red-700 underline">
+                        <button type="button" onClick={() => deleteGoal(g.id)} className="btn-danger">
                           {t('goal.yesDelete')}
                         </button>
-                        <button type="button" onClick={() => setConfirmDeleteId(null)} className="font-semibold text-[#6B7280] underline">
+                        <button type="button" onClick={() => setConfirmDeleteId(null)} className="btn-t">
                           {t('rb.dash.keepThem')}
                         </button>
                       </span>
                     ) : (
-                      <button type="button" onClick={() => setConfirmDeleteId(g.id)} className="font-semibold text-red-700 underline">
+                      <button type="button" onClick={() => setConfirmDeleteId(g.id)} className="btn-danger">
                         {t('goal.deleteGoal')}
                       </button>
                     )}
@@ -734,13 +764,13 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
               <h3 className="font-bold text-[#111827]">{s.label}</h3>
               <p className="mt-1 text-sm text-[#6B7280]">{s.note}</p>
               <p className="mt-1 text-xs text-[#6B7280]">
-                {s.action} · {s.range} · {s.portion} · {s.schedule}
+                {ACTION_LABEL[s.action] ?? s.action} · {rangeLabel(s.range)} · {portionLabel(s.portion)} · {scheduleLabel(s.schedule)}
                 {s.deadline ? (s.deadline === 'month-end' ? ' · by the end of this month' : ` · by ${s.deadline}`) : ''}
               </p>
               <button
                 type="button"
                 onClick={() => createGoal(s)}
-                className="min-h-11 mt-3 rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1FA36B]"
+                className="min-h-11 mt-3 rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#15803D]"
               >
                 {t('goal.startGoal')}
               </button>
@@ -754,7 +784,7 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
         <>
       {/* New goal */}
       <section ref={formRef} aria-labelledby="new-heading" className="rounded-2xl border border-[#E8EAED] bg-white p-5 shadow-sm sm:p-6">
-        <h2 id="new-heading" className="text-xl font-bold text-[#111827]">{editingId ? 'Edit goal' : t('hub.goalCta')}</h2>
+        <h2 id="new-heading" className="text-xl font-bold text-[#111827]">{editingId ? t('goal.editGoal') : t('hub.goalCta')}</h2>
         <p className="mt-1 text-sm text-[#6B7280]">{t('rb.goals.intentionNote')}</p>
         <div className="mt-4 space-y-4">
           <label className="block text-sm font-semibold">
@@ -788,10 +818,10 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
                 className="mt-1 block w-full rounded-lg border border-[#E8EAED] bg-[#F4F5F7] px-3 py-2.5 text-sm"
               >
                 {ALL_SURAHS.map((s) => (
-                  <option key={s.id} value={`Surah ${s.name}`}>Surah {s.name}</option>
+                  <option key={s.id} value={`Surah ${s.name}`}>{t('goal.surahNamed').replace('{name}', s.name)}</option>
                 ))}
                 {Array.from({ length: 30 }, (_, i) => i + 1).map((n) => (
-                  <option key={n} value={`Juz ${n}`}>Juz {n}</option>
+                  <option key={n} value={`Juz ${n}`}>{t('goal.juzN').replace('{n}', String(n))}</option>
                 ))}
                 <option value="Whole Quran (114 surahs)">{t('goal.wholeQuran')}</option>
               </select>
@@ -833,7 +863,7 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
               type="button"
               aria-expanded={showMore}
               onClick={() => setShowMore((v) => !v)}
-              className="text-sm font-semibold text-[#1FA36B] underline"
+              className="btn-t"
             >
               {t('goal.moreOptions')} {showMore ? '▴' : '▾'}
             </button>
@@ -910,12 +940,12 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
               <h3 className="font-bold text-[#111827]">{s.label}</h3>
               <p className="mt-1 text-sm text-[#6B7280]">{s.note}</p>
               <p className="mt-1 text-xs text-[#6B7280]">
-                {s.action} · {s.range} · {s.portion} · {s.schedule}
+                {ACTION_LABEL[s.action] ?? s.action} · {rangeLabel(s.range)} · {portionLabel(s.portion)} · {scheduleLabel(s.schedule)}
               </p>
               <button
                 type="button"
                 onClick={() => createGoal(s)}
-                className="min-h-11 mt-3 rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1FA36B]"
+                className="min-h-11 mt-3 rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#15803D]"
               >
                 {t('goal.startGoal')}
               </button>
@@ -929,11 +959,11 @@ export default function GoalsClient({ preset, createOpenSignal }: { preset?: str
 
       <p className="text-sm text-[#6B7280]">
         {t('goal.footerA')}{' '}
-        <Link href="/hifz/my-progress" className="font-semibold text-[#1FA36B] underline">
+        <Link href="/hifz/my-progress" className="btn-t">
           {t('common.myProgress')}
         </Link>
         {t('goal.footerB')}{' '}
-        <Link href="/hifz/plans" className="font-semibold text-[#1FA36B] underline">
+        <Link href="/hifz/plans" className="btn-t">
           {t('common.plans')}
         </Link>
         .

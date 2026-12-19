@@ -1,5 +1,5 @@
 // app/hifz/badges.ts — badges / achievements for the Hifz app.
-// Free, no accounts, no locked features: every badge is earned by practice
+// Every badge is earned by practice
 // alone. Nothing here is paywalled and nothing is ever sold.
 //
 // Design: badges are DERIVED from the existing progress document
@@ -46,11 +46,11 @@ export type BadgeCategory =
   | 'journey';
 
 export const CATEGORY_LABELS: Record<BadgeCategory, string> = {
-  streak: 'Streak',
-  memorisation: 'Memorization',
-  revision: 'Revision',
-  accuracy: 'Accuracy',
-  journey: 'Journey',
+  streak: 'badgeCat.streak',
+  memorisation: 'badgeCat.memorisation',
+  revision: 'badgeCat.revision',
+  accuracy: 'badgeCat.accuracy',
+  journey: 'badgeCat.journey',
 };
 
 export const CATEGORY_ORDER: BadgeCategory[] = [
@@ -87,6 +87,10 @@ export interface BadgeDef {
   id: string;
   name: string;
   description: string;
+  /** i18n keys (v1.24): badgeDef.<id>.name / .desc — display uses
+   *  these; name/description stay as the English source of record. */
+  nameKey: string;
+  descKey: string;
   /** ToolIcon name — see app/components/ToolIcon.tsx. */
   icon: string;
   category: BadgeCategory;
@@ -115,6 +119,8 @@ export const BADGES: BadgeDef[] = [
     id: 'streak-3',
     name: 'First Steps',
     description: 'Practise 3 days in a row.',
+    nameKey: 'badgeDef.streak-3.name',
+    descKey: 'badgeDef.streak-3.desc',
     icon: 'flame',
     category: 'streak',
     check: (s) => s.streakDays >= 3,
@@ -124,6 +130,8 @@ export const BADGES: BadgeDef[] = [
     id: 'streak-7',
     name: 'A Week Strong',
     description: 'Practise 7 days in a row.',
+    nameKey: 'badgeDef.streak-7.name',
+    descKey: 'badgeDef.streak-7.desc',
     icon: 'flame',
     category: 'streak',
     check: (s) => s.streakDays >= 7,
@@ -133,6 +141,8 @@ export const BADGES: BadgeDef[] = [
     id: 'streak-30',
     name: 'A Month of Light',
     description: 'Practise 30 days in a row.',
+    nameKey: 'badgeDef.streak-30.name',
+    descKey: 'badgeDef.streak-30.desc',
     icon: 'moon',
     category: 'streak',
     check: (s) => s.streakDays >= 30,
@@ -142,6 +152,8 @@ export const BADGES: BadgeDef[] = [
     id: 'streak-100',
     name: 'Centurion',
     description: 'Practise 100 days in a row.',
+    nameKey: 'badgeDef.streak-100.name',
+    descKey: 'badgeDef.streak-100.desc',
     icon: 'sparkle',
     category: 'streak',
     check: (s) => s.streakDays >= 100,
@@ -152,6 +164,8 @@ export const BADGES: BadgeDef[] = [
     id: 'mem-1',
     name: 'First Ayah',
     description: 'Memorise your first ayah.',
+    nameKey: 'badgeDef.mem-1.name',
+    descKey: 'badgeDef.mem-1.desc',
     icon: 'quran',
     category: 'memorisation',
     check: (s) => s.memorisedAyahs >= 1,
@@ -161,6 +175,8 @@ export const BADGES: BadgeDef[] = [
     id: 'mem-surah-1',
     name: 'First Surah',
     description: 'Memorise a whole surah, every ayah.',
+    nameKey: 'badgeDef.mem-surah-1.name',
+    descKey: 'badgeDef.mem-surah-1.desc',
     icon: 'bookmark',
     category: 'memorisation',
     check: (s) => s.memorisedSurahs.length >= 1,
@@ -170,6 +186,8 @@ export const BADGES: BadgeDef[] = [
     id: 'mem-juz-amma',
     name: 'Juz Amma Complete',
     description: 'Memorise all of Juz Amma (surahs 78–114).',
+    nameKey: 'badgeDef.mem-juz-amma.name',
+    descKey: 'badgeDef.mem-juz-amma.desc',
     icon: 'moon',
     category: 'memorisation',
     check: (s) => s.juzAmmaComplete,
@@ -179,6 +197,8 @@ export const BADGES: BadgeDef[] = [
     id: 'mem-juz-1',
     name: 'One Juz',
     description: 'Memorise a whole juz.',
+    nameKey: 'badgeDef.mem-juz-1.name',
+    descKey: 'badgeDef.mem-juz-1.desc',
     icon: 'quran',
     category: 'memorisation',
     check: (s) => s.juzMemorised >= 1,
@@ -188,6 +208,8 @@ export const BADGES: BadgeDef[] = [
     id: 'mem-juz-5',
     name: 'Five Juz',
     description: 'Memorise five juz.',
+    nameKey: 'badgeDef.mem-juz-5.name',
+    descKey: 'badgeDef.mem-juz-5.desc',
     icon: 'quran',
     category: 'memorisation',
     check: (s) => s.juzMemorised >= 5,
@@ -197,6 +219,8 @@ export const BADGES: BadgeDef[] = [
     id: 'mem-juz-10',
     name: 'Ten Juz',
     description: 'Memorise ten juz — a third of the Quran.',
+    nameKey: 'badgeDef.mem-juz-10.name',
+    descKey: 'badgeDef.mem-juz-10.desc',
     icon: 'quran',
     category: 'memorisation',
     check: (s) => s.juzMemorised >= 10,
@@ -206,6 +230,8 @@ export const BADGES: BadgeDef[] = [
     id: 'mem-half',
     name: 'Half the Quran',
     description: `Memorise ${HALF_QURAN_AYAHS.toLocaleString()} ayahs — half the Quran.`,
+    nameKey: 'badgeDef.mem-half.name',
+    descKey: 'badgeDef.mem-half.desc',
     icon: 'names',
     category: 'memorisation',
     check: (s) => s.memorisedAyahs >= HALF_QURAN_AYAHS,
@@ -215,6 +241,8 @@ export const BADGES: BadgeDef[] = [
     id: 'mem-full',
     name: 'Hafiz',
     description: `Memorise the whole Quran — all ${TOTAL_AYAHS.toLocaleString()} ayahs.`,
+    nameKey: 'badgeDef.mem-full.name',
+    descKey: 'badgeDef.mem-full.desc',
     icon: 'sparkle',
     category: 'memorisation',
     check: (s) => s.memorisedAyahs >= TOTAL_AYAHS,
@@ -225,6 +253,8 @@ export const BADGES: BadgeDef[] = [
     id: 'rev-100',
     name: 'Reviser',
     description: 'Revisit 100 ayahs after memorising them.',
+    nameKey: 'badgeDef.rev-100.name',
+    descKey: 'badgeDef.rev-100.desc',
     icon: 'check',
     category: 'revision',
     check: (s) => s.revisedAyahs >= 100,
@@ -234,6 +264,8 @@ export const BADGES: BadgeDef[] = [
     id: 'rev-500',
     name: 'Steadfast Reviewer',
     description: 'Revisit 500 ayahs after memorising them.',
+    nameKey: 'badgeDef.rev-500.name',
+    descKey: 'badgeDef.rev-500.desc',
     icon: 'check',
     category: 'revision',
     check: (s) => s.revisedAyahs >= 500,
@@ -243,6 +275,8 @@ export const BADGES: BadgeDef[] = [
     id: 'rev-1000',
     name: 'Guardian of Memory',
     description: 'Revisit 1,000 ayahs after memorising them.',
+    nameKey: 'badgeDef.rev-1000.name',
+    descKey: 'badgeDef.rev-1000.desc',
     icon: 'bookmark',
     category: 'revision',
     check: (s) => s.revisedAyahs >= 1000,
@@ -253,6 +287,8 @@ export const BADGES: BadgeDef[] = [
     id: 'acc-80',
     name: 'Steady Voice',
     description: 'Score 80% or more in a Test Mode test.',
+    nameKey: 'badgeDef.acc-80.name',
+    descKey: 'badgeDef.acc-80.desc',
     icon: 'mic',
     category: 'accuracy',
     check: (s) => (s.bestTestPct ?? 0) >= 80,
@@ -262,6 +298,8 @@ export const BADGES: BadgeDef[] = [
     id: 'acc-95',
     name: 'Near Perfect',
     description: 'Score 95% or more in a Test Mode test.',
+    nameKey: 'badgeDef.acc-95.name',
+    descKey: 'badgeDef.acc-95.desc',
     icon: 'mic',
     category: 'accuracy',
     check: (s) => (s.bestTestPct ?? 0) >= 95,
@@ -271,6 +309,8 @@ export const BADGES: BadgeDef[] = [
     id: 'acc-100',
     name: 'Flawless',
     description: 'Score 100% in a Test Mode test — every question correct.',
+    nameKey: 'badgeDef.acc-100.name',
+    descKey: 'badgeDef.acc-100.desc',
     icon: 'check',
     category: 'accuracy',
     check: (s) => (s.bestTestPct ?? 0) >= 100,
@@ -281,6 +321,8 @@ export const BADGES: BadgeDef[] = [
     id: 'days-7',
     name: 'Consistent',
     description: 'Practise on 7 different days.',
+    nameKey: 'badgeDef.days-7.name',
+    descKey: 'badgeDef.days-7.desc',
     icon: 'calendar',
     category: 'journey',
     check: (s) => s.practiceDays >= 7,
@@ -290,6 +332,8 @@ export const BADGES: BadgeDef[] = [
     id: 'days-30',
     name: 'Dedicated',
     description: 'Practise on 30 different days.',
+    nameKey: 'badgeDef.days-30.name',
+    descKey: 'badgeDef.days-30.desc',
     icon: 'calendar',
     category: 'journey',
     check: (s) => s.practiceDays >= 30,

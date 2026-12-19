@@ -51,6 +51,41 @@
   src: url('/fonts/amiri-latin-700.woff2') format('woff2');
   unicode-range: U+0000-00FF, U+2000-206F;
 }
+/* v1.15 fixed-layout mushaf fonts. UthmanicHafs (KFGQPC, free to use,
+   copy and distribute unmodified) is the Madani print's own typeface;
+   surah-names (Quran Foundation / QUL) renders `surah001`..`surah114`
+   as the printed calligraphic heading names. font-display: block on
+   both — a fallback glyph or the raw `surah001` digits must never
+   paint; the fixed page additionally stays hidden until
+   document.fonts.load resolves (MushafFixedPage). */
+@font-face {
+  font-family: 'UthmanicHafs';
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url('/fonts/uthmanic-hafs.woff2') format('woff2');
+  unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF, U+200C-200D;
+}
+/* Indo-Pak Nastaleeq (AlQuran IndoPak by QuranWBW / Ayman Siddiqui,
+   v4.2.1, via Quran Foundation): the authentic Indo-Pak print face,
+   paired with text_indopak_nastaleeq — its PUA ayah circles and waqf
+   marks render only in this font. Bundled (83,560 B woff2).
+   font-display: block — fallback glyphs must never paint. */
+@font-face {
+  font-family: 'IndoPakNastaleeq';
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url('/fonts/indopak-nastaleeq.woff2') format('woff2');
+  unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF, U+E000-F8FF, U+200C-200D;
+}
+@font-face {
+  font-family: 'surahnames';
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url('/fonts/sura-names.woff2') format('woff2');
+}
 @font-face {
   font-family: 'DM Sans';
   font-style: normal;
@@ -81,19 +116,9 @@ body {
   overflow-x: clip;
 }
 
-/* Mushaf reader (Part 2, §5): when zoomed in, the reader MUST pan
-   horizontally — the global `clip` above clips the zoomed page with no
-   way to reach the far side (the start of the line in RTL). `visible`
-   restores document scrolling, but ONLY while the reader is on screen
-   (the :has selector). It must be `visible`, not `auto`: `auto` makes
-   the body its own scroll container and window scrolling still fails
-   (verified in headless Chrome 2026-11-22). At fit zoom the reader has
-   no horizontal overflow, so nothing changes there; every other page
-   keeps `clip`. */
-html:has([data-mushaf-reader]),
-html:has([data-mushaf-reader]) body {
-  overflow-x: visible;
-}
+/* Mushaf readers pan horizontally inside their own fixed viewport
+   containers (v1.16) — the document itself never scrolls sideways,
+   so no overflow-x exception is needed here any more. */
 
 img,
 svg,
@@ -124,62 +149,135 @@ button {
   --brand-mint: #71F3AD;
   --brand-teal: #46E5BC;
   --brand-deep: #102E26;
-  --brand-text: #1FA36B;
+  /* v1.7 (item 13a): was #1FA36B — 3.07:1 as text on light, 3.23:1
+     behind white labels. #15803D is 4.68:1 as text on #F7F7F5 and
+     5.02:1 behind white labels. */
+  --brand-text: #0B6B3A;
   --gold-2: #F2C94C;
   --gold-dark: #7A5C00;
-  --mint: #E4FFF2;
-  --cream: #FFFBF2;
-  --hairline: #E5E7EB;
-  --success: #16A34A;
+  --mint: #DFF5E7;
+  --cream: #EAF4EC;
+  --hairline: #CFE3D4;
+  /* v1.7 (item 13a): the old action green #16A34A gives white text
+     only 3.30:1 — below WCAG AA 4.5:1 for its 13–15px bold labels.
+     The action green is now #15803D (white on it: 5.02:1; hover
+     #166534: 7.13:1). --brand-text / --emerald-mid were #1FA36B
+     (white 3.23:1, text on light 3.07:1) — same change. */
+  --success: #0B6B3A;
+  --btn-green: #0B6B3A;
+  --btn-green-hover: #095C31;
   --error: #DC2626;
+  /* Danger text: #DC2626 is 4.50:1 on light but 3.49:1 on the dark
+     card #122019, so the reader paints it from this token instead
+     (dark #F87171: 6.09:1 on #122019; sepia #B91C1C: 5.50:1). */
+  --reader-danger: #B91C1C;
   --emerald-deep: #102E26;
-  --emerald-mid: #1FA36B;
-  --emerald-soft: #E4FFF2;
+  --emerald-mid: #0B6B3A;
+  --emerald-soft: #DFF5E7;
   --gold: #FFB800;
   --gold-light: #F2C94C;
-  --paper: #F4F5F7;
-  --ink: #1c2420;
-  --ink-muted: #5b6b62;
+  --paper: #EAF4EC;
+  --ink: #12241B;
+  --ink-muted: #475F52;
 
   /* Tarteel-clean UI tokens (2026-11-23 rebuild). Other workers use
      these via var() or the .t-* utility classes below; the dark/sepia
      [data-theme] blocks redefine them so the new components theme. */
-  --t-page: #F4F5F7;
+  /* v1.9 colourful premium: soft emerald page wash, deeper ink,
+     richer muted (6.16:1 on page), visible green hairline. The
+     reader page stays near-white mint (serene Quran surface). */
+  --t-page: #EAF4EC;
   --t-card-bg: #ffffff;
-  --t-card-border: #E8EAED;
-  --t-ink: #111827;
-  --t-muted: #6B7280;
+  --t-card-border: #CFE3D4;
+  --t-ink: #12241B;
+  --t-muted: #475F52;
   --t-accent: #57D798;
-  --t-accent-text: #1FA36B;
+  /* v1.9: action emerald #0B6B3A — 5.87:1 on the page wash,
+     6.61:1 on white and behind white labels (floor was 5.02:1). */
+  --t-accent-text: #0B6B3A;
   --t-gold: #F2C94C;
-  --t-chip-bg: #F3F4F6;
+  --t-chip-bg: #DCEEE0;
   --t-radius: 16px;
+  /* v1.8 premium tokens: one radius / shadow / type rhythm.
+     Ink #16211B on page #F7F7F5 = 15.45:1; muted #55665C on page
+     = 5.69:1 (the old #6B7280 was 4.43:1, below AA). */
+  --mint-wash: #DFF5E7;
+  --promo-body: #D3F0DE;
+  /* v1.9 colour system: gold text/line, hero + page gradients,
+     jewel feature tones (wash bg + deep ink, every pair AA),
+     surah-header frame colours. Dark/sepia blocks redefine all. */
+  --gold-text: #92400E;
+  --gold-line: #E8B33C;
+  --gold-wash: #FEF0C7;
+  --hero-grad: linear-gradient(160deg, #0A3D2A 0%, #0B5C46 55%, #0F766E 100%);
+  --cta-grad: linear-gradient(135deg, #0B6B3A 0%, #0F766E 100%);
+  --mint-grad: linear-gradient(135deg, #71F3AD 0%, #2DD4BF 100%);
+  --gold-grad: linear-gradient(135deg, #FCD34D 0%, #F59E0B 100%);
+  --page-grad: linear-gradient(180deg, #DDF0E1 0%, #EAF4EC 340px);
+  --chrome-grad: linear-gradient(180deg, #DFF5E7 0%, #F5FAF6 100%);
+  --tone-emerald-bg: #DFF5E7; --tone-emerald-ink: #0B6B3A;
+  --tone-teal-bg: #D7F2EE;    --tone-teal-ink: #0B5F57;
+  --tone-sapphire-bg: #DCE9FD; --tone-sapphire-ink: #1D4ED8;
+  --tone-violet-bg: #EAE4FC;  --tone-violet-ink: #6D28D9;
+  --tone-rose-bg: #FDE3EC;    --tone-rose-ink: #BE123C;
+  --tone-gold-bg: #FEF0C7;    --tone-gold-ink: #92400E;
+  --tone-turquoise-bg: #D9F2F7; --tone-turquoise-ink: #155E75;
+  --surah-frame: #0B5C46;
+  --surah-gold: #B45309;
+  --surah-fill: #EFF8F0;
+  --r-sm: 10px;
+  --r-md: 16px;
+  --r-lg: 20px;
+  --r-sheet: 24px;
+  --shadow-card: 0 1px 2px rgba(10, 61, 42, 0.06), 0 6px 20px rgba(10, 61, 42, 0.08);
+  --shadow-raised: 0 2px 6px rgba(10, 61, 42, 0.10), 0 14px 36px rgba(10, 61, 42, 0.14);
 
   /* Reader chrome (Phase 7): the step-by-step reader stack paints
      its backgrounds and ink from these variables (var(--reader-*))
      instead of literals, so the Light / Dark toggle restyles it.
      The [data-theme="dark"] block below redefines them. */
-  --reader-bg: #F7F7F5;
+  --reader-bg: #F5FAF6;
   --reader-card: #FFFFFF;
-  --reader-ink: #111827;
-  --reader-muted: #6B7280;
-  --reader-hairline: #E5E7EB;
-  --reader-mint: #F0FDF4;
-  --reader-chip: #E9E9E9;
+  --reader-ink: #12241B;
+  --reader-muted: #475F52;
+  --reader-hairline: #D8E8DC;
+  --reader-mint: #DFF5E7;
+  --reader-chip: #E2EFE4;
+
+  /* Tajweed rule colours — DISPLAY ONLY (see .tj-* below). Per-theme
+     variables, chosen so every rule reads ≥4.5:1 against its own
+     theme's page colour, letter bodies AND small vowel marks alike
+     (marks inherit their base letter's colour in lib/tajweed).
+     Light values are against #F7F7F5 / white; the dark and sepia
+     blocks below redefine them. Measured (WCAG): laazim #991B1B
+     7.75 · wajib #9A3412 6.81 · aarid #92400E 6.61 · tabeei #854D0E
+     6.39 · ghunna #15803D 4.68 · qalqalah #075985 7.05 · tafkhim
+     #1D4ED8 6.25 / letter #0F5E7F 6.69 · silent #6B7280 4.51 ·
+     permissible #B45309 4.68. */
+  --tj-madd-laazim: #991B1B;
+  --tj-madd-wajib: #9A3412;
+  --tj-madd-aarid: #92400E;
+  --tj-madd-tabeei: #854D0E;
+  --tj-madd-permissible: #B45309;
+  --tj-ghunna: #15803D;
+  --tj-qalqalah: #075985;
+  --tj-tafkhim: #1D4ED8;
+  --tj-tafkhim-letter: #0F5E7F;
+  --tj-silent: #6B7280;
 
   /* Legacy aliases kept for existing pages */
   --green-dark: #102E26;
-  --green-mid: #1FA36B;
+  --green-mid: #0B6B3A;
   --gold-old: #FFB800;
 
   /* Compare Religions Tool Variables */
-  --bg-page: #F4F5F7;
+  --bg-page: #EAF4EC;
   --card-bg: #ffffff;
-  --border-color: #E5E7EB;
-  --text-body: #1c2420;
-  --text-muted: #5b6b62;
-  --islam-green: #102E26;
-  --islam-green-light: #E4FFF2;
+  --border-color: #CFE3D4;
+  --text-body: #12241B;
+  --text-muted: #475F52;
+  --islam-green: #0A3D2A;
+  --islam-green-light: #DFF5E7;
 }
 
 * {
@@ -188,9 +286,35 @@ button {
 
 body {
   font-family: 'DM Sans', sans-serif;
-  background: var(--t-page);
-  color: #1c2420;
+  font-size: 16px;
+  line-height: 1.5;
+  background: var(--page-grad, var(--t-page));
+  color: var(--t-ink);
+  -webkit-font-smoothing: antialiased;
 }
+
+/* v1.24 localisation: no English flash + script fonts + RTL interface.
+   The pre-paint script sets data-locale-pending when a non-English
+   language is saved; the document stays hidden until React applies
+   that language (LocaleSync), with a 2.5s script fallback. */
+html[data-locale-pending] body { visibility: hidden; }
+/* Interface script fonts. Quran/mushaf classes set their own faces
+   and are unaffected. Android ships Noto for these scripts; the
+   bundled Scheherazade/Amiri cover Arabic-script UI text offline. */
+html[lang='ar'] body { font-family: 'Scheherazade New', 'Amiri', 'Noto Naskh Arabic', 'DM Sans', sans-serif; }
+html[lang='ur'] body { font-family: 'Noto Nastaliq Urdu', 'Scheherazade New', 'Amiri', 'DM Sans', sans-serif; }
+html[lang='hi'] body { font-family: 'Noto Sans Devanagari', 'DM Sans', sans-serif; }
+html[lang='ru'] body, html[lang='tr'] body, html[lang='fr'] body,
+html[lang='es'] body, html[lang='de'] body, html[lang='pt'] body,
+html[lang='id'] body, html[lang='ms'] body, html[lang='ha'] body {
+  font-family: 'DM Sans', 'Noto Sans', system-ui, sans-serif;
+}
+/* RTL interface (ar/ur): never letter-space Arabic-script text (it
+   breaks joining) and never uppercase-transform it. The printed
+   mushaf is independent: MushafFixedPage rows carry dir="rtl"
+   themselves and are never mirrored by the interface direction. */
+[dir='rtl'] body { letter-spacing: normal; }
+[dir='rtl'] .dash-eyebrow, [dir='rtl'] [class*='tracking-'] { letter-spacing: normal; }
 
 .font-arabic {
   font-family: 'Amiri', serif;
@@ -213,18 +337,44 @@ body {
   font-family: 'Amiri', serif;
 }
 
-/* Mushaf line justification — kashida stretching, not wide word gaps.
-   Plain CSS (not a Tailwind arbitrary property) so it is always in the
-   bundle. `text-justify: inter-character` tells the browser to stretch
-   Arabic letters (tatweel) instead of the spaces between words — but it
-   only works inside one text run, so the mushaf renderer joins each run
-   of words into a single text node (see MushafPageView). Every mushaf
-   line is its own <p>, so each line is also the "last" line: without
-   `text-align-last: justify` nothing would justify at all. */
+/* v1.15 fixed-layout mushaf page (MushafFixedPage): Madani editions
+   render in UthmanicHafs, the Madani print's own typeface. The page
+   is laid out once at its intrinsic design width and scaled as a
+   whole (CSS zoom); these classes only pick the font — size, line
+   height and slot geometry are fixed inline by the engine, never by
+   viewport or user font scaling. No letter-spacing, ever: it would
+   break Arabic joining. v1.17: NO generic fallback families — a
+   mushaf line must never paint in Amiri/Scheherazade/serif while
+   claiming to be the printed page; the reader verifies the real
+   font loaded (lib/mushaf-font-state) and shows an error + retry
+   instead of a substitute face. */
+.font-mushaf-madani {
+  font-family: 'UthmanicHafs';
+  letter-spacing: normal;
+  word-spacing: normal;
+}
+.font-mushaf-indopak {
+  font-family: 'IndoPakNastaleeq';
+  letter-spacing: normal;
+  word-spacing: normal;
+}
+/* Surah heading name via the surah-names ligature font. The text is
+   `surah` + zero-padded number; font-display: block keeps the raw
+   digits from ever painting before the font arrives. */
+.font-surah-names {
+  font-family: 'surahnames';
+  letter-spacing: normal;
+}
+
+/* Mushaf lines render at NATURAL width (v1.17): no CSS
+   justification, no tatweel insertion, no word-spacing fill, no
+   forced uniform width. lib/kashida only sets alignment — centre
+   for printed-short lines, start otherwise. */
 .mushaf-line {
-  text-align: justify;
-  text-justify: inter-character;
-  text-align-last: justify;
+  text-align: start;
+  text-align-last: start;
+  word-spacing: normal;
+  letter-spacing: normal;
 }
 
 /* Phase 3 — word-by-word recitation highlight. A soft green wash over
@@ -243,24 +393,35 @@ body {
  * shape as the green one, defined after it so red wins if a word
  * somehow carries both classes). A red word is tappable: it opens
  * the tooltip showing what was expected. NO padding, for the same
- * no-layout-shift reason as the green wash. */
+ * no-layout-shift reason as the green wash. v1.7 (item 13d): the
+ * dotted underline is a NON-COLOUR cue — a mistake must not be
+ * conveyed by colour alone (the live-word-wrong class below already
+ * used this pattern). */
 .reader-word.highlight-red {
   background-color: rgba(220, 38, 38, 0.3);
   border-radius: 0.25em;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
+  text-decoration: underline dotted #b91c1c;
+  text-underline-offset: 4px;
 }
 
 /* Phase 1 (mic upgrade) — "uncertain" word highlight. A soft amber
  * wash over the word (same shape as the green/red ones, defined after
  * red so amber wins if a word somehow carries both classes). Amber
- * means "not sure — try this word again", never a definite mistake. */
+ * means "not sure — try this word again", never a definite mistake.
+ * v1.7 (item 13d): dotted underline, like highlight-red — the
+ * uncertain state must not be colour alone. */
 .reader-word.highlight-amber {
   background-color: rgba(245, 158, 11, 0.32);
   border-radius: 0.25em;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
+  text-decoration: underline dotted #92400e;
+  text-underline-offset: 4px;
 }
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{transition-duration:.01ms!important;animation-duration:.01ms!important}}
+button,a,input,select,textarea{touch-action:manipulation}
 .reader-word.mistake-word {
   cursor: pointer;
 }
@@ -272,7 +433,7 @@ body {
 }
 
 :focus-visible {
-  outline: 2px solid #FFB800;
+  outline: 2px solid var(--t-accent-text);
   outline-offset: 2px;
 }
 
@@ -323,8 +484,16 @@ body {
   }
 }
 
-.animate-slide-up {
-  animation: slide-up 0.3s ease-out forwards;
+@media (prefers-reduced-motion: no-preference) {
+  .animate-slide-up {
+    animation: slide-up 0.3s ease-out forwards;
+  }
+  .sheet-panel {
+    animation: sheet-up 0.25s ease-out;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .animate-pulse, .animate-spin { animation: none; }
 }
 
 /* Standalone PWA styles — hide browser chrome indicators */
@@ -490,27 +659,67 @@ body {
 [data-theme="dark"] {
   color-scheme: dark;
   /* Tarteel-clean tokens in dark: page #0a0f0d, cards #122019. */
-  --t-page: #0a0f0d;
-  --t-card-bg: #122019;
-  --t-card-border: #24402f;
-  --t-ink: #e8f5ee;
-  --t-muted: #9db3a5;
-  --t-chip-bg: #24352c;
-  --bg-page: #0a0f0d;
-  --paper: #0a0f0d;
+  /* v1.9: rich deep-green surfaces, luminous accents. */
+  --t-page: #071410;
+  --t-card-bg: #0F241B;
+  --t-card-border: #1F4A36;
+  --t-ink: #EAF7EF;
+  --t-muted: #AAC4B4;
+  --t-chip-bg: #173529;
+  --mint-wash: #123A2A;
+  --t-accent-text: #5EE8A8;
+  --shadow-card: 0 6px 20px rgba(0, 0, 0, 0.35);
+  --shadow-raised: 0 14px 36px rgba(0, 0, 0, 0.45);
+  --bg-page: #071410;
+  --paper: #071410;
+  --promo-body: #D3F0DE;
+  --gold-text: #FCD34D;
+  --gold-line: #B45309;
+  --gold-wash: #3D2E0B;
+  --hero-grad: linear-gradient(160deg, #0B4A34 0%, #0B5C46 55%, #0F766E 100%);
+  --page-grad: linear-gradient(180deg, #0B2016 0%, #071410 340px);
+  --chrome-grad: linear-gradient(180deg, #123A2A 0%, #071410 100%);
+  --tone-emerald-bg: #0E3A28; --tone-emerald-ink: #5EE8A8;
+  --tone-teal-bg: #0B3532;    --tone-teal-ink: #4FE3CF;
+  --tone-sapphire-bg: #16294D; --tone-sapphire-ink: #93C5FD;
+  --tone-violet-bg: #2A1B4D;  --tone-violet-ink: #C4B5FD;
+  --tone-rose-bg: #43182A;    --tone-rose-ink: #FDA4AF;
+  --tone-gold-bg: #3D2E0B;    --tone-gold-ink: #FCD34D;
+  --tone-turquoise-bg: #0C3040; --tone-turquoise-ink: #67E8F9;
+  --surah-frame: #57D798;
+  --surah-gold: #F2C94C;
+  --surah-fill: #0F241B;
   /* Reader chrome (Phase 7): the same dark values as --t-*, under
      the --reader-* names the reader stack uses. */
-  --reader-bg: #0a0f0d;
-  --reader-card: #122019;
-  --reader-ink: #e8f5ee;
-  --reader-muted: #9db3a5;
-  --reader-hairline: #24402f;
-  --reader-mint: #16382a;
-  --reader-chip: #24352c;
+  --reader-bg: #071410;
+  --reader-card: #0F241B;
+  --reader-ink: #EAF7EF;
+  --reader-muted: #AAC4B4;
+  --reader-hairline: #1F4A36;
+  --reader-mint: #123A2A;
+  --reader-chip: #173529;
+  --reader-danger: #F87171;
+  /* Tajweed in dark — lightened so every rule still reads ≥4.5:1
+     against the darkest surface it sits on, the card #122019
+     (page #0A0F0D is darker still, so ratios there are higher):
+     laazim #FCA5A5 8.88 · wajib #FB923C 7.44 · aarid #FBBF24 10.09
+     · tabeei #FDE68A 13.53 · ghunna #4ADE80 9.67 · qalqalah #38BDF8
+     7.87 · tafkhim #60A5FA 6.63 / letter #93C5FD 9.34 · silent
+     #9CA3AF 6.64 · permissible #FDBA74 9.99. */
+  --tj-madd-laazim: #FCA5A5;
+  --tj-madd-wajib: #FB923C;
+  --tj-madd-aarid: #FBBF24;
+  --tj-madd-tabeei: #FDE68A;
+  --tj-madd-permissible: #FDBA74;
+  --tj-ghunna: #4ADE80;
+  --tj-qalqalah: #38BDF8;
+  --tj-tafkhim: #60A5FA;
+  --tj-tafkhim-letter: #93C5FD;
+  --tj-silent: #9CA3AF;
 }
 [data-theme="dark"] body {
-  background: #0a0f0d;
-  color: #e8f5ee;
+  background: var(--page-grad);
+  color: #EAF7EF;
 }
 [data-theme="dark"] .hifz-surface {
   background: #102e26 !important;
@@ -518,8 +727,8 @@ body {
   color: #e8f5ee !important;
 }
 [data-theme="dark"] .sheet-panel {
-  background: #122019;
-  color: #e8f5ee;
+  background: #0F241B;
+  color: #EAF7EF;
 }
 /* Surfaces: cream page, white cards, mint chips, warm off-white, grey track. */
 [data-theme="dark"] .bg-\[\#FFFBF2\] { background-color: #0a0f0d; }
@@ -536,6 +745,19 @@ body {
 [data-theme="dark"] .text-\[\#0B3D2E\] { color: #bfe9d2; }
 [data-theme="dark"] .text-\[\#146B4D\] { color: #71f3ad; }
 [data-theme="dark"] .text-\[\#1FA36B\] { color: #71f3ad; }
+/* v1.7 (items 13a/13d/35): green text that was #16A34A (3.36:1 on the
+   dark card) and danger text #DC2626 (3.49:1) are lightened in dark.
+   #71F3AD is 9.67:1 on #122019; #F87171 is 6.09:1. */
+[data-theme="dark"] .text-\[\#16A34A\] { color: #71f3ad; }
+[data-theme="dark"] .text-\[\#DC2626\] { color: #f87171; }
+/* v1.17 QA: palette red-700 text/border on the dark card measured
+   2.6:1 (clear-all, delete rows, alerts); lighten like #DC2626 above.
+   Search pill grey was not dark-overridden while ink flips light, so
+   typed search text was near-white on light grey in dark. */
+[data-theme="dark"] .text-red-700 { color: #fca5a5; }
+[data-theme="dark"] .border-red-700 { border-color: #f87171; }
+[data-theme="dark"] .bg-\[\#E8EAED\] { background-color: #24352c; }
+[data-theme="dark"] .focus-within\:bg-white:focus-within { background-color: #122019; }
 [data-theme="dark"] .text-\[\#5b6b62\] { color: #9db3a5; }
 [data-theme="dark"] .text-\[\#6B7280\] { color: #9db3a5; }
 /* Hairlines + outlined buttons. */
@@ -581,13 +803,45 @@ body {
    .t-card/.t-row/.t-chip/.t-section-title; these keep the bright buttons
    readable (white text on #57D798 is kept per the rebuild spec). */
 [data-theme="dark"] .t-btn-primary,
-[data-theme="dark"] .t-gradient-btn { color: #fff; }
+[data-theme="dark"] .t-gradient-btn { color: #102e26; }
+
+/* ===== v1.7 token pass (item 13a/13b/13c) — green buttons =====
+   Unlayered rules (this file's plain CSS) beat Tailwind's layered
+   utilities, so these remap every remaining hardcoded green button
+   class in one place, including hover states and the long tail of
+   progress bars / dots / badges that share the class (a slightly
+   darker green there is visually identical). The audit-listed
+   buttons are ALSO edited at their own classNames so the source
+   reads correctly; this block is the safety net, not the fix.
+   White labels: #15803D 5.02:1, hover #166534 7.13:1 (AA 4.5:1).
+   Disabled buttons keep their opacity treatment — WCAG 1.4.3
+   exempts inactive controls, and the enabled resting state now
+   passes, so a dimmed disabled button still reads as disabled.
+   Mint #57D798 buttons keep their mint fill but take dark text
+   #102E26 (8.04:1) in EVERY theme — the dark block already did
+   this; light/sepia did not, which was the 1.81:1 Book Continue. */
+.bg-\[\#16A34A\],
+.bg-\[\#1FA36B\] { background-color: #15803d; }
+.hover\:bg-\[\#16A34A\]:hover,
+.hover\:bg-\[\#1FA36B\]:hover { background-color: #166534; }
+.bg-\[\#57D798\] { color: #102e26; }
+/* Green text (not just buttons): #16A34A/#1FA36B as text were
+   3.07:1 on light. Dark/sepia overrides for these classes live in
+   their theme blocks above and win there by specificity. */
+.text-\[\#16A34A\],
+.text-\[\#1FA36B\] { color: #15803d; }
+/* Danger text: #DC2626 is 4.50:1 on light but 3.49:1 on the dark
+   card; the dark/sepia overrides above win in those themes. */
+.text-\[\#DC2626\] { color: #b91c1c; }
 
 /* Big green-gradient mic/mode button (Tarteel §2.3): pale mint top-left
-   → deeper green bottom-right, white icon. */
+   → deeper green bottom-right. v1.7 (item 13a): the icon was white —
+   1.81:1 on the mint middle of the gradient, below the 3:1 needed
+   for a meaningful graphic. Dark-green icon #102E26 is 8.04:1 on
+   #57D798 and ~4.7:1 on the #1FA36B end, so it passes everywhere. */
 .mic-btn {
   background: linear-gradient(135deg, #71f3ad 0%, #57d798 45%, #1fa36b 100%);
-  color: #fff;
+  color: #102e26;
   box-shadow: 0 6px 18px rgba(87, 215, 152, 0.45);
 }
 .mic-btn:hover { filter: brightness(1.05); }
@@ -596,7 +850,7 @@ body {
 .btn-primary {
   background: #57d798;
   color: #102e26;
-  font-weight: 700;
+  font-weight: 600;
   border-radius: 9999px;
 }
 .btn-primary:hover { filter: brightness(1.03); }
@@ -610,10 +864,13 @@ body {
   background: var(--t-card-bg);
   border: 1px solid var(--t-card-border);
   border-radius: var(--t-radius);
-  box-shadow: 0 1px 3px rgba(17, 24, 39, 0.06);
-  padding: 16px;
+  box-shadow: var(--shadow-card);
+  padding: 20px;
 }
-/* Big solid-green rounded button: white bold text, min-height 52px. */
+/* Big solid-green rounded button: dark bold text on mint, min-height 52px.
+   v1.7 (item 13a): this was white text on #57D798 (1.81:1). Dark text
+   #102E26 on #57D798 is 8.04:1 — the same pairing .btn-primary
+   already used. */
 .t-btn-primary {
   display: inline-flex;
   align-items: center;
@@ -622,8 +879,8 @@ body {
   min-height: 52px;
   padding: 0.75rem 1.5rem;
   background: var(--t-accent);
-  color: #fff;
-  font-weight: 700;
+  color: #102e26;
+  font-weight: 600;
   font-size: 1rem;
   line-height: 1.25;
   border: none;
@@ -634,7 +891,10 @@ body {
 .t-btn-primary:hover { filter: brightness(1.05); }
 .t-btn-primary:active { filter: brightness(0.97); }
 .t-btn-primary:disabled { opacity: 0.55; cursor: not-allowed; }
-/* Gradient button: cyan → green, white bold text, rounded, 52px tall. */
+/* Gradient button: cyan → green, dark bold text, rounded, 52px tall.
+   v1.7 (item 13a): white text was 2.14:1 on the cyan end and 1.81:1
+   on the mint end. Dark text #102E26 is ~5:1 on #38BDF8 and 8.04:1
+   on #57D798, so it passes across the whole gradient. */
 .t-gradient-btn {
   display: inline-flex;
   align-items: center;
@@ -642,16 +902,16 @@ body {
   gap: 0.5rem;
   min-height: 52px;
   padding: 0.75rem 1.5rem;
-  background: linear-gradient(90deg, #38bdf8 0%, var(--t-accent) 100%);
-  color: #fff;
-  font-weight: 700;
+  background: var(--t-accent);
+  color: #102e26;
+  font-weight: 600;
   font-size: 1rem;
   line-height: 1.25;
   border: none;
   border-radius: 28px;
   cursor: pointer;
   text-decoration: none;
-  box-shadow: 0 6px 18px rgba(87, 215, 152, 0.35);
+  box-shadow: var(--shadow-card);
 }
 .t-gradient-btn:hover { filter: brightness(1.05); }
 .t-gradient-btn:active { filter: brightness(0.97); }
@@ -712,24 +972,40 @@ body {
 
 /* Live coach word colours (Tarteel §2.2/§3.2): green = correct/current,
    red + dotted underline = mistake. The underline clears on correction;
-   the red remains for the rest of the session. */
-.live-word-correct { color: #16a34a; }
+   the red remains for the rest of the session. v1.7 (item 13a/13d):
+   the old greens/reds failed AA as text — #16A34A was 3.07:1 on
+   light, #DC2626 3.49:1 on the dark card. Dark variants are defined
+   below the light ones so they win in dark mode. */
+.live-word-correct { color: #15803d; }
 .live-word-wrong {
-  color: #dc2626;
-  text-decoration: underline dotted #dc2626;
+  color: #b91c1c;
+  text-decoration: underline dotted #b91c1c;
   text-underline-offset: 4px;
 }
-.live-word-wrong-fixed { color: #dc2626; }
+.live-word-wrong-fixed { color: #b91c1c; }
+[data-theme="dark"] .live-word-correct { color: #4ade80; }
+[data-theme="dark"] .live-word-wrong,
+[data-theme="dark"] .live-word-wrong-fixed { color: #f87171; text-decoration-color: #f87171; }
+/* v1.7 (item 13d): sepia — #15803D is only 4.26:1 on the sepia
+   page, so correct darkens to #166534 (6.06:1); #B91C1C stays
+   (5.50:1). */
+[data-theme="sepia"] .live-word-correct { color: #166534; }
 
 /* Phase 1 (mic upgrade) — "uncertain" words: the checker flagged the
    word and then doubted it, or flagged it where the alignment is too
    weak to trust. Amber, deliberately NOT green/red — green means
-   "correct"/"sounding now" and red means a definite mistake. */
+   "correct"/"sounding now" and red means a definite mistake.
+   v1.7 (item 13d): #B45309 is 4.68:1 on #F7F7F5 (passes light);
+   dark uses #FBBF24 (10.09:1 on #122019). */
 .live-word-uncertain {
   color: #b45309;
   text-decoration: underline dotted #b45309;
   text-underline-offset: 4px;
 }
+[data-theme="dark"] .live-word-uncertain { color: #fbbf24; text-decoration-color: #fbbf24; }
+/* v1.7 (item 13d): sepia — #B45309 is only 4.27:1 on the sepia
+   page, so uncertain darkens to #92400E (6.02:1). */
+[data-theme="sepia"] .live-word-uncertain { color: #92400e; text-decoration-color: #92400e; }
 
 /* Mistake-history pastel washes (Tarteel §2.2): red → orange → yellow →
    green by how often the word was missed in total (all-time attempts). */
@@ -745,15 +1021,21 @@ body {
 
 /* Tajweed colours — DISPLAY ONLY, free (Tarteel §2.2). Word-level colouring
    so Arabic letter-joining is never broken by per-letter spans. This is
-   NOT tajweed detection: neither Tarteel nor this app detects tajweed. */
-.tj-madd-laazim { color: #991b1b; }
-.tj-madd-wajib { color: #ea580c; }
-.tj-madd-aarid { color: #f59e0b; }
-.tj-madd-tabeei { color: #ca8a04; }
-.tj-ghunna { color: #16a34a; }
-.tj-qalqalah { color: #38bdf8; }
-.tj-tafkhim { color: #1d4ed8; }
-.tj-silent { color: #9ca3af; }
+   NOT tajweed detection: neither Tarteel nor this app detects tajweed.
+   v1.7 (item 13d): the classes now read the per-theme --tj-* variables
+   (defined in :root and redefined per theme above) instead of fixed
+   hex — the fixed hex failed AA in both themes (#38BDF8 2.00:1 on
+   light, #991B1B 2.32:1 on dark). The rule categories are unchanged,
+   and the per-letter colours in lib/tajweed.ts read the same
+   variables, so the two systems cannot drift apart again. */
+.tj-madd-laazim { color: var(--tj-madd-laazim); }
+.tj-madd-wajib { color: var(--tj-madd-wajib); }
+.tj-madd-aarid { color: var(--tj-madd-aarid); }
+.tj-madd-tabeei { color: var(--tj-madd-tabeei); }
+.tj-ghunna { color: var(--tj-ghunna); }
+.tj-qalqalah { color: var(--tj-qalqalah); }
+.tj-tafkhim { color: var(--tj-tafkhim); }
+.tj-silent { color: var(--tj-silent); }
 
 /* Bottom sheets (Tarteel §4.5/§4.6): white, 24px top radius, grey drag
    handle, dimmed page behind. */
@@ -765,7 +1047,6 @@ body {
 .sheet-panel {
   width: 100%; max-width: 42rem; max-height: 85vh; overflow-y: auto;
   background: #fff; border-radius: 24px 24px 0 0; padding: 0.75rem 1.25rem 2rem;
-  animation: sheet-up 0.25s ease-out;
 }
 .sheet-handle {
   width: 2.5rem; height: 0.3rem; border-radius: 9999px;
@@ -803,26 +1084,74 @@ body {
 [data-theme="sepia"] {
   color-scheme: light;
   /* Tarteel-clean tokens in sepia: page #f4ecd8, cards #fdf6e3. */
-  --t-page: #f4ecd8;
-  --t-card-bg: #fdf6e3;
-  --t-card-border: #e3d5b3;
-  --t-ink: #433422;
-  --t-muted: #6f6248;
-  --t-chip-bg: #efe6c8;
-  --bg-page: #f4ecd8;
-  --paper: #f4ecd8;
+  /* v1.9: warm parchment + deep green/gold. */
+  --t-page: #F3E7CB;
+  --t-card-bg: #FFF8E6;
+  --t-card-border: #DEC99B;
+  --t-ink: #3E2C18;
+  --t-muted: #6B5836;
+  --t-chip-bg: #F0E0B8;
+  --mint-wash: #EDE3BC;
+  --t-accent-text: #166534;
+  --gold-text: #7C4A03;
+  --gold-line: #C98A1B;
+  --gold-wash: #F7E3B0;
+  --page-grad: linear-gradient(180deg, #F7EBC8 0%, #F3E7CB 340px);
+  --chrome-grad: linear-gradient(180deg, #F0E0B8 0%, #F6EED6 100%);
+  --tone-emerald-bg: #E3EBCB; --tone-emerald-ink: #2F5D23;
+  --tone-teal-bg: #DDE8D2;    --tone-teal-ink: #17594F;
+  --tone-sapphire-bg: #DDE3CE; --tone-sapphire-ink: #274690;
+  --tone-violet-bg: #EADFC8;  --tone-violet-ink: #5B21B6;
+  --tone-rose-bg: #F3DFC4;    --tone-rose-ink: #9F1239;
+  --tone-gold-bg: #F7E3B0;    --tone-gold-ink: #7C4A03;
+  --tone-turquoise-bg: #DFE6C8; --tone-turquoise-ink: #155E63;
+  --surah-frame: #166534;
+  --surah-gold: #92400E;
+  --surah-fill: #FFF3D6;
+  --shadow-card: 0 1px 2px rgba(67, 52, 34, 0.06), 0 4px 16px rgba(67, 52, 34, 0.06);
+  --shadow-raised: 0 2px 6px rgba(67, 52, 34, 0.10), 0 12px 32px rgba(67, 52, 34, 0.12);
+  --bg-page: #F3E7CB;
+  --paper: #F3E7CB;
+  --reader-danger: #B91C1C;
+  /* v1.7 (item 35): the sepia block defined zero --reader-* tokens,
+     so the reader header/footer/sheets stayed near-white while the
+     page was warm #f4ecd8. These match the sepia page/card/ink. */
+  --reader-bg: #F6EED6;
+  --reader-card: #FFF8E6;
+  --reader-ink: #3E2C18;
+  --reader-muted: #6B5836;
+  --reader-hairline: #DEC99B;
+  --reader-mint: #EDE3BC;
+  --reader-chip: #F0E0B8;
+  /* Tajweed in sepia — darkened like light, checked against the
+     darker sepia surface, the page #f4ecd8 (cards #fdf6e3 are
+     lighter, so ratios there are higher): laazim #991B1B 7.06 ·
+     wajib #9A3412 6.21 · aarid #92400E 6.02 · tabeei #854D0E 5.82 ·
+     ghunna #166534 6.06 · qalqalah #075985 6.42 · tafkhim #1D4ED8
+     5.69 / letter #0F5E7F 6.09 · silent #57534E 6.48 · permissible
+     #7C2D12 7.96. */
+  --tj-madd-laazim: #991B1B;
+  --tj-madd-wajib: #9A3412;
+  --tj-madd-aarid: #92400E;
+  --tj-madd-tabeei: #854D0E;
+  --tj-madd-permissible: #7C2D12;
+  --tj-ghunna: #166534;
+  --tj-qalqalah: #075985;
+  --tj-tafkhim: #1D4ED8;
+  --tj-tafkhim-letter: #0F5E7F;
+  --tj-silent: #57534E;
 }
 [data-theme="sepia"] body {
-  background: #f4ecd8;
-  color: #433422;
+  background: var(--page-grad);
+  color: #3E2C18;
 }
 [data-theme="sepia"] .hifz-surface {
   background: #fdf6e3 !important;
   border-color: #e3d5b3 !important;
 }
 [data-theme="sepia"] .sheet-panel {
-  background: #fdf6e3;
-  color: #433422;
+  background: #FFF8E6;
+  color: #3E2C18;
 }
 /* Surfaces: cream page and white cards become warm paper. */
 [data-theme="sepia"] .bg-\[\#FFFBF2\] { background-color: #f4ecd8; }
@@ -843,6 +1172,1503 @@ body {
 /* Hover washes on rows / outlined buttons. */
 [data-theme="sepia"] .hover\:bg-\[\#FFFBF2\]:hover { background-color: #efe6c8; }
 [data-theme="sepia"] .hover\:bg-\[\#E4FFF2\]:hover { background-color: #e8dcb8; }
+/* v1.7 (items 13a/35): green/danger text in sepia. #15803D is only
+   4.26:1 on the sepia page, so text green darkens to #166534
+   (6.06:1); #DC2626 is 4.10:1, so danger text is #B91C1C (5.50:1). */
+[data-theme="sepia"] .text-\[\#16A34A\] { color: #166534; }
+[data-theme="sepia"] .text-\[\#1FA36B\] { color: #166534; }
+[data-theme="sepia"] .text-\[\#DC2626\] { color: #b91c1c; }
 
-/* Skipped / not-heard words: orange (screenshot-spec colours). */
-.live-word-skipped { color: #ea580c; }
+/* Skipped / not-heard words: orange (screenshot-spec colours).
+   v1.7 (item 13d): #EA580C was 3.32:1 on light; #9A3412 is 6.81:1.
+   Dark uses #FB923C (7.44:1 on #122019). */
+.live-word-skipped { color: #9a3412; }
+[data-theme="dark"] .live-word-skipped { color: #fb923c; }
+
+/* ===== v1.7 (item 34) — expanded hit areas =====
+   Android guidance is a 48dp minimum touch target. These utilities
+   expand the HIT area without changing the visible artwork: an
+   absolutely-positioned ::before extends the button's own box, so
+   the glyph stays 24–36px while the tappable area reaches 48px.
+   Pick the variant that matches the button's own box (32px → -8px,
+   36px → -6px, 40px → -4px, 28px → -10px, 24px → -12px) AND make
+   sure the neighbours' pitch is 48px too (widen the row's gap) —
+   a 48px hit area on a 40px pitch would overlap its neighbour.
+   48 CSS px = 48dp in the WebView (viewport width=device-width);
+   physical pixels are 48 × the device pixel ratio. */
+.hit-48,
+.hit-48-36,
+.hit-48-40,
+.hit-48-28,
+.hit-48-24 { position: relative; }
+.hit-48::before,
+.hit-48-36::before,
+.hit-48-40::before,
+.hit-48-28::before,
+.hit-48-24::before { content: ""; position: absolute; }
+.hit-48::before { inset: -8px; }
+.hit-48-36::before { inset: -6px; }
+.hit-48-40::before { inset: -4px; }
+.hit-48-28::before { inset: -10px; }
+.hit-48-24::before { inset: -12px; }
+
+/* ===== v1.7 (item 37) — safe areas (viewport-fit=cover) =====
+   EdgeToEdge is on in MainActivity, so content draws under the
+   status/gesture bars; with viewport-fit=cover (app/layout.tsx)
+   env(safe-area-inset-*) is live. These utilities are applied as
+   classNames on the reader header/footer and the mic dock — one
+   coordinated pass, so nothing double-pads: no StatusBar plugin
+   and no other inset padding exists on these elements (the two
+   pre-existing env() uses, CMPConsent and ReaderGift, each apply
+   the inset once, on their own element). */
+.reader-header-safe {
+  padding-top: calc(0.625rem + env(safe-area-inset-top, 0px));
+  padding-left: max(0.75rem, env(safe-area-inset-left, 0.75rem));
+  padding-right: max(0.75rem, env(safe-area-inset-right, 0.75rem));
+}
+.reader-footer-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+/* Horizontal safe area for an element that already carries px-4:
+   same-element override (unlayered beats the layered px-4), so the
+   inset replaces the padding instead of stacking on top of it. */
+.safe-area-x {
+  padding-left: max(1rem, env(safe-area-inset-left, 1rem));
+  padding-right: max(1rem, env(safe-area-inset-right, 1rem));
+}
+.mic-dock-safe {
+  /* v1.11: the dock now holds only the mic overlays (toast / pill /
+     replay card) and sits directly ABOVE the footer it is anchored
+     to. The old bottom added the safe-area inset + banner reserve
+     again even though the footer already sits above both — that
+     double count is what floated the mic over the Quran text. */
+  bottom: calc(100% + 0.5rem);
+  right: max(0.75rem, env(safe-area-inset-right, 0.75rem));
+}
+/* Bottom sheets reach the screen bottom: clear the gesture bar and
+   the AdMob banner (v1.9; --ili-ad-banner-h is 0px on the website). */
+.sheet-panel {
+  padding-bottom: calc(2rem + env(safe-area-inset-bottom, 0px) + var(--ili-ad-banner-h, 0px));
+}
+/* Reader root (h-dvh flex column): shrink the usable height by the
+   banner reserve so the footer/mic dock sit above the native banner
+   instead of underneath it. Body padding cannot do this. */
+.reader-root-safe {
+  padding-bottom: var(--ili-ad-banner-h, 0px);
+}
+
+/* ===== v1.8 (items 2/6) — generic safe-area utilities =====
+   viewport-fit=cover + Capacitor SystemBars css handling means the
+   WebView draws under the status/gesture bars and the real insets
+   arrive via env(). Every screen header / scroller / fixed bar
+   pads with these instead of plain spacing, so nothing sits under
+   a bar on any screen. The base spacing is the design spacing;
+   the inset is added exactly once, on the element that touches
+   the screen edge — no double padding. On desktop / no-notch
+   devices the insets are 0 and these are plain spacing. These
+   rules are unlayered, so they win over layered utility spacing
+   on the same element; the page variants carry their own wider-
+   screen step for the same reason. */
+:root {
+  --sat: env(safe-area-inset-top, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+  /* v1.9 AdMob banner reserve (packaged app only): AdBanner.tsx sets
+     this to the native banner height; 0px on the website and before
+     the banner loads. The plugin adds the gesture-bar inset itself,
+     so this height is added ON TOP of --sab — never instead of it. */
+  --ili-ad-banner-h: 0px;
+  --sal: env(safe-area-inset-left, 0px);
+  --sar: env(safe-area-inset-right, 0px);
+}
+.safe-pt-1 { padding-top: calc(0.25rem + var(--sat)); }
+.safe-pt-3 { padding-top: calc(0.75rem + var(--sat)); }
+.safe-pt-4 { padding-top: calc(1rem + var(--sat)); }
+.safe-pt-5 { padding-top: calc(1.25rem + var(--sat)); }
+.safe-pt-6 { padding-top: calc(1.5rem + var(--sat)); }
+.safe-pt-8 { padding-top: calc(2rem + var(--sat)); }
+/* Page shells whose top spacing steps up on wider screens. */
+.safe-page-pt-4 { padding-top: calc(1rem + var(--sat)); }
+.safe-page-pt-6 { padding-top: calc(1.5rem + var(--sat)); }
+.safe-page-pt-8 { padding-top: calc(2rem + var(--sat)); }
+@media (min-width: 640px) {
+  .safe-page-pt-4 { padding-top: calc(1.5rem + var(--sat)); }
+  .safe-page-pt-6 { padding-top: calc(2rem + var(--sat)); }
+  .safe-page-pt-8 { padding-top: calc(2.5rem + var(--sat)); }
+}
+.safe-pb-4 { padding-bottom: calc(1rem + var(--sab) + var(--ili-ad-banner-h)); }
+.safe-pb-8 { padding-bottom: calc(2rem + var(--sab) + var(--ili-ad-banner-h)); }
+.safe-pb-10 { padding-bottom: calc(2.5rem + var(--sab) + var(--ili-ad-banner-h)); }
+.safe-pb-16 { padding-bottom: calc(4rem + var(--sab) + var(--ili-ad-banner-h)); }
+.safe-pb-24 { padding-bottom: calc(6rem + var(--sab) + var(--ili-ad-banner-h)); }
+/* Fixed elements floating above the gesture bar (and the banner). */
+.safe-bottom-4 { bottom: calc(1rem + var(--sab) + var(--ili-ad-banner-h)); }
+.safe-bottom-68 { bottom: calc(68px + var(--sab) + var(--ili-ad-banner-h)); }
+.safe-bottom-76 { bottom: calc(76px + var(--sab) + var(--ili-ad-banner-h)); }
+.safe-bottom-132 { bottom: calc(132px + var(--sab) + var(--ili-ad-banner-h)); }
+.safe-bottom-152 { bottom: calc(152px + var(--sab) + var(--ili-ad-banner-h)); }
+.safe-bottom-216 { bottom: calc(216px + var(--sab) + var(--ili-ad-banner-h)); }
+/* Header rows: side cutout in landscape. Pairs with the row's own
+   horizontal spacing class; the inset replaces it when larger. */
+.safe-px-3 {
+  padding-left: max(0.75rem, var(--sal));
+  padding-right: max(0.75rem, var(--sar));
+}
+.safe-px-4 {
+  padding-left: max(1rem, var(--sal));
+  padding-right: max(1rem, var(--sar));
+}
+.safe-px-5 {
+  padding-left: max(1.25rem, var(--sal));
+  padding-right: max(1.25rem, var(--sar));
+}
+/* A bar pinned to the very top (fixed toolbar / sticky bar): its
+   background paints under the status bar, its content clears it. */
+.safe-bar-top { padding-top: var(--sat); }
+
+/* ===== v1.8 premium polish — token convergence =====
+   The app grew three surface sets and ~2,900 hardcoded hex
+   literals. Rather than repaint per theme with more remap rules,
+   the old literal classes now resolve through the single token
+   set above (var(--t-*)), so light/dark/sepia all follow the
+   tokens and the dark/sepia blocks only redefine variables.
+   Unlayered rules beat Tailwind's layered utilities; the older
+   per-theme remaps above still win where they are more specific,
+   and they agree with these values. Quran text, tajweed colours
+   and Mushaf geometry are untouched by this block. */
+/* Page / card / chip / mint-wash surfaces */
+.bg-\[\#F4F5F7\], .bg-\[\#FFFBF2\], .bg-\[\#F7F7F5\], .bg-\[\#F8F8F8\] { background-color: var(--t-page); }
+.bg-white { background-color: var(--t-card-bg); }
+.bg-\[\#F3F4F6\], .bg-\[\#E9E9E9\], .bg-\[\#E5E7EB\] { background-color: var(--t-chip-bg); }
+.bg-\[\#E4FFF2\], .bg-\[\#F0FDF4\], .bg-\[\#E9FFF3\], .bg-\[\#DBFFF4\] { background-color: var(--mint-wash); }
+.hover\:bg-\[\#F3F4F6\]:hover, .hover\:bg-\[\#FFFBF2\]:hover { background-color: var(--t-chip-bg); }
+.hover\:bg-\[\#E4FFF2\]:hover { background-color: var(--mint-wash); }
+.hover\:bg-white:hover { background-color: var(--t-card-bg); }
+/* Ink and muted — one each. Muted #55665C is 5.69:1 on the page;
+   dark #A7BCAF is 8.39:1 on the dark card; sepia #6F6248 5.07:1. */
+.text-\[\#111827\], .text-\[\#1C2420\] { color: var(--t-ink); }
+.text-\[\#6B7280\], .text-\[\#5b6b62\], .text-\[\#9CA3AF\] { color: var(--t-muted); }
+.placeholder\:text-\[\#9CA3AF\]::placeholder { color: var(--t-muted); opacity: 1; }
+.hover\:text-\[\#111827\]:hover { color: var(--t-ink); }
+/* One green-tinted hairline for borders and row dividers
+   (this also fixes the bright-white dividers in dark). */
+.border-\[\#E5E7EB\], .border-\[\#E8EAED\], .border-\[\#EFEFEF\],
+.border-\[\#E8E8E4\], .border-\[\#EDEDEA\], .border-\[\#e5e0d3\],
+.border-\[\#E7E2D5\], .border-\[\#F3F4F6\] { border-color: var(--t-card-border); }
+.divide-\[\#E5E7EB\] > :not([hidden]) ~ :not([hidden]),
+.divide-\[\#E8EAED\] > :not([hidden]) ~ :not([hidden]) { border-color: var(--t-card-border); }
+/* Radius scale: 10 inputs/small, 16 cards/rows, 20 hero, 24 sheet.
+   Pill stays for buttons/chips/FAB only. */
+.rounded-lg, .rounded-md { border-radius: var(--r-sm); }
+.rounded-xl, .rounded-\[12px\] { border-radius: var(--r-md); }
+.rounded-2xl { border-radius: var(--r-md); }
+.rounded-3xl { border-radius: var(--r-lg); }
+/* Two green-tinted shadows replace the ten shadow styles. */
+.shadow-sm, .shadow, .shadow-md { box-shadow: var(--shadow-card); }
+.shadow-lg, .shadow-xl, .shadow-2xl { box-shadow: var(--shadow-raised); }
+.shadow-\[0_1px_3px_rgba\(0\,0\,0\,0\.05\)\] { box-shadow: var(--shadow-card); }
+/* One button system: primary 52 mint, secondary 48 card,
+   tertiary 44 text. Sentence case; semibold, never bold+ caps. */
+.btn-p, .btn-s, .btn-t, .btn-danger {
+  display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem;
+  border-radius: 9999px; font-weight: 600; text-decoration: none; cursor: pointer;
+  transition: filter 150ms ease-out, background-color 150ms ease-out, transform 150ms ease-out;
+}
+.btn-p { min-height: 52px; padding: 0.75rem 1.5rem; background: #57D798; color: #102E26; font-size: 16px; border: none; }
+.btn-s { min-height: 48px; padding: 0.625rem 1.25rem; background: var(--t-card-bg); color: var(--t-ink); font-size: 15px; border: 1px solid var(--t-card-border); }
+.btn-t { min-height: 44px; padding: 0.5rem 0.75rem; background: transparent; color: #15803D; font-size: 15px; border: none; }
+.btn-danger { min-height: 44px; padding: 0.5rem 0.75rem; background: transparent; color: #B91C1C; font-size: 15px; border: none; }
+[data-theme="dark"] .btn-t { color: #71F3AD; }
+[data-theme="dark"] .btn-danger { color: #F87171; }
+[data-theme="sepia"] .btn-t { color: #166534; }
+.btn-p:hover, .btn-s:hover { filter: brightness(1.03); }
+.btn-t:hover, .btn-danger:hover { background: var(--t-chip-bg); }
+.btn-p:active, .btn-s:active, .btn-t:active, .btn-danger:active { transform: scale(0.99); }
+.btn-p:disabled, .btn-s:disabled { opacity: 0.55; cursor: not-allowed; }
+/* Press feedback on rows and cards (cheap, transform/opacity only). */
+.press { transition: background-color 150ms ease-out, transform 150ms ease-out; }
+.press:active { background-color: var(--t-chip-bg); }
+@media (prefers-reduced-motion: reduce) {
+  .btn-p, .btn-s, .btn-t, .btn-danger, .press { transition: none; }
+  .btn-p:active, .btn-s:active, .btn-t:active, .btn-danger:active { transform: none; }
+}
+/* One promo pattern, modelled on the share card: deep green,
+   mint eyebrow, white title, soft-green body (#A7CDB6 on
+   #102E26 is about 7:1), gold hairline, mint pill button. */
+.promo-card {
+  background: #102E26; color: #FFFFFF; border-radius: var(--r-lg);
+  padding: 20px; box-shadow: var(--shadow-card);
+}
+.promo-eyebrow {
+  color: #57D798; font-size: 11px; font-weight: 600;
+  letter-spacing: 0.08em; text-transform: uppercase;
+}
+.promo-title { color: #FFFFFF; font-size: 20px; font-weight: 600; line-height: 1.3; }
+.promo-body { color: var(--promo-body); font-size: 14px; line-height: 1.55; }
+.promo-rule { height: 2px; width: 40px; border-radius: 9999px; background: #FFB800; }
+/* One empty / loading / error pattern. */
+.empty-state {
+  display: flex; flex-direction: column; align-items: center; text-align: center;
+  gap: 0.375rem; padding: 28px 20px;
+  background: var(--t-card-bg); border: 1px solid var(--t-card-border);
+  border-radius: var(--r-md); box-shadow: var(--shadow-card);
+}
+.empty-disc {
+  display: flex; align-items: center; justify-content: center;
+  width: 52px; height: 52px; border-radius: 9999px;
+  background: var(--mint-wash); color: #15803D; margin-bottom: 0.375rem;
+}
+[data-theme="dark"] .empty-disc { color: #71F3AD; }
+.empty-title { font-size: 16px; font-weight: 600; color: var(--t-ink); }
+.empty-body { font-size: 14px; line-height: 1.55; color: var(--t-muted); max-width: 30ch; }
+.skeleton-bar { border-radius: 9999px; background: var(--t-chip-bg); }
+
+/* ===== v1.9 colourful premium =====
+   Emerald / teal / gold family + jewel feature tones, on the v1.8
+   token structure. Colour lives in chrome, cards, icon chips and
+   accents; the Quran surface stays serene (near-white mint in
+   light, deep green in dark, parchment in sepia) and word-feedback
+   colours are untouched. Every text pairing is AA or better in all
+   three themes (ratios in the v1.9 colour report). No new motion:
+   gradients and tints are static paint. */
+
+/* Primary actions: emerald-to-teal gradient, white label
+   (6.61:1 on the emerald end, 5.47:1 on the teal end). */
+.btn-p, .btn-primary, .t-btn-primary, .t-gradient-btn {
+  background: var(--cta-grad);
+  color: #FFFFFF;
+  box-shadow: 0 6px 18px rgba(11, 107, 58, 0.32);
+}
+.btn-p:hover, .btn-primary:hover, .t-btn-primary:hover, .t-gradient-btn:hover { filter: brightness(1.06); }
+/* On deep hero surfaces the CTA flips to the mint gradient with
+   deep-green label (8.04:1 / 7.83:1 across the gradient). */
+.btn-p.promo-cta {
+  background: var(--mint-grad);
+  color: #102E26;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+}
+.btn-s { border-color: var(--t-card-border); box-shadow: var(--shadow-card); }
+.btn-s:hover { background: var(--mint-wash); }
+.btn-t { color: var(--t-accent-text); }
+[data-theme="dark"] .btn-t, [data-theme="sepia"] .btn-t { color: var(--t-accent-text); }
+.press:active { background-color: var(--mint-wash); }
+
+/* Legacy literal greens/gold/deep now paint from the colour
+   system, so every existing button, chip, disc, progress fill and
+   selected toggle picks up the gradients without markup churn. */
+.bg-\[\#15803D\], .bg-\[\#16A34A\], .bg-\[\#1FA36B\] {
+  background-color: #0B6B3A;
+  background-image: var(--cta-grad);
+  color: #FFFFFF;
+}
+.hover\:bg-\[\#15803D\]:hover { filter: brightness(1.06); }
+.bg-\[\#57D798\] {
+  background-color: #57D798;
+  background-image: var(--mint-grad);
+  color: #102E26;
+}
+.bg-\[\#FFB800\] {
+  background-color: #F59E0B;
+  background-image: var(--gold-grad);
+  color: #102E26;
+}
+.bg-\[\#102E26\] {
+  background-color: #0A3D2A;
+  background-image: var(--hero-grad);
+}
+.text-\[\#15803D\] { color: var(--t-accent-text); }
+.border-\[\#15803D\] { border-color: var(--t-accent-text); }
+.border-\[\#57D798\] { border-color: #2FBF8F; }
+[data-theme="dark"] .border-\[\#57D798\] { border-color: #57D798; }
+.hover\:border-\[\#57D798\]:hover { border-color: #2FBF8F; }
+.hover\:border-\[\#15803D\]:hover { border-color: var(--t-accent-text); }
+.focus\:border-\[\#15803D\]:focus { border-color: var(--t-accent-text); }
+.ring-\[\#15803D\] { --tw-ring-color: var(--t-accent-text); }
+
+/* Mic button: richer brand gradient, deep glyph (4.60:1 even on
+   the darkest end). Recording red is semantic and untouched. */
+.mic-btn {
+  background: linear-gradient(135deg, #8FF5C0 0%, #3ED598 45%, #0F9D76 100%);
+  color: #06281C;
+  box-shadow: 0 8px 22px rgba(15, 157, 118, 0.45);
+}
+
+/* Hero / promo: deep emerald-to-teal gradient with a soft gold
+   glow in the top corner and a gold hairline. Eyebrow sits on the
+   deep end of the 160deg gradient (gold 8.50:1 there); body copy
+   passes even on the teal end (4.51:1). */
+.promo-card, .hero-card {
+  background:
+    radial-gradient(220px 140px at 92% -20%, rgba(252, 211, 77, 0.32), rgba(252, 211, 77, 0) 70%),
+    var(--hero-grad);
+  color: #FFFFFF;
+  border: 1px solid rgba(252, 211, 77, 0.35);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-raised);
+}
+.promo-card { padding: 20px; }
+.promo-eyebrow { color: #FCD34D; }
+.promo-rule { background: var(--gold-grad); }
+
+/* Tinted card surfaces (streaks/goals gold, coach/memorize mint). */
+.gold-tint {
+  background: linear-gradient(135deg, var(--gold-wash) 0%, var(--t-card-bg) 78%);
+  border: 1px solid var(--gold-line);
+}
+.mint-tint {
+  background: linear-gradient(135deg, var(--mint-wash) 0%, var(--t-card-bg) 80%);
+  border: 1px solid var(--t-card-border);
+}
+.rose-tint {
+  background: linear-gradient(135deg, var(--tone-rose-bg) 0%, var(--t-card-bg) 80%);
+  border: 1px solid var(--t-card-border);
+}
+
+/* Jewel feature tones: one colour identity per feature area,
+   used for icon chips everywhere the feature appears. Wash +
+   deep-ink pairs are AA in light, dark and sepia. */
+.feat-chip {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 40px; height: 40px; border-radius: 12px; flex: none;
+  background: var(--feat-bg, var(--mint-wash));
+  color: var(--feat-ink, var(--t-accent-text));
+}
+.feat-emerald { --feat-bg: var(--tone-emerald-bg); --feat-ink: var(--tone-emerald-ink); }
+.feat-teal { --feat-bg: var(--tone-teal-bg); --feat-ink: var(--tone-teal-ink); }
+.feat-sapphire { --feat-bg: var(--tone-sapphire-bg); --feat-ink: var(--tone-sapphire-ink); }
+.feat-violet { --feat-bg: var(--tone-violet-bg); --feat-ink: var(--tone-violet-ink); }
+.feat-rose { --feat-bg: var(--tone-rose-bg); --feat-ink: var(--tone-rose-ink); }
+.feat-gold { --feat-bg: var(--tone-gold-bg); --feat-ink: var(--tone-gold-ink); }
+.feat-turquoise { --feat-bg: var(--tone-turquoise-bg); --feat-ink: var(--tone-turquoise-ink); }
+
+/* v1.14 floating back (Mehran): on feature screens, once scrolled
+   down, ONLY this small back button remains — no other chrome.
+   Fixed at the top-start corner, clear of the status bar / side
+   cutouts via the safe-area vars; the AdMob banner reserves the
+   bottom edge, so a top-anchored button never meets it. 44px
+   target, same emerald wash + hairline as the header back chip,
+   soft shadow + blur so it reads as floating over scrolled
+   content. z-40 keeps it under sheets/modals (z-50+). */
+.floating-back {
+  position: fixed;
+  top: calc(var(--sat) + 12px);
+  inset-inline-start: max(1rem, var(--sal), var(--sar));
+  z-index: 40;
+  width: 44px; height: 44px;
+  background: color-mix(in srgb, var(--feat-bg, var(--mint-wash)) 90%, transparent);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 6px 20px rgba(16, 46, 38, 0.18), 0 1px 4px rgba(16, 46, 38, 0.12);
+  animation: floating-back-in 180ms ease-out;
+}
+@keyframes floating-back-in {
+  from { opacity: 0; transform: translateY(-6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .floating-back { animation: none; }
+}
+
+/* Empty states: gradient disc in the feature tone. */
+.empty-disc {
+  background: linear-gradient(135deg, var(--feat-bg, var(--mint-wash)) 0%, var(--t-chip-bg) 100%);
+  color: var(--feat-ink, var(--t-accent-text));
+  box-shadow: inset 0 0 0 1px var(--t-card-border);
+}
+[data-theme="dark"] .empty-disc { color: var(--feat-ink, var(--t-accent-text)); }
+
+/* Reader chrome: mint-wash gradient header, gold hairline under
+   it; footer on the serene reader surface with a green hairline.
+   The Quran page itself is untouched. */
+.reader-header-safe {
+  background: var(--chrome-grad);
+  border-bottom: 1px solid var(--gold-line);
+}
+.reader-footer-safe { border-top: 1px solid var(--reader-hairline); }
+
+/* Bottom sheets: gold top line over the card surface. */
+.sheet-panel { border-top: 3px solid var(--gold-line); }
+.sheet-handle { background: var(--t-card-border); }
+
+/* Testing Mode card: violet jewel hero instead of flat navy;
+   correct/wrong fills stay semantic green/red. */
+.test-card {
+  background:
+    radial-gradient(240px 150px at 90% -20%, rgba(252, 211, 77, 0.28), rgba(252, 211, 77, 0) 70%),
+    linear-gradient(160deg, #2A1B4D 0%, #4C1D95 60%, #6D28D9 100%);
+  box-shadow: 0 0 0 6px rgba(76, 29, 149, 0.14), 0 0 0 12px rgba(76, 29, 149, 0.07);
+}
+.test-card-footer { background: var(--gold-grad); color: #102E26; }
+
+/* Switch knob stays white in every theme (the dark card remap
+   would otherwise repaint it dark on the mint track). */
+.toggle-knob, [data-theme="dark"] .toggle-knob, [data-theme="sepia"] .toggle-knob {
+  background-color: #FFFFFF;
+}
+
+/* Section eyebrow: small gold-bar label for premium hierarchy. */
+.section-eyebrow {
+  display: inline-flex; align-items: center; gap: 0.5rem;
+  font-size: 11px; font-weight: 700; letter-spacing: 0.08em;
+  text-transform: uppercase; color: var(--gold-text);
+}
+.section-eyebrow::before {
+  content: ""; width: 22px; height: 2px; border-radius: 9999px;
+  background: var(--gold-grad);
+}
+
+/* Feature page title: gold gradient rule under the heading. */
+.page-title { position: relative; padding-bottom: 0.55rem; }
+.page-title::after {
+  content: ""; position: absolute; left: 0; bottom: 0;
+  width: 56px; height: 4px; border-radius: 9999px;
+  background: var(--gold-grad);
+}
+[dir="rtl"] .page-title::after { left: auto; right: 0; }
+
+/* Placeholders read at AA in every theme (muted token, full opacity). */
+input::placeholder, textarea::placeholder {
+  color: var(--t-muted);
+  opacity: 1;
+}
+
+/* v1.11 mushaf edition preview: the sample is a miniature mushaf
+   page. At the old fixed 15px, full 15-line-mushaf lines wrapped
+   inside the narrow card and justification stretched the pieces
+   with big word gaps. The preview now scales its type to the card
+   (container query units) so every printed line stays on ONE line
+   and justifies with natural kashida spacing, like the reader. */
+.mushaf-preview { container-type: inline-size; }
+.mushaf-preview-line {
+  font-size: clamp(10.5px, 4.6cqw, 12.5px);
+  line-height: 2.1;
+}
+.mushaf-preview-centre { text-align: center; text-align-last: center; }
+.mushaf-preview-rosette {
+  width: 1.5em; height: 1.5em; font-size: 0.85em;
+}
+
+/* v1.12 opening screen: Bismillah in deep emerald on cream (Mehran:
+   cream/light, NOT green), shown briefly when the packaged app
+   launches — the native splash behind it is the same cream, so
+   there is no flash. app/components/OpeningScreen.tsx owns
+   show/hide; the animation below is the hard never-stick fallback:
+   even if JS timers never fire or hydration fails, the screen
+   fades itself out and stops intercepting taps. Cream in every
+   theme, by design. */
+.ili-opening {
+  position: fixed; inset: 0; z-index: 9999;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 1.25rem; padding: 2rem; text-align: center;
+  background: radial-gradient(120% 90% at 50% 38%, #fffbf2 0%, #fdf3df 55%, #f6e8cb 100%);
+  font-family: 'Amiri', serif; color: #102e26;
+  font-size: clamp(2rem, 9vw, 3.4rem); line-height: 1.9;
+  opacity: 1; visibility: visible;
+  transition: opacity 0.25s ease, visibility 0.25s ease;
+  /* v1.14: fallback also shortened (was 1.75s delay + 0.45s). */
+  animation: ili-opening-auto-hide 0.3s ease 0.85s forwards;
+}
+@keyframes ili-opening-auto-hide {
+  to { opacity: 0; visibility: hidden; pointer-events: none; }
+}
+.ili-opening::before {
+  content: '';
+  width: 0.55rem; height: 0.55rem; transform: rotate(45deg);
+  border: 1.5px solid #b8912a; background: rgba(242, 201, 76, 0.25);
+}
+.ili-opening::after {
+  content: 'I Love Islam';
+  font-family: 'DM Sans', sans-serif; color: #0b6b3a;
+  font-size: 0.8rem; font-weight: 700; letter-spacing: 0.35em;
+  text-transform: uppercase;
+  border-top: 1px solid rgba(184, 145, 42, 0.65); padding-top: 1.25rem;
+}
+.ili-opening.ili-opening-hide {
+  opacity: 0; visibility: hidden; pointer-events: none;
+}
+
+/* ===== v1.12 dashboard premium pass (ReaderDashboard only) =====
+   Dashboard-scoped craft: layered static gradients, one radius /
+   type rhythm, inset row dividers, press + tab micro-interactions.
+   No new assets, no backdrop blur, no animated shadows; motion is
+   transform/opacity only and off under prefers-reduced-motion.
+   Colours resolve through the existing --t-* / --reader-* tokens,
+   so light, dark and sepia follow automatically. This block does
+   not touch safe-area, opening-screen or banner-reserve rules. */
+
+/* Page wash behind the dashboard: mint glow over the reader surface
+   (reader-mint is pale mint / deep green / parchment per theme). */
+.dash-root {
+  background:
+    radial-gradient(420px 240px at 88% -48px, rgba(87, 215, 152, 0.16), rgba(87, 215, 152, 0) 70%),
+    linear-gradient(180deg, var(--reader-mint) 0, var(--reader-bg) 264px);
+}
+
+/* Hero: deep emerald-to-teal with a gold glow top-right and a mint
+   glow bottom-left, gold hairline, inset top highlight. White on
+   the lightest (teal) end is 5.47:1; on the deep end 12.25:1. */
+.dash-hero {
+  position: relative;
+  overflow: hidden;
+  border-radius: 22px;
+  color: #FFFFFF;
+  background:
+    radial-gradient(240px 160px at 94% -24%, rgba(252, 211, 77, 0.34), rgba(252, 211, 77, 0) 70%),
+    radial-gradient(260px 180px at -8% 112%, rgba(45, 212, 191, 0.28), rgba(45, 212, 191, 0) 70%),
+    var(--hero-grad);
+  border: 1px solid rgba(252, 211, 77, 0.38);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 12px 32px rgba(10, 61, 42, 0.22);
+}
+.dash-medallion {
+  display: flex; align-items: center; justify-content: center;
+  width: 64px; height: 64px; border-radius: 9999px; flex: none;
+  background: radial-gradient(circle at 50% 38%, rgba(252, 211, 77, 0.34), rgba(252, 211, 77, 0.08) 72%);
+  border: 1px solid rgba(252, 211, 77, 0.45);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+.dash-hero-rule {
+  width: 44px; height: 3px; border-radius: 9999px;
+  background: var(--gold-grad);
+}
+/* Mint pill label under the headline (deep ink on the mint
+   gradient is 7.83:1 to 10.50:1 across it). */
+.dash-hero-cta {
+  border-radius: 9999px;
+  background: var(--mint-grad);
+  color: #102E26;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 8px 20px rgba(0, 0, 0, 0.24);
+  letter-spacing: -0.01em;
+}
+
+/* One card surface for every dashboard tab: 16px radius, themed
+   border + the shared card shadow. */
+.dash-card {
+  background: var(--t-card-bg);
+  border: 1px solid var(--t-card-border);
+  border-radius: 16px;
+  box-shadow: var(--shadow-card);
+}
+/* Goal card: gold accent as an inset rounded bar, not a hard
+   full-height left border. */
+.dash-goal { position: relative; }
+.dash-goal::before {
+  content: ""; position: absolute; inset-inline-start: 0;
+  top: 12px; bottom: 12px; width: 4px;
+  border-start-end-radius: 9999px; border-end-end-radius: 9999px;
+  background: var(--gold-grad);
+}
+/* Honest empty state: dashed themed border, no shadow. */
+.dash-empty {
+  background: var(--t-card-bg);
+  border: 1px dashed var(--t-card-border);
+  border-radius: 16px;
+}
+/* Memorization stat: mint-tinted gradient surface. */
+.dash-stat {
+  background: linear-gradient(135deg, var(--mint-wash) 0%, var(--t-card-bg) 82%);
+  border: 1px solid var(--t-card-border);
+  border-radius: 20px;
+  box-shadow: var(--shadow-card);
+}
+/* Streak: warm gold wash into the card surface, 20px radius. */
+.dash-streak {
+  background: linear-gradient(135deg, var(--gold-wash) 0%, var(--t-card-bg) 80%);
+  border: 1px solid var(--gold-line);
+  border-radius: 20px;
+  box-shadow: var(--shadow-card);
+}
+.dash-week {
+  background: var(--t-card-bg);
+  border: 1px solid var(--t-card-border);
+  border-radius: 14px;
+}
+
+/* Section heading + eyebrow: the dashboard type rhythm. */
+.dash-h2 {
+  font-size: 17px; font-weight: 650; line-height: 1.3;
+  letter-spacing: -0.015em; color: var(--reader-ink);
+}
+.dash-eyebrow {
+  font-size: 11px; font-weight: 700; line-height: 1.3;
+  letter-spacing: 0.09em; text-transform: uppercase;
+  color: var(--gold-text);
+}
+
+/* Feature rows: divider inset past the icon chip, press wash and a
+   barely-there scale; focus ring for keyboard users. */
+.dash-row { position: relative; transition: background-color 150ms ease-out, transform 150ms ease-out; }
+.dash-row::after {
+  content: ""; position: absolute; bottom: 0;
+  inset-inline-start: 70px; inset-inline-end: 16px;
+  border-bottom: 1px solid var(--t-card-border);
+}
+.dash-row-last::after { content: none; }
+.dash-row:active { background-color: var(--mint-wash); transform: scale(0.995); }
+.dash-row:focus-visible, .dash-tab:focus-visible, .dash-chip-btn:focus-visible {
+  outline: 2px solid var(--t-accent-text); outline-offset: -2px;
+}
+/* Press feedback for card-shaped buttons/links. */
+.dash-press { transition: background-color 150ms ease-out, transform 150ms ease-out; }
+.dash-press:active { transform: scale(0.99); }
+
+/* Small pill actions (Archive / Restore / Delete / Copy / Leave):
+   a real 44px target, themed border. */
+.dash-chip-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 44px; padding: 0 1rem; border-radius: 9999px;
+  border: 1px solid var(--t-card-border);
+  background: var(--t-card-bg);
+  font-size: 13px; font-weight: 600; color: var(--reader-ink);
+  transition: background-color 150ms ease-out, transform 150ms ease-out;
+}
+.dash-chip-btn:active { background-color: var(--mint-wash); transform: scale(0.98); }
+.dash-chip-btn-danger {
+  border-color: #FECACA; color: var(--reader-danger);
+}
+[data-theme="dark"] .dash-chip-btn-danger { border-color: #5B2A2A; }
+
+/* "Start a new goal": an add-action surface — dashed accent border
+   over a mint wash, 16px radius to sit with the cards it creates. */
+.dash-start-goal {
+  min-height: 52px;
+  border-radius: 16px;
+  border: 1.5px dashed var(--t-accent-text);
+  border-color: color-mix(in srgb, var(--t-accent-text) 50%, transparent);
+  background: linear-gradient(135deg, var(--mint-wash) 0%, var(--t-card-bg) 85%);
+  color: var(--t-accent-text);
+  font-weight: 650; letter-spacing: -0.01em;
+  box-shadow: none;
+}
+
+/* Tab bar: quiet labels, active tab in accent with a gold-gradient
+   underline that grows via transform (no layout, no repaint of the
+   scrolling content below). */
+.dash-tab {
+  position: relative;
+  font-size: 15px; font-weight: 550; letter-spacing: -0.01em;
+  color: var(--reader-muted);
+  transition: color 150ms ease-out;
+}
+.dash-tab::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: -1px;
+  height: 3px; border-radius: 9999px 9999px 0 0;
+  background: var(--gold-grad);
+  transform: scaleX(0); transform-origin: center;
+  transition: transform 180ms ease-out;
+}
+.dash-tab[aria-selected="true"] { color: var(--t-accent-text); font-weight: 650; }
+.dash-tab[aria-selected="true"]::after { transform: scaleX(1); }
+
+/* Segmented toggle (leaderboard metric, goal action): chip track,
+   raised active segment. */
+.dash-segment {
+  display: flex; gap: 4px; padding: 4px;
+  border-radius: 9999px; background: var(--t-chip-bg);
+}
+.dash-segment > button {
+  flex: 1; min-height: 44px; padding: 0 1rem;
+  border-radius: 9999px; font-size: 14px; font-weight: 600;
+  color: var(--reader-muted);
+  transition: background-color 150ms ease-out, color 150ms ease-out, transform 150ms ease-out;
+}
+.dash-segment > button[aria-selected="true"],
+.dash-segment > button[aria-pressed="true"] {
+  background: var(--t-card-bg); color: var(--t-accent-text);
+  box-shadow: var(--shadow-card);
+}
+.dash-segment > button:active { transform: scale(0.98); }
+
+/* Bottom sheets + inputs inside the dashboard modals. */
+.dash-sheet {
+  background: var(--t-card-bg);
+  border-top: 3px solid var(--gold-line);
+  border-radius: 24px 24px 0 0;
+}
+.dash-input {
+  background: var(--reader-bg);
+  border: 1px solid var(--t-card-border);
+  border-radius: 14px; color: var(--reader-ink);
+}
+.dash-input:focus {
+  border-color: var(--t-accent-text);
+  box-shadow: 0 0 0 3px var(--mint-wash);
+}
+
+/* Tab panels settle in on switch: 4px rise + fade, transform and
+   opacity only, once per mount — nothing animates while scrolling. */
+@keyframes dash-panel-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.dash-tabpanel { animation: dash-panel-in 180ms ease-out; }
+
+@media (prefers-reduced-motion: reduce) {
+  .dash-row, .dash-press, .dash-chip-btn, .dash-tab,
+  .dash-tab::after, .dash-segment > button { transition: none; }
+  .dash-row:active, .dash-press:active, .dash-chip-btn:active,
+  .dash-segment > button:active { transform: none; }
+  .dash-tabpanel { animation: none; }
+}
+
+/* v1.23 smoothness / real-app feel (Mehran: "like Facebook").
+   Transform/opacity only; nothing here animates during scroll. */
+/* No grey tap flash, no pull-to-refresh / scroll chaining —
+   app-wide, not only in standalone display mode. */
+html, body {
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: contain;
+}
+/* Reader scroll surface: momentum + contained overscroll so a
+   fling never chains to the page behind or rubber-bands chrome. */
+.ili-scroll {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  scroll-behavior: auto;
+}
+/* Instant press feedback on every reader control. */
+.reader-root-safe button {
+  transition: transform 120ms ease-out, background-color 120ms ease-out, opacity 120ms ease-out;
+}
+.reader-root-safe button:active:not(:disabled) { transform: scale(0.96); }
+/* One-page turn: the incoming page settles in (keyed by page in
+   ReaderScreen, so it runs once per turn, never on zoom/scroll). */
+@keyframes ili-page-turn {
+  from { opacity: 0.35; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.ili-page-turn { animation: ili-page-turn 180ms ease-out; }
+@media (prefers-reduced-motion: reduce) {
+  .reader-root-safe button { transition: none; }
+  .reader-root-safe button:active:not(:disabled) { transform: none; }
+  .ili-page-turn { animation: none; }
+}
+
+/* v1.24 Phase 2: Nastaleeq/Arabic headings need taller line boxes —
+   the dashboard greeting clipped at leading 1.2 in Urdu. */
+[dir='rtl'] .dash-root h1, [dir='rtl'] .dash-root h2 { line-height: 1.6; }
+
+/* ===== v1.28 (Labs v1.27 adoptions 1 + 11) =====
+   Clean source styles (no global overrides): ayah action dialog,
+   settings search, switch hit area, dashboard account cap.
+   48px targets, focus-visible, RTL-logical alignment, reduced
+   motion, safe-area + ad-banner padding. */
+
+/* Ayah actions: native modal <dialog> portalled outside the
+   scaled mushaf page. JS sizes it to the visualViewport; padding
+   clears the status/gesture bars and the bottom ad banner on
+   every side, so the card can never sit under either. */
+.ayah-action-dialog {
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  padding:
+    calc(1rem + var(--sat, 0px))
+    max(1rem, var(--sar, 0px))
+    calc(1rem + var(--sab, 0px) + var(--ili-ad-banner-h, 0px))
+    max(1rem, var(--sal, 0px));
+  border: 0;
+  background: transparent;
+  max-width: none;
+  max-height: none;
+  overflow: hidden;
+}
+.ayah-action-dialog::backdrop {
+  background: rgba(6, 24, 18, 0.45);
+}
+.ayah-action-card {
+  margin: auto;
+  width: 100%;
+  max-width: 420px;
+  max-height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: 16px;
+  border: 1px solid var(--reader-hairline, #d8e8dc);
+  background: var(--reader-card, #ffffff);
+  color: var(--reader-ink, #12241b);
+  padding: 0.5rem;
+  box-shadow: 0 24px 60px rgba(6, 24, 18, 0.35);
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.ayah-action-dialog[open] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ayah-action-card {
+    animation: ayah-action-in 160ms ease-out;
+  }
+  @keyframes ayah-action-in {
+    from { opacity: 0; transform: translateY(8px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ayah-action-card { animation: none; }
+}
+
+/* Settings search (both surfaces): 48px field + clear target,
+   logical alignment, banner-safe scroller padding is carried by
+   the existing safe-pb utilities on the scrollers. */
+.settings-search {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 48px;
+  border-radius: 12px;
+  border: 1px solid var(--reader-hairline, #d8e8dc);
+  background: var(--reader-card, #ffffff);
+  padding-inline: 0.75rem;
+}
+.settings-search input {
+  min-height: 48px;
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  outline: none;
+  text-align: start;
+  color: var(--reader-ink, #12241b);
+}
+.settings-search input:focus-visible {
+  outline: 2px solid var(--t-accent-text);
+  outline-offset: -2px;
+  border-radius: 8px;
+}
+.settings-search-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  flex: none;
+  border-radius: 9999px;
+  color: var(--reader-muted, #475f52);
+}
+.settings-search-clear:focus-visible {
+  outline: 2px solid var(--t-accent-text);
+  outline-offset: -2px;
+}
+
+/* Switch hit area: the visible track stays 24–28px tall, the
+   tappable area reaches 48px via a pseudo-element. Knob position
+   is logical (inset-inline-start in markup) so RTL mirrors. */
+.ili-switch {
+  position: relative;
+}
+.ili-switch::before {
+  content: "";
+  position: absolute;
+  inset: -12px -4px;
+}
+.ili-switch:focus-visible {
+  outline: 2px solid var(--t-accent-text);
+  outline-offset: 2px;
+}
+
+/* Settings/dashboard text never clips a long label sideways. */
+.settings-overflow-wrap {
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
+/* Dashboard: account pane capped so it can never push tab content
+   under the banner; it scrolls inside itself. Short screens cap
+   tighter. Tablist keeps the active tab clear of the edges. */
+.dash-account-pane {
+  max-height: 42%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+@media (max-height: 560px) {
+  .dash-account-pane { max-height: 32%; }
+}
+.dash-tablist {
+  scroll-padding-inline: 1rem;
+  overscroll-behavior-x: contain;
+}
+/* Tabpanel banner reserve is carried once by the scroller's
+   safe-pb-8 (2rem + safe-area + banner) — never double-counted. */
+
+/* v1.29 Studio mistake states: distinct non-colour cues per state,
+   never colour alone, distinct from tajweed print colours. */
+.reader-word[data-ili-state="wrong"] { box-shadow: inset 0 -3px #c03640; }
+.reader-word[data-ili-state="missed"] { background-color: rgba(237,134,36,.24); box-shadow: inset 0 -3px #e17a11; text-decoration: underline dashed #e17a11; text-underline-offset: 4px; }
+.reader-word[data-ili-state="extra"] { background-color: rgba(154,110,222,.25); box-shadow: inset 0 -3px #7842b0; text-decoration: underline double #7842b0; text-underline-offset: 4px; }
+.reader-word[data-ili-state="self-corrected"] { background-color: rgba(74,152,213,.27); box-shadow: inset 0 -2px #247cca; }
+.reader-word[data-ili-state="uncertain"] { box-shadow: inset 0 -2px #b38413; }
+.reader-word[data-ili-mask] { visibility: hidden; position: relative; }
+.reader-word[data-ili-mask]::after { content: attr(data-ili-mask); visibility: visible; position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #357a60; }
+.reader-word[data-ili-mask=""]::after { height: .13em; margin: auto 5%; border-radius: 1em; background: #99aea5; }
+
+/* ===== v1.31 design adoption (candidate Labs v1.36 design, mic logic
+   excluded) =====
+   Ported as source CSS on our component classes (not patch classes):
+   8 real skins, perf modes, hand, reduce-motion presence, dashboard
+   hero pattern/book medallion, opening logo, reader chrome compaction,
+   studio/planner/display/action/settings/search/tafsir tokens,
+   48px targets, focus rings, overscroll containment, press scale,
+   small-screen + short-height rules. Decisions vs candidate traps:
+   - Perf kill-switch applies ONLY to battery/light/reduce; smooth caps
+     durations at 150ms instead of killing every transition.
+   - Skin mapping extends to --reader-* + legacy hardcoded hex classes
+     so mushaf chrome follows the skin (candidate left reader unskinned).
+   - Word-state non-colour underlines kept (candidate dropped them).
+   Contrast (WCAG, measured): every skin ink/muted/accent on page, card
+   and wash is >= 5.32:1 (parchment muted/wash) — all AA, no value
+   changed from candidate. */
+:root{
+  --ili-pattern:url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyMDAgMjAwIiB3aWR0aD0iMjAwIiBoZWlnaHQ9IjIwMCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZjBkODk3Ij4KPGRlZnM+CjxnIGlkPSJsZWFmIiBzdHJva2UtbGluZWpvaW49InJvdW5kIj4KPHBhdGggZD0iTTEwMCAxMDAgODcgNjkgMTAwIDEzIDExMyA2OVoiIGZpbGw9IiNmN2RlOWIiIGZpbGwtb3BhY2l0eT0iLjA5Ii8+CjxwYXRoIGQ9Ik04NyA2OSA4MCAzOSA1NCAxOCA0OSA1MSA2NSA3OCA4NyA2OSAxMDAgMTAwIi8+CjxwYXRoIGQ9Ik05NCA2NCAxMDAgMzcgMTA2IDY0IDEwMCA4MFoiIGZpbGw9IiNmZmU2YTAiIGZpbGwtb3BhY2l0eT0iLjI1Ii8+CjxwYXRoIGQ9Ik01NiAzOCA2NSA1MSA2NSA2MCA1NyA1MVoiLz48Y2lyY2xlIGN4PSIxMDAiIGN5PSI3IiByPSIyIiBmaWxsPSIjZjZjZjczIi8+CjwvZz4KPC9kZWZzPgo8ZyBzdHJva2Utd2lkdGg9Ii45Ij48dXNlIGhyZWY9IiNsZWFmIi8+PHVzZSBocmVmPSIjbGVhZiIgdHJhbnNmb3JtPSJyb3RhdGUoNDUgMTAwIDEwMCkiLz48dXNlIGhyZWY9IiNsZWFmIiB0cmFuc2Zvcm09InJvdGF0ZSg5MCAxMDAgMTAwKSIvPjx1c2UgaHJlZj0iI2xlYWYiIHRyYW5zZm9ybT0icm90YXRlKDEzNSAxMDAgMTAwKSIvPjx1c2UgaHJlZj0iI2xlYWYiIHRyYW5zZm9ybT0icm90YXRlKDE4MCAxMDAgMTAwKSIvPjx1c2UgaHJlZj0iI2xlYWYiIHRyYW5zZm9ybT0icm90YXRlKDIyNSAxMDAgMTAwKSIvPjx1c2UgaHJlZj0iI2xlYWYiIHRyYW5zZm9ybT0icm90YXRlKDI3MCAxMDAgMTAwKSIvPjx1c2UgaHJlZj0iI2xlYWYiIHRyYW5zZm9ybT0icm90YXRlKDMxNSAxMDAgMTAwKSIvPjwvZz4KPGNpcmNsZSBjeD0iMTAwIiBjeT0iMTAwIiByPSI4OSIgc3Ryb2tlLWRhc2hhcnJheT0iMSA0Ii8+CjxjaXJjbGUgY3g9IjEwMCIgY3k9IjEwMCIgcj0iNzciIG9wYWNpdHk9Ii42Ii8+PGNpcmNsZSBjeD0iMTAwIiBjeT0iMTAwIiByPSIzMiIgb3BhY2l0eT0iLjgiLz4KPHBhdGggZD0iTTEwMCA4NyAxMDQgOTEgMTEwIDkwIDEwOSA5NiAxMTQgMTAwIDEwOSAxMDQgMTEwIDExMCAxMDQgMTA5IDEwMCAxMTQgOTYgMTA5IDkwIDExMCA5MSAxMDQgODYgMTAwIDkxIDk2IDkwIDkwIDk2IDkxWiIgZmlsbD0iI2Q5Yjg2OCIvPgo8L3N2Zz4K");
+  --ili-book:url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCIgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiBmaWxsPSJub25lIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgo8cGF0aCBkPSJNMzIgNCAzMy42IDkuNCAzOSAxMSAzMy42IDEyLjYgMzIgMTggMzAuNCAxMi42IDI1IDExIDMwLjQgOS40WiIgZmlsbD0iI2ZmZTNhNiIvPgo8cGF0aCBkPSJNMTYgMTYgMTMgMTJNNDggMTYgNTEgMTJNOSAxOCA2IDE3TTU1IDE4IDU4IDE3IiBzdHJva2U9IiNlOWM1ODIiIHN0cm9rZS13aWR0aD0iMS44Ii8+CjxwYXRoIGQ9Ik02IDI3djIxYzktMiAxNy0xIDI2IDQgOC01IDE3LTYgMjYtNFYyNyIgc3Ryb2tlPSIjZTRiZDczIiBzdHJva2Utd2lkdGg9IjIuNSIvPgo8cGF0aCBkPSJNMTAgMjFRMjIgMTkgMzEgMjZWNDdRMjIgNDEgMTAgNDNaIiBmaWxsPSIjZmZmN2RlIi8+CjxwYXRoIGQ9Ik01NCAyMVE0MiAxOSAzMyAyNlY0N1E0MiA0MSA1NCA0M1oiIGZpbGw9IiNmOGRmYTMiLz4KPHBhdGggZD0iTTE1IDI3cTYgMCAxMSAzbS0xMSAycTYgMCAxMSAzbS0xMSAycTUgMCA4IDJNNDkgMjdxLTYgMC0xMSAzbTExIDJxLTYgMC0xMSAzbTExIDJxLTUgMC04IDIiIHN0cm9rZT0iIzkwNjAyZSIgc3Ryb2tlLXdpZHRoPSIxLjYiLz4KPHBhdGggZD0iTTIxIDU2IDMyIDUyIDQzIDU2IiBzdHJva2U9IiNmM2NlODMiIHN0cm9rZS13aWR0aD0iMi40Ii8+Cjwvc3ZnPgo=");
+  --ili-edge:var(--reader-hairline);
+  --ili-depth:0 2px 3px rgba(20,47,36,.06),0 5px 12px rgba(20,47,36,.02);
+}
+/* --- 8 skins: exact candidate values (§2.1), gated on base theme --- */
+html[data-ili-skin="emerald"][data-theme="dark"]{--p33:#03251e;--c33:#07372c;--b33:#327960;--i33:#f1fff6;--m33:#b4e2cd;--a33:#71efb3;--w33:#104a39}
+html[data-ili-skin="medina"]:not([data-theme="dark"]){--p33:#eff8f8;--c33:#ffffff;--b33:#a7cdcf;--i33:#10383d;--m33:#406367;--a33:#006563;--w33:#dcf1ed}
+html[data-ili-skin="parchment"][data-theme="sepia"]{--p33:#f2e3c3;--c33:#fff8e7;--b33:#c8ad7c;--i33:#372410;--m33:#67502d;--a33:#714009;--w33:#ead6ab}
+html[data-ili-skin="midnight"][data-theme="dark"]{--p33:#071124;--c33:#101f38;--b33:#354f78;--i33:#f1f6ff;--m33:#b5c6df;--a33:#8edffd;--w33:#193154}
+html[data-ili-skin="amoled"][data-theme="dark"]{--p33:#000000;--c33:#000000;--b33:#495450;--i33:#ffffff;--m33:#cdddd6;--a33:#8af3bf;--w33:#0f1915}
+html[data-ili-skin="contrast"]:not([data-theme="dark"]){--p33:#ffffff;--c33:#ffffff;--b33:#000000;--i33:#000000;--m33:#171717;--a33:#00392c;--w33:#eef5ed}
+html[data-ili-skin]:not([data-ili-skin="system"]):not([data-ili-skin="original"]){
+  --t-page:var(--p33);--bg-page:var(--p33);--paper:var(--p33);
+  --t-card-bg:var(--c33);--card-bg:var(--c33);
+  --t-card-border:var(--b33);--border-color:var(--b33);--hairline:var(--b33);
+  --t-ink:var(--i33);--ink:var(--i33);--text-body:var(--i33);
+  --t-muted:var(--m33);--ink-muted:var(--m33);--text-muted:var(--m33);
+  --t-accent-text:var(--a33);--brand-text:var(--a33);
+  --t-chip-bg:var(--w33);--mint-wash:var(--w33);--mint:var(--w33);--emerald-soft:var(--w33);
+  --page-grad:linear-gradient(160deg,var(--w33),var(--p33) 22rem);
+  --chrome-grad:linear-gradient(140deg,var(--w33),var(--c33));
+  /* Extension beyond candidate: reader/mushaf chrome follows skin. */
+  --reader-bg:var(--p33);--reader-card:var(--c33);--reader-ink:var(--i33);
+  --reader-muted:var(--m33);--reader-hairline:var(--b33);
+  --reader-mint:var(--w33);--reader-chip:var(--w33);
+  --surah-fill:var(--c33);--ili-edge:var(--b33);
+}
+html[data-ili-skin="amoled"][data-theme="dark"],html[data-ili-skin="contrast"]:not([data-theme="dark"]){--page-grad:var(--p33);--chrome-grad:var(--p33)}
+html[data-ili-skin]:not([data-ili-skin="original"]):not([data-ili-skin="system"]) body{background:var(--page-grad,var(--t-page));color:var(--t-ink)}
+html[data-ili-skin]:not([data-ili-skin="original"]):not([data-ili-skin="system"]) :is(.dash-root .bg-white,.sheet-panel,.hifz-surface){background-color:var(--t-card-bg)!important;color:var(--t-ink)}
+/* Legacy hardcoded hex classes follow the skin (candidate only remapped
+   two text classes; this extends the same idea to the classes our
+   components actually carry, mirroring the dark-block remap list). */
+html[data-ili-skin]:not([data-ili-skin="original"]):not([data-ili-skin="system"]) :is(.text-\[\#111827\],.text-\[\#1C2420\],.text-\[\#102E26\],.text-\[\#1F2937\],.text-\[\#374151\]){color:var(--i33)}
+html[data-ili-skin]:not([data-ili-skin="original"]):not([data-ili-skin="system"]) :is(.text-\[\#6B7280\],.text-\[\#5b6b62\],.text-\[\#9CA3AF\],.text-\[\#4B5563\],.text-\[\#64748B\]){color:var(--m33)}
+html[data-ili-skin]:not([data-ili-skin="original"]):not([data-ili-skin="system"]) :is([class~="text-[#1C2420]/85"],[class~="text-[#1C2420]/75"]){color:var(--i33)}
+html[data-ili-skin]:not([data-ili-skin="original"]):not([data-ili-skin="system"]) :is([class~="text-[#1C2420]/50"],[class~="text-[#1C2420]/60"],[class~="text-[#6B7280]/70"]){color:var(--m33)}
+html[data-ili-skin]:not([data-ili-skin="original"]):not([data-ili-skin="system"]) .text-\[\#15803D\]{color:var(--a33)}
+html[data-ili-skin]:not([data-ili-skin="original"]):not([data-ili-skin="system"]) :is(.bg-\[\#FFFBF2\],.bg-\[\#F4F5F7\],.bg-\[\#F7F5EF\],.bg-\[\#F8F8F8\],.bg-\[\#F7F7F5\]){background-color:var(--p33)}
+html[data-ili-skin]:not([data-ili-skin="original"]):not([data-ili-skin="system"]) :is(.bg-\[\#E4FFF2\],.bg-\[\#E9FFF3\],.bg-\[\#F0FDF4\],.bg-\[\#E5E7EB\],.bg-\[\#E8EAED\],.bg-\[\#F3F4F6\]){background-color:var(--w33)}
+html[data-ili-skin]:not([data-ili-skin="original"]):not([data-ili-skin="system"]) :is(.border-\[\#E5E7EB\],.border-\[\#E8EAED\],.border-\[\#E8E8E4\],.border-\[\#EDEDEA\],.border-\[\#D1D5DB\],.border-\[\#EFEFEF\]){border-color:var(--b33)}
+html[data-ili-skin="contrast"] :is(.t-card,.dash-card,.t-row,.sheet-panel){border:2px solid currentColor}
+html[data-ili-skin="contrast"] :focus-visible{outline:3px solid var(--t-accent-text);outline-offset:2px}
+/* --- Hand: back-button side (default = logical start, untouched) --- */
+html[data-ili-hand="left"] .floating-back{left:max(1rem,var(--sal,0px));right:auto;inset-inline-start:auto}
+html[data-ili-hand="right"] .floating-back{right:max(1rem,var(--sar,0px));left:auto;inset-inline-start:auto}
+/* --- Perf modes + reduce-motion (presence attribute) --- */
+/* v1.35 mushaf scroll wobble (root cause, measured): the old smooth
+   rule set transition-duration:.15s on EVERY element. The default
+   transition-property is `all`, so that one declaration made every
+   layout change animate — page containers, placeholders and lines
+   tweened width/height/margin/zoom over 150ms whenever a page
+   mounted, unmounted or the fit scale moved, and the scroll
+   compensators then chased the intermediate heights (76 reverse /
+   174 shift / 128 movement frames at unchanged scrollTop, slot
+   heights sweeping 301–1222px; scoped off: 0/0/0, stable ~593px).
+   Fix, in three parts:
+   1. Smooth mode NEVER creates a transition duration. It only
+      RESTRICTS transition-property to paint/compositor properties,
+      so an element that already declares its own transition keeps
+      animating transform/opacity/colours, but no layout property
+      (width/height/top/left/margin/padding/font-size/zoom/…) can
+      ever tween in perf mode — including transition-all utilities
+      and progress-bar width transitions, which apply instantly.
+   2. The 150ms cap applies only to UI controls (buttons, links,
+      inputs, tabs, switches, sheets…), never to content/layout.
+   3. Mushaf layout-critical elements get transition:none in EVERY
+      mode (below), so no present or future utility class can make
+      a page, placeholder or printed line animate its geometry.
+   Sole exception: .toggle-knob slides via inset-inline-start inside
+   a fixed-size, absolutely-positioned switch — out of flow, it
+   cannot move any scroll layout, so its slide is preserved. */
+html[data-ili-perf="smooth"] :is(.dash-tabpanel,.sheet-panel,.floating-back){animation-duration:150ms}
+html[data-ili-perf="smooth"] *,html[data-ili-perf="smooth"] *::before,html[data-ili-perf="smooth"] *::after{
+  transition-property:transform,opacity,background-color,color,border-color,box-shadow,filter,visibility,outline-color,text-decoration-color}
+html[data-ili-perf="smooth"] .toggle-knob{
+  transition-property:transform,opacity,background-color,inset-inline-start,inset-inline-end}
+html[data-ili-perf="smooth"] :is(button,a,input,select,textarea,summary,
+  [role="button"],[role="tab"],[role="switch"],[role="checkbox"],[role="radio"],
+  .toggle-knob,.dash-tab,.dash-row,.dash-press,.dash-chip-btn,.sheet-panel,
+  .floating-back,.press,.btn-p,.btn-s,.btn-t,.btn-danger){
+  transition-duration:min(150ms,150ms)}
+/* Mushaf layout protection (all perf modes, incl. none): page
+   containers, placeholders, separators and printed lines must take
+   their final geometry in the same frame they mount or the scale
+   changes — a tweened height is a moving scroll anchor. The one
+   allowed mushaf transition is the reader-word background wash
+   (.reader-word[data-ili-state] below, paint-only, no layout). */
+[data-mushaf-page],[data-mushaf-continuous],[data-mushaf-inner],
+[data-frame-page],[data-page-placeholder],[data-page-separator],
+[data-page-spacer],[data-mushaf-zoomcol],
+[data-fixed-page],[data-fixed-slot],[data-scaled-fixed-page],
+[data-text-ayah],[data-font-skeleton],.ili-mushaf-slot,
+.ili-mushaf-placeholder,.mushaf-line{
+  transition:none!important}
+[data-fixed-page] :not(.reader-word){transition:none!important}
+html[data-ili-perf] .floating-back{backdrop-filter:none;-webkit-backdrop-filter:none;background:var(--t-card-bg)}
+html:is([data-ili-perf="battery"],[data-ili-perf="light"]){--shadow-card:none;--shadow-raised:none}
+html:is([data-ili-perf="battery"],[data-ili-perf="light"]) :is(.backdrop-blur,.dash-card,.t-card,.t-row){backdrop-filter:none!important;-webkit-backdrop-filter:none!important;box-shadow:none!important}
+html[data-ili-perf="light"] :is(.dash-stat,.dash-week,.dash-streak,.gold-tint,.mint-tint,.rose-tint){background:var(--t-card-bg)!important}
+html[data-ili-perf="light"] body{background:var(--t-page)!important}
+/* Kill-switch: battery/light/reduce only (NOT smooth — candidate trap). */
+html[data-ili-reduce],html[data-ili-reduce] *,html[data-ili-reduce] *::before,html[data-ili-reduce] *::after,
+html:is([data-ili-perf="battery"],[data-ili-perf="light"]),html:is([data-ili-perf="battery"],[data-ili-perf="light"]) *,
+html:is([data-ili-perf="battery"],[data-ili-perf="light"]) *::before,html:is([data-ili-perf="battery"],[data-ili-perf="light"]) *::after{
+  scroll-behavior:auto!important;transition-duration:0s!important;
+  animation-duration:.001ms!important;animation-iteration-count:1!important;animation-delay:0s!important}
+/* --- Opening: book logo on reader radial, .18s fade --- */
+.ili-opening{
+  background:radial-gradient(ellipse at 50% 44%,var(--reader-card),var(--reader-bg));
+  color:var(--reader-ink);transition:opacity .18s ease-out,visibility .18s ease-out;
+}
+.ili-opening::before{
+  width:70px;height:70px;transform:none;border:0;border-radius:50%;
+  background:var(--ili-book) center/88% no-repeat,linear-gradient(135deg,#136d57,#0b372e);
+  box-shadow:0 0 0 3px var(--reader-card),0 0 0 4px #c4a05b;
+}
+.ili-opening::after{color:var(--t-accent-text);letter-spacing:.22em}
+/* --- Dashboard: candidate chrome --- */
+.dash-root{background:linear-gradient(175deg,var(--reader-mint),var(--reader-bg) 245px)}
+.dash-root>header{padding-top:calc(5px + var(--sat,0px));padding-bottom:12px}
+.dash-root>header img{width:36px;height:36px}
+.dash-root [role="tabpanel"]{overscroll-behavior-y:contain;padding-bottom:calc(36px + var(--sab,0px) + var(--ili-ad-banner-h,0px))}
+.dash-root .dash-tablist{gap:6px;padding-inline:4px 16px;scroll-padding-inline:6px;mask-image:none;-webkit-mask-image:none}
+.dash-root .dash-tab{padding-inline:16px;border-radius:16px;min-height:46px;font-size:14px}
+.dash-root .dash-tab[aria-selected="true"]{background:var(--reader-card);border:1px solid var(--ili-edge);color:var(--t-accent-text);box-shadow:0 1px 2px rgba(20,47,36,.05)}
+.dash-root .dash-tab::after{display:none}
+.dash-root .dash-segment{border-radius:20px;max-width:100%}
+.dash-root .dash-segment>button{border-radius:16px;min-height:48px;min-width:0;white-space:normal;overflow-wrap:anywhere}
+.dash-root .dash-hero{
+  position:relative;isolation:isolate;padding:19px 16px;gap:10px;
+  border:1px solid rgba(181,196,150,.45);border-radius:22px;
+  background:linear-gradient(112deg,#063c35,#0c5a46 64%,#0d604d);
+  box-shadow:0 5px 13px rgba(5,58,47,.13);
+}
+.dash-root .dash-hero::before{
+  content:"";position:absolute;z-index:-1;pointer-events:none;
+  width:218px;height:218px;inset-inline-end:-78px;top:50%;transform:translateY(-50%);
+  background:var(--ili-pattern) center/contain no-repeat;opacity:.28;
+}
+.dash-root .dash-medallion{
+  width:44px!important;height:44px!important;
+  background:var(--ili-book) center/88% no-repeat,rgba(8,46,41,.33);
+  border:1px solid rgba(236,209,151,.68);box-shadow:inset 0 0 0 3px rgba(239,215,153,.09);
+}
+.dash-root .dash-medallion>svg{display:none}
+.dash-root .dash-hero>span:last-child{background:#f6e4b4;color:#073d35}
+[dir="rtl"] .dash-root .dash-hero>span:last-child svg,[dir="rtl"] .dash-root .dash-row>svg:last-child{transform:scaleX(-1)}
+.dash-root :is(.dash-card,.dash-stat,.dash-streak){box-shadow:var(--ili-depth);border-radius:19px}
+.dash-root .dash-row{min-height:64px}
+.dash-root .dash-row:active{background:var(--reader-mint);transform:none}
+.dash-root .dash-stat{background:linear-gradient(145deg,var(--reader-card) 50%,var(--mint-wash))}
+.dash-root .ili-account-pane{max-height:42%;overflow-y:auto;overscroll-behavior:contain;overflow-wrap:anywhere}
+@keyframes ili32-in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
+.dash-root .dash-tabpanel{overflow-wrap:anywhere;animation:ili32-in .14s ease-out both}
+/* Planner/recall launch row (dashboard + settings entry points) */
+.ili-launch{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0 6px}
+.ili-launch button,.ili-launch a{
+  min-height:48px;flex:1 1 118px;display:inline-flex;align-items:center;justify-content:center;
+  border:1px solid rgba(19,121,94,.21);padding:8px 10px;font-size:14px;border-radius:17px;
+  line-height:1.36;font-weight:650;text-align:center;
+}
+.ili-launch .go{background:#076350;color:#ffffff}
+.ili-launch .map{background:var(--reader-mint,#dff7ee);color:var(--t-accent-text,#064f43)}
+.ili-launch :focus-visible{outline:3px solid #d6a045;outline-offset:1px}
+.ili-launch button:active,.ili-launch a:active{transform:scale(.98);transition:transform 80ms}
+/* --- Reader chrome: header pill, footer grid, mic circle (visual) --- */
+.reader-root-safe .reader-header-safe{
+  gap:6px;border-color:var(--ili-edge);background:var(--reader-card);
+  padding-top:calc(2px + var(--sat,0px));padding-bottom:8px;
+  padding-left:max(5px,var(--sal,0px));padding-right:max(5px,var(--sar,0px));
+}
+.reader-header-safe>div.min-w-0{border:1px solid var(--ili-edge);background:var(--reader-bg);padding-inline:10px;border-radius:16px}
+.reader-header-safe .text-left,.dash-root .text-left,.mic-dock-safe .text-left{text-align:start}
+.reader-header-safe>div:last-child{gap:8px}
+.reader-header-safe>div:last-child button{width:40px;height:42px;border-radius:14px}
+.reader-header-safe button:active,.reader-footer-safe .safe-area-x>button:active{background-color:var(--reader-mint)}
+.reader-footer-safe .safe-area-x{
+  display:grid;grid-template-columns:minmax(44px,1fr) repeat(5,48px);gap:5px;
+  max-width:760px;margin-inline:auto;align-items:center;justify-items:center;
+}
+.reader-footer-safe .safe-area-x>button{
+  width:48px;height:48px;margin:0;border-radius:16px;border-color:var(--ili-edge);box-shadow:none;
+}
+.reader-footer-safe button[data-testid="mistakes-button"]{
+  inline-size:100%;gap:6px;padding-inline:8px;border-width:1px;min-width:0;
+  font-size:14px;justify-content:center;
+}
+.ili-err-label{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.ili-flag{flex:none}
+.ili-count{font-size:12px;font-variant-numeric:tabular-nums;font-weight:750}
+.reader-footer-safe .safe-area-x>button[data-mic-state]{
+  border-radius:50%;color:#ffffff!important;
+  background:linear-gradient(145deg,#10815f,#074d3c)!important;
+  box-shadow:0 3px 7px rgba(9,59,40,.19),inset 0 0 0 1px rgba(255,255,255,.17)!important;animation:none;
+}
+.reader-footer-safe .safe-area-x>button[data-mic-state="recording"]{
+  background:linear-gradient(145deg,#d03b47,#9b1d2e)!important;
+  box-shadow:0 0 0 3px rgba(201,50,57,.15)!important;
+}
+.reader-root-safe .mic-dock-safe{
+  bottom:calc(100% + var(--ili-tools,52px) + 4px);max-width:calc(100% - 24px);
+  max-height:calc(100dvh - var(--ili-tools,52px) - 86px - var(--ili-ad-banner-h,0px) - var(--sat,0px) - var(--sab,0px));
+}
+.reader-root-safe .mic-dock-safe>div{max-width:100%;overflow-wrap:anywhere}
+.reader-root-safe .mic-dock-safe>div.pointer-events-auto{overflow-y:auto;min-height:0;overscroll-behavior:contain}
+.reader-root-safe .mic-dock-safe>div[data-testid="mic-toast"]{
+  border-radius:16px;background:var(--reader-card);box-shadow:var(--ili-depth);
+  margin-bottom:4px;max-height:32dvh;overflow:auto;
+}
+.reader-root-safe .mic-dock-safe>div[data-testid="mic-toast"] button{min-height:42px}
+.reader-root-safe .mic-dock-safe button.h-9{min-height:44px;height:auto;padding-block:4px}
+/* Tracking blue (visual only; grading untouched) */
+.reader-word.highlight-blue,.live-word-tracking,.ili34-tracking,.reader-word[data-ili-state="tracking"]{
+  background-color:rgba(35,149,238,.16);box-shadow:inset 0 -2px #237ab8;border-radius:.15em;
+  box-decoration-break:clone;-webkit-box-decoration-break:clone;
+  text-decoration:underline dotted #237ab8;text-underline-offset:4px;
+}
+html[data-theme="dark"] .reader-word[data-ili-state="tracking"],
+html[data-theme="dark"] .reader-word.highlight-blue{background-color:rgba(37,141,218,.25);box-shadow:inset 0 -2px #80ceff}
+/* --- Studio (ili31 tokens on our classes) --- */
+.ili-studio{
+  --paper:#fbfcf9;--card:#ffffff;--ink:#102f27;--muted:#54665f;--line:#d6e5dd;
+  --mint:#d9f8e7;--accent:#0d6449;background:var(--paper);color:var(--ink);line-height:1.45;
+}
+html[data-theme="dark"] .ili-studio{
+  --paper:#10241e;--card:#18342b;--ink:#f2faf3;--muted:#bbcec6;--line:#3c594f;
+  --mint:#21523d;--accent:#97e9c5;color-scheme:dark;
+}
+html[data-theme="sepia"] .ili-studio{--paper:#fff8e8;--card:#fffdf7;--ink:#362718;--muted:#67543c;--line:#e5d4b6;--mint:#ebe5cb;--accent:#235443}
+html[data-ili-skin]:not([data-ili-skin="original"]):not([data-ili-skin="system"]) .ili-studio{
+  --paper:var(--p33);--card:var(--c33);--ink:var(--i33);--muted:var(--m33);
+  --line:var(--b33);--mint:var(--w33);--accent:var(--a33);
+}
+.ili-studio-bar{
+  gap:6px;padding:4px max(.6rem,var(--sar,0px)) 4px max(.6rem,var(--sal,0px));
+  background:var(--reader-card);border-top:1px solid var(--ili-edge);
+}
+.ili-studio-bar>button{border-radius:14px;min-height:44px;padding-inline:10px;font-size:13px}
+.ili-studio-bar .pulse{
+  display:block;width:19px;height:18px;border-radius:0;background:currentColor;color:var(--accent,#0d6449);
+  clip-path:polygon(0 42%,12% 42%,12% 58%,0 58%,0 42%,22% 42%,22% 21%,34% 21%,34% 79%,22% 79%,22% 42%,44% 42%,44% 0,56% 0,56% 100%,44% 100%,44% 42%,66% 42%,66% 26%,78% 26%,78% 74%,66% 74%,66% 42%,88% 42%,88% 40%,100% 40%,100% 60%,88% 60%,88% 42%);
+}
+.ili-studio-bar[data-active="yes"] .pulse{color:#cc3946}
+html[data-theme="dark"] .ili-studio-bar[data-active="yes"] .pulse{color:#ff9e90}
+dialog.ili-studio{
+  border-radius:26px 26px 0 0;box-shadow:0 -12px 42px rgba(6,27,23,.2);
+  max-height:calc(94dvh - var(--sat,0px) - var(--ili-ad-banner-h,0px));
+  margin-bottom:var(--ili-ad-banner-h,0px);
+}
+dialog.ili-studio::backdrop{background:rgba(4,28,24,.63)}
+.ili-studio h2{font-size:19px;font-weight:750;line-height:1.2}
+.ili-studio strong{font-size:15px;font-weight:740}
+.ili-studio section{border:1px solid var(--line);border-radius:18px;padding:14px;background:var(--card)}
+.ili-studio button,.ili-studio select{
+  font-weight:650;font-size:14px;line-height:1.3;border-radius:13px;
+  border:1px solid var(--line);color:var(--ink);background:var(--card);
+  padding:9px 12px;min-height:46px;overflow-wrap:anywhere;touch-action:manipulation;cursor:pointer;
+}
+.ili-studio button[aria-pressed="true"],.ili-studio button.hot{background:var(--mint);border-color:var(--accent);color:var(--accent)}
+.ili-studio button:disabled{opacity:.56}
+.ili-studio button:active{transform:scale(.98)}
+.ili-studio nav button{line-height:1.25;padding:7px 4px;font-size:13px}
+.ili-studio .hint,.ili-studio small{color:var(--muted);font-size:13px}
+.ili-studio output{font-weight:600;font-size:13px;color:var(--accent)}
+.ili-studio input[type="checkbox"]{width:22px;height:22px;accent-color:#148460;flex-shrink:0}
+.ili-studio .ar{font-family:"UthmanicHafs",serif;line-height:1.9;min-width:44px}
+@media (prefers-reduced-motion:no-preference){
+  .ili-studio-bar .pulse{transition:transform .15s}
+  dialog.ili-studio[open]{animation:ili31in .15s ease-out}
+  .reader-word[data-ili-state]{transition:background-color .1s}
+}
+@keyframes ili31in{from{transform:translateY(10px);opacity:.4}}
+/* --- Planner (ili33 tokens, bands, calendar) --- */
+.ili-planner{
+  --surface:#f3f7f4;--card:#ffffff;--ink:#153c33;--secondary:#4b685f;
+  --edge:rgba(99,134,119,.29);--mild:#e6f2eb;--active:#095946;
+  background:var(--surface);color:var(--ink);font-size:15px;line-height:1.45;
+}
+html[data-theme="dark"] .ili-planner{
+  --surface:#0d201c;--card:#173029;--ink:#f0fff6;--secondary:#c5dbd3;
+  --mild:#25473f;--active:#7de8c4;--edge:rgba(159,234,202,.28);color-scheme:dark;
+}
+html[data-theme="sepia"] .ili-planner{--surface:#f4e8d1;--card:#fff7e8;--mild:#f0e2c8;--ink:#422d12}
+html[data-ili-skin="amoled"] .ili-planner{--surface:#000000;--card:#0b0c0c}
+html[data-ili-skin="contrast"] .ili-planner{--edge:currentColor}
+html[data-ili-skin]:not([data-ili-skin="original"]):not([data-ili-skin="system"]):not([data-ili-skin="amoled"]):not([data-ili-skin="contrast"]) .ili-planner{
+  --surface:var(--p33);--card:var(--c33);--ink:var(--i33);--secondary:var(--m33);
+  --edge:var(--b33);--mild:var(--w33);--active:var(--a33);
+}
+.ili-planner section{border:1px solid var(--edge);border-radius:18px;padding:14px;background:var(--card);margin:0 0 12px}
+.ili-planner h3{font-size:16px;line-height:1.35;font-weight:700;margin:0 0 12px}
+.ili-planner p,.ili-planner small{font-size:14px;color:var(--secondary);margin:8px 0;overflow-wrap:anywhere}
+.ili-planner p.arabic{font:26px/2.05 "UthmanicHafs",Amiri,serif;text-align:right;color:var(--ink)}
+.ili-planner label{flex:1 1 90px;font-size:13px;font-weight:600;color:var(--secondary)}
+.ili-planner input,.ili-planner select,.ili-planner textarea{
+  border:1px solid var(--edge);border-radius:12px;background:var(--surface);
+  padding:8px 10px;color:var(--ink);min-height:46px;font-size:16px;
+}
+.ili-planner button{
+  min-height:46px;min-width:44px;padding:8px 12px;border-radius:14px;color:var(--ink);
+  background:var(--mild);border:1px solid transparent;font-weight:650;font-size:14px;
+  line-height:1.4;overflow-wrap:anywhere;margin:2px;
+}
+.ili-planner button[aria-pressed="true"]{color:var(--active);border:2px solid var(--active)}
+.ili-planner button.solid{background:#076350;color:#ffffff}
+.ili-planner button:disabled{opacity:.58}
+.ili-planner :focus-visible{outline:3px solid #d6a045;outline-offset:1px}
+.ili-planner .info span,.ili-planner .row span{
+  display:inline-block;font-size:13px;font-weight:600;border-radius:10px;
+  color:var(--active);background:var(--mild);padding:6px 9px;
+}
+.ili-planner .grid33,.ili-planner .cal{display:grid;grid-template-columns:repeat(auto-fit,minmax(48px,1fr));gap:4px;margin-top:12px}
+.ili-planner .cal{grid-template-columns:repeat(7,1fr);direction:ltr}
+.ili-planner .cal span{text-align:center;border-radius:8px;padding:4px;font-size:13px}
+.ili-planner .b0{background:var(--mild);color:var(--ink)}
+.ili-planner .b1{background:#c3ebcf;color:#163d26}
+.ili-planner .b2{background:#ffe4a3;color:#633203}
+.ili-planner .b3{background:#ffded6;color:#8e2715}
+.ili-planner .b4{background:#096247;color:#ffffff}
+.ili-planner button:active{transform:scale(.98);transition:transform 80ms}
+/* --- Display & performance sheet (candidate #ili33-display) --- */
+dialog.ili-display{
+  box-sizing:border-box;position:fixed;inset:0;margin:auto;z-index:9998;
+  width:min(26rem,93vw);max-height:85vh;overflow:auto;overscroll-behavior:contain;
+  color:var(--t-ink);background:var(--t-card-bg);padding:1.25rem;
+  border:1px solid var(--t-card-border);border-radius:1.5rem;line-height:1.5;
+  text-align:start;overflow-wrap:anywhere;
+}
+dialog.ili-display::backdrop{background:rgba(0,25,17,.6)}
+.ili-display h2{font-size:1.35rem;font-weight:750}
+.ili-display label{display:block;font-weight:600;margin-block:1rem;font-size:1rem}
+.ili-display :is(select,button){display:block;width:100%;min-height:48px;padding:.65rem;border-radius:.8rem;font:inherit}
+.ili-display select{margin-top:.3rem;border:1px solid var(--t-card-border);background:var(--t-page);color:inherit}
+.ili-display button.done{background:#08604a;color:#ffffff;font-weight:700}
+.ili-display label.check{display:flex;align-items:center;justify-content:space-between;min-height:48px}
+.ili-display input[type="checkbox"]{width:24px;height:24px;accent-color:#087052}
+.ili-display :focus-visible{outline:3px solid var(--t-accent-text);outline-offset:2px}
+/* --- Ayah action layer (candidate ili-action-*) --- */
+.ayah-action-dialog{
+  padding:calc(12px + var(--sat,0px)) calc(12px + var(--sar,0px))
+    calc(12px + var(--sab,0px) + var(--ili-ad-banner-h,0px)) calc(12px + var(--sal,0px));
+  background:rgba(2,19,13,.48);color:var(--t-ink);overscroll-behavior:contain;
+  font-size:16px;line-height:1.45;text-align:start;
+}
+.ayah-action-dialog::backdrop{background:transparent}
+.ayah-action-card{
+  display:flex;flex-direction:column;max-height:100%;width:100%;min-width:0;max-width:420px;
+  background:var(--t-card-bg);border:1px solid var(--t-card-border);border-radius:20px;
+  box-shadow:0 16px 50px rgba(0,0,0,.25);overflow:hidden;overflow-wrap:anywhere;padding:0;
+}
+@keyframes ili-action-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
+@media (prefers-reduced-motion:no-preference){.ayah-action-card{animation:ili-action-in .14s ease-out}}
+.ayah-action-head{
+  padding:6px 10px 6px 18px;display:flex;align-items:center;justify-content:space-between;
+  gap:8px;background:var(--t-page);border-bottom:1px solid var(--t-card-border);flex:none;
+}
+.ayah-action-head strong{min-width:0;max-height:2.9em;overflow:auto}
+.ayah-action-head bdi{color:var(--t-accent-text)}
+.ayah-action-head button{flex:none;width:48px;height:48px;border-radius:50%;font-size:26px;line-height:1;color:var(--t-ink)}
+.ayah-action-list{min-height:0;overflow:auto;overscroll-behavior:contain;padding:6px;scroll-padding-block:8px}
+.ayah-action-list>button{
+  display:block;min-height:48px;padding:12px;width:100%;font-size:16px;font-weight:600;
+  line-height:1.45;text-align:start;color:var(--t-ink);border-radius:12px;white-space:normal;
+}
+.ayah-action-list>button[aria-expanded="true"],.ayah-action-card button:active{background:var(--t-chip-bg);color:var(--t-accent-text)}
+.ayah-action-list>p{color:var(--t-muted)}
+.ayah-action-dialog button:focus-visible{outline:2px solid var(--t-accent-text);outline-offset:-3px}
+/* --- Settings / standalone / find --- */
+.ili-settings{overflow-wrap:anywhere;color:var(--t-ink)}
+.ili-settings button.w-full{min-height:48px;height:auto;white-space:normal}
+.ili-settings input[type="time"]{min-height:48px;max-width:55%}
+.ili-settings h1,.ili-settings h2{min-width:0;line-height:1.25}
+.ili-settings [role="switch"]::before,[data-ili-switch]::before{
+  content:"";position:absolute;top:50%;left:50%;width:48px;height:48px;transform:translate(-50%,-50%);
+}
+.ili-settings [role="switch"]:not([aria-checked="true"]){background-color:#72827a!important}
+.ili-settings .toggle-knob{transition:transform .16s ease}
+.ili-settings button[aria-expanded]{min-height:50px;text-align:start}
+.ili-settings :is(button,input,select):focus-visible{outline:2px solid var(--t-accent-text);outline-offset:-3px}
+.settings-search,.ili-find{
+  display:flex;align-items:center;border:1px solid var(--t-card-border);
+  background:var(--t-card-bg);border-radius:16px;min-height:48px;
+}
+.settings-search:focus-within,.ili-find:focus-within{border-color:var(--t-accent-text);box-shadow:0 0 0 3px var(--reader-mint)}
+.settings-search input,.ili-find input{
+  color:var(--t-ink);font-size:16px;min-width:0;flex:1;min-height:48px;
+  padding:8px 14px;border-radius:16px;background:transparent;border:0;outline:none;
+}
+.settings-search input::-webkit-search-cancel-button,.ili-find input::-webkit-search-cancel-button{display:none}
+.settings-search input::placeholder,.ili-find input::placeholder{color:var(--t-muted)}
+.settings-search-clear,.ili-find button{min-width:48px;height:48px;font-size:24px;border-radius:16px;color:var(--t-muted)}
+.ili-standalone{overflow-wrap:anywhere}
+.ili-standalone [id^="settings-section-"]{scroll-margin-block:80px 24px}
+.ili-standalone :is(input,select,button.w-full){min-height:48px}
+.ili-standalone button:disabled{opacity:.58}
+.ili-standalone [role="switch"]{position:relative}
+.ili-standalone [role="switch"]:focus-visible{outline:2px solid var(--t-accent-text);outline-offset:3px}
+.ili-settings select{min-height:48px}
+.ili-settings [data-testid="settings-listening-reciter"]{max-width:min(55%,190px)}
+/* --- Search --- */
+.ili-search button,.ili-search input{min-height:44px}
+.ili-search li{overflow-wrap:anywhere}
+.ili-tab-mask{-webkit-mask-image:linear-gradient(90deg,#000 97%,transparent);mask-image:linear-gradient(90deg,#000 97%,transparent)}
+/* --- Tafsir --- */
+[data-tafsir] select{max-width:100%;min-width:0}
+[data-tafsir] p[lang]{unicode-bidi:plaintext}
+[data-tafsir] :is(button,select):focus-visible{outline:2px solid var(--t-accent-text);outline-offset:2px}
+.ili-tafsir-btn{
+  background:var(--t-card-bg,#ffffff);color:var(--t-accent-text,#145534);font-size:16px;
+  min-height:48px;min-width:48px;border-radius:12px;border:1px solid var(--t-card-border,#cad9ce);
+  font-weight:600;padding:6px 10px;
+}
+.ili-tafsir-btn[aria-pressed="true"]{background:#155838;color:#ffffff}
+.ili-study-alert{
+  display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;
+  padding:12px 16px;margin:12px 0;color:var(--reader-danger,#b91c1c);
+  background:var(--t-card-bg,#ffffff);border-radius:16px;border:1px solid var(--t-card-border,#cfe3d4);line-height:1.5;
+}
+.ili-study-alert button{
+  color:var(--t-accent-text,#0b6b3a);min-height:48px;min-width:48px;padding:6px 12px;
+  border:1px solid var(--t-card-border,#cfe3d4);border-radius:12px;font-weight:650;
+}
+/* --- Vault / backup --- */
+.ili-vault-link{
+  display:flex;flex-direction:column;padding:14px 16px;background:#0b5d47;color:#ffffff;
+  border-radius:14px;margin:10px 0;min-height:48px;font-weight:650;
+}
+.ili-vault-primary{
+  display:block;width:100%;font-weight:700;min-height:48px;padding:12px;border-radius:14px;
+  background:var(--reader-mint);color:var(--t-accent-text);
+}
+/* --- Sheets, tooltips, focus/touch/overscroll layer --- */
+.sheet-panel{transition-duration:.18s}
+[data-testid="mistake-tooltip"],[data-testid="test-score-popup"]{
+  max-height:calc(100vh - var(--sat,0px) - var(--sab,0px) - var(--ili-ad-banner-h,0px) - 24px);
+  max-width:calc(100vw - var(--sal,0px) - var(--sar,0px) - 24px);
+  overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;
+}
+:is(.ili-studio,.dash-root,.reader-header-safe,.reader-footer-safe,.ili-standalone,.ili-settings,.ili-search) :is(button,a,input,select):focus-visible{
+  outline:2px solid var(--t-accent-text);outline-offset:-2px;
+}
+:is(.ili-studio,.dash-root,.reader-header-safe,.reader-footer-safe,.ili-standalone,.ili-settings,.ili-search) :is(button,a){touch-action:manipulation}
+.ili-studio-bar button,.reader-footer-safe .safe-area-x>button,.reader-header-safe button,
+.ili-standalone button,.ili-search button{transition:transform .11s ease-out,background-color .13s ease-out}
+.reader-footer-safe .safe-area-x>button:not(:disabled):active,.reader-header-safe button:active,
+.ili-standalone button:not(:disabled):active,.ili-search button:active{transform:scale(.97)}
+.ili-retry{min-width:48px;min-height:48px;color:var(--t-accent-text);font-weight:600;padding:8px 12px;text-decoration:underline}
+/* --- Small screens / short height (candidate §6) --- */
+@media (max-width:409px){
+  .reader-footer-safe .safe-area-x{grid-template-columns:repeat(6,minmax(0,1fr));gap:3px;
+    padding-inline:max(6px,var(--sal,0px)) max(6px,var(--sar,0px))}
+  .reader-footer-safe .safe-area-x>button{width:min(48px,100%);padding-inline:0}
+  .reader-footer-safe button[data-testid="mistakes-button"]{gap:1px;padding-inline:0}
+  .reader-footer-safe .ili-err-label{display:none}
+  .reader-footer-safe .ili-flag{display:none}
+  .reader-header-safe>div.min-w-0{padding-inline:7px}
+  .reader-header-safe>div:last-child{gap:4px}
+}
+@media (max-width:360px){
+  .reader-header-safe>div:last-child button{width:37px}
+  .dash-root .dash-hero{padding:15px 12px}
+}
+@media (max-height:450px){
+  .dash-root>header{padding-bottom:6px}
+  .reader-root-safe .reader-footer-safe{height:calc(52px + var(--sab,0px))!important}
+  .reader-root-safe .reader-header-safe{padding-bottom:2px}
+  .reader-root-safe .mic-dock-safe>div[data-testid="mic-toast"] p[aria-hidden="true"]{display:none}
+  .ili-studio-bar{padding-block:1px}
+  dialog.ili-studio header{padding-top:12px;padding-block:4px}
+  dialog.ili-studio nav{padding-bottom:4px}
+}
+@media (max-height:480px){
+  .ili-planner header{padding:2px 12px}
+  .ili-planner nav{padding:2px 10px}
+  .ili-planner .body{padding-block:6px}
+}
+@media (max-height:410px){
+  .dash-root .ili-account-pane{max-height:32%}
+}
+
+/* --- v1.31 screenshot-QA fixes (2026-12-17) --- */
+/* Candidate small-screen footer hid the Mistakes label, but our button
+   has no icon fallback, leaving a blank button at phone widths.
+   Keep the label; give its column room instead. */
+@media (max-width:409px){
+  .reader-footer-safe .safe-area-x{grid-template-columns:minmax(76px,1.35fr) repeat(5,minmax(0,1fr))}
+  .reader-footer-safe button[data-testid="mistakes-button"]{width:100%;font-size:13px}
+  .reader-footer-safe .ili-err-label{display:inline}
+}
+@media (max-width:360px){
+  .reader-footer-safe .safe-area-x{grid-template-columns:minmax(70px,1.25fr) repeat(5,minmax(0,1fr))}
+  .reader-footer-safe button[data-testid="mistakes-button"]{font-size:12.5px}
+}
+/* Studio tab labels were flex-shrunk and clipped (Revie/Revisio/...);
+   tabs scroll horizontally instead. */
+.ili-studio nav button{flex:0 0 auto;white-space:nowrap;padding-inline:12px}
+/* Planner neutral chips/track stayed near-white in dark themes,
+   hiding the 0/5 count and reading as a full progress bar. */
+[data-theme="dark"] .bg-neutral-100{background-color:#1d332a}
+[data-theme="dark"] .bg-neutral-200{background-color:#2a4438}
+/* Nastaleeq hero/card lines overlapped at Latin line-heights. */
+[dir='rtl'] .dash-root .dash-hero .leading-snug,
+[dir='rtl'] .dash-root .dash-hero .leading-relaxed{line-height:1.95}
+[dir='rtl'] .dash-root p{line-height:1.9}
+
+/* v1.45 reader toolbar / quick layout / colour key (ported from app) */
+.reader-root-safe [data-quick-layout=yes]{overscroll-behavior:contain;justify-content:flex-end;background:#061b175e!important}
+[data-quick-layout=yes]>div:first-child{background:var(--reader-bg);border-radius:24px 24px 0 0;flex:0 auto;width:min(100%,600px);max-height:min(80%,720px);margin-inline:auto;overflow:hidden;box-shadow:0 -8px 34px #0019111c}
+[data-quick-layout=yes]>div:first-child:before{content:"";background:var(--reader-muted,#798c87);opacity:.42;border-radius:4px;flex:none;width:40px;height:4px;margin:10px auto 0;display:block}
+[data-quick-layout=yes] header{border-bottom:1px solid var(--reader-hairline);padding-block:10px!important}
+[data-quick-layout=yes] [data-layout-explainer]{display:none}
+[data-quick-layout=yes] [data-testid=settings-sub-scroller]{overscroll-behavior-y:contain;scrollbar-width:thin}
+[data-quick-layout=yes] [role=radiogroup]>button[aria-checked=true]{border-color:var(--reader-accent,#10815f)!important;background:var(--reader-mint)!important}
+.ili-colour-key{border:1px solid var(--reader-hairline);background:var(--reader-card);color:var(--reader-ink);border-radius:16px;margin-block:14px}
+.ili-colour-key summary{cursor:pointer;overflow-wrap:anywhere;align-items:center;gap:12px;min-height:52px;padding:12px 16px;font-size:15px;font-weight:600;line-height:1.35;list-style:none;display:flex}
+.ili-colour-key summary::-webkit-details-marker{display:none}
+.ili-colour-key summary:after{content:"";border-inline-end:2px solid;opacity:.65;border-bottom:2px solid;flex:none;width:8px;height:8px;margin-inline-start:auto;display:block;transform:rotate(45deg)}
+.ili-colour-key :is(:lang(ae),:lang(ar),:lang(arc),:lang(bcc),:lang(bqi),:lang(ckb),:lang(dv),:lang(fa),:lang(glk),:lang(he),:lang(ku),:lang(mzn),:lang(nqo),:lang(pnb),:lang(ps),:lang(sd),:lang(ug),:lang(ur),:lang(yi)):after{transform:rotate(-45deg)}
+.ili-colour-key[open]>summary:after,.ili-colour-key details[open]>summary:after{transform:rotate(225deg)}
+.ili-colour-key[open]>summary:is(:lang(ae),:lang(ar),:lang(arc),:lang(bcc),:lang(bqi),:lang(ckb),:lang(dv),:lang(fa),:lang(glk),:lang(he),:lang(ku),:lang(mzn),:lang(nqo),:lang(pnb),:lang(ps),:lang(sd),:lang(ug),:lang(ur),:lang(yi)):after{transform:rotate(135deg)}
+.ili-colour-key details[open]>summary:is(:lang(ae),:lang(ar),:lang(arc),:lang(bcc),:lang(bqi),:lang(ckb),:lang(dv),:lang(fa),:lang(glk),:lang(he),:lang(ku),:lang(mzn),:lang(nqo),:lang(pnb),:lang(ps),:lang(sd),:lang(ug),:lang(ur),:lang(yi)):after{transform:rotate(135deg)}
+.ili-colour-key details{border-top:1px solid var(--reader-hairline)}
+.ili-colour-key summary span{background:currentColor;border-radius:50%;flex:none;width:14px;height:14px}
+.ili-colour-key p{overflow-wrap:anywhere;padding:0 16px 15px;font-size:14px;line-height:1.6}
+[data-reader-tools=flow]>span:first-child:empty{display:none}
+[data-reader-tools=flow]>span:last-child{justify-content:space-between;gap:4px;width:100%;max-width:560px;margin-inline:auto}
+[data-reader-tools] [data-tap-listen]{text-overflow:ellipsis;white-space:nowrap;min-width:0;max-width:100%;overflow:hidden}
+[data-reader-tools] button:not([data-tap-listen]){flex-shrink:0}
+[data-reader-tools=flow]>span:last-child>button[data-tap-listen]{margin-inline-end:auto}
+[data-reader-tools=flow]>span:last-child>button[data-play-state]{margin-inline-end:6px}
+[data-reader-tools=flow]>span:last-child>button[data-testid^=mushaf-zoom-]{min-width:38px;box-shadow:none}
+[data-quick-layout=yes]>div:first-child{animation:.18s cubic-bezier(.2,.8,.25,1) ili-book-rise}
+.ili-colour-key summary:after{transition:transform .14s ease-out}
+[data-quick-layout=yes] [role=radiogroup]>button[aria-checked=true]{color:var(--reader-ink)!important}
+[data-quick-layout=yes] header button:first-child{min-width:44px;min-height:44px}
+[data-quick-layout=yes] header{padding-block:5px!important}
+.reader-root-safe [data-testid=mic-banner-pill]{height:40px;color:var(--reader-ink);background:var(--reader-card);border-color:var(--reader-hairline);flex-shrink:0;gap:2px;padding-inline:8px 0;box-shadow:0 1px 3px #092f2212}
+.reader-root-safe [data-testid=mic-banner-pill] :is(button,span:not([aria-hidden])){color:inherit}
+.reader-root-safe [data-testid=mic-banner-pill] button{width:40px;box-shadow:none;padding:0}
+.reader-root-safe [data-testid=mic-banner-pill] button:active{background:var(--reader-mint)}
+.reader-root-safe [data-testid=mic-banner-pill]>span:nth-child(2){text-align:center;min-width:32px;font-size:12px}
+.reader-root-safe [data-testid=mic-banner-pill]>div[aria-hidden]{width:24px}
+.reader-root-safe [data-reader-tools]:has([data-testid=mic-banner-pill]){margin-top:-4px;margin-bottom:-4px}
+.reader-root-safe [data-reader-tools] [data-testid=mic-banner-pill]{margin-inline-end:auto}
+.reader-root-safe [data-reader-tools] [data-testid=mic-banner-pill]>div[aria-hidden]{display:none}
+.reader-root-safe [data-reader-tools]:has([data-testid=mic-banner-pill])>span:last-child{gap:2px}
+.reader-root-safe [data-reader-tools]:has([data-testid=mic-banner-pill]) [data-testid^=mushaf-zoom-]{min-width:30px;padding-inline:3px}
+.reader-root-safe [data-reader-tools]:has([data-testid=mic-banner-pill]) [data-testid=mushaf-fit]{text-overflow:ellipsis;white-space:nowrap;max-width:54px;overflow:hidden}
+.reader-root-safe [data-reader-tools]:has([data-testid=mic-banner-pill]) [data-testid=mushaf-fit]{text-overflow:ellipsis;white-space:nowrap;min-width:34px;max-width:56px;padding-inline:3px;overflow:hidden}
+.reader-root-safe [data-reader-tools]:has([data-testid=mic-banner-pill]) [data-testid=mushaf-fit]{max-width:40px}
+.reader-root-safe [data-reader-tools]:has([data-testid=mic-banner-pill]) [data-testid=mic-banner-pill]{gap:0;padding-inline:3px 0}

@@ -9,7 +9,7 @@
 // tabs functional. The gear opens the Step 5 Settings screen; the
 // profile icon opens the account card (real sign-in state + sign out).
 // No "Tarteel" / "Premium" wording anywhere — the promo button says
-// "Discover All Free Features" and opens the real feature list.
+// "Discover All Features" and opens the real feature list.
 //
 // Phase 4 (live wiring): the streak ring, the goals and the session
 // history are REAL, read from localStorage — sessions from
@@ -32,6 +32,12 @@
 // real local groups (create / join / leave work). Dead controls are
 // gone; nothing here is copied from a screenshot or invented.
 //
+// v1.6 FIX 4: this screen never called useT() — it rendered hardcoded
+// English while the locale store only flipped `dir`. It is now wired to
+// the i18n store like the other screens: the Dashboard tab, the tab bar,
+// the account card and the goal modal translate; the Goals /
+// Memorization / Activity / Community tab BODIES are still English
+// (their strings have no dictionary keys yet) — see the report.
 // Greeting (correction 2026-11-24): NEVER a hardcoded name. A
 // signed-in user sees "Salam {profile display_name}!" (email local
 // part when no display name is set); a guest sees "Salam!" or their
@@ -39,7 +45,14 @@
 
 'use client';
 
+import { afterPaint } from '../lib/after-paint';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
+import { formatDate, formatNumber, formatPercent, formatTime, tPlural, useT, useUiLocale } from '../lib/i18n';
+import { useExactScrollRestore } from '../lib/use-exact-scroll-restore';
+import { nextTabIndex } from '../lib/dashboard-tabs';
+import { isRtlLocale } from '../lib/i18n';
+import { FeatureChip, OutlineIcon, PromoCard, useModalBackHandler } from './HifzShared';
 import Link from 'next/link';
 import { loadMistakes, loadProgress, loadSettings, localDateString, surahStrength } from '../progress';
 import { ALL_SURAHS } from '../surahs';
@@ -63,6 +76,8 @@ import {
   type GoalAction,
 } from '../lib/goals';
 import { mirrorKeyToIdb } from '../lib/store';
+import { readReaderSavedPos } from '../lib/reader-position';
+import { mushafEditionById } from '../lib/mushaf-edition';
 // Alive pass: real badges, real groups, real global leaderboard.
 import { TOTAL_AYAHS, buildBadgeSnapshot, evaluateBadges, loadBestTestPct } from '../badges';
 import {
@@ -75,9 +90,26 @@ import {
   type GroupChallenge,
 } from '../lib/challenges';
 
+/* Today's Hifz (Sabaq/Sabqi/Manzil, v1.12) — lazy chunk so the
+ * reader bundle does not carry the SSM queue/page-range code until
+ * the Dashboard tab actually renders the card. */
+const SsmDashboardCard = dynamic(() => import('./SsmDashboardCard'), { ssr: false });
+const PlannerLaunch = dynamic(() => import('./RecitationStudio').then((m) => m.PlannerLaunch), { ssr: false });
+const StudioButton = dynamic(() => import('./RecitationStudio').then((m) => m.StudioButton), { ssr: false });
+const RevisionLaunch = dynamic(() => import('./RecitationStudio').then((m) => m.RevisionLaunch), { ssr: false });
+
 const INK = 'var(--reader-ink)';
 const MUTED = 'var(--reader-muted)';
-const GREEN = '#16A34A';
+const GREEN = 'var(--t-accent-text)';
+const ACTION = 'var(--t-accent-text)';
+
+/* Features-list scroll position (2026-12-10, v1.5 FIX 4): the
+ * Dashboard's feature list scrolls inside its own div (not the
+ * window), so the app-wide ScrollRestorer never sees it — tapping a
+ * feature and coming back always landed at the top. The position is
+ * saved to sessionStorage (survives the return navigation to
+ * /?dashboard=1) and restored when the overlay mounts. */
+const DASHBOARD_SCROLL_KEY = 'ili_dashboard_features_scroll_v1';
 
 /* ---------------------------------------------------------------- */
 /*  Icons (inline SVG, our own).                                     */
@@ -97,92 +129,44 @@ function IconChevronRight({ className }: { className?: string }) {
     </svg>
   );
 }
-function IconChevronDown({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 24 24" className={className ?? 'h-5 w-5'} fill="none" stroke="#9CA3AF" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M5 9l7 7 7-7" />
-    </svg>
-  );
-}
-function IconChevronUp({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 24 24" className={className ?? 'h-5 w-5'} fill="none" stroke="#9CA3AF" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M5 15l7-7 7 7" />
-    </svg>
-  );
-}
 function IconGear() {
   return (
-    <svg viewBox="0 0 24 24" className="h-7 w-7" aria-hidden="true">
-      <g style={{ fill: INK }}>
-        {[0, 45, 90, 135, 180, 225, 270, 315].map((a) => (
-          <rect key={a} x="11" y="1.5" width="2" height="4.5" rx="1" transform={`rotate(${a} 12 12)`} />
-        ))}
-        <circle cx="12" cy="12" r="6.5" />
-        <circle cx="12" cy="12" r="2.6" fill="#FFFFFF" />
-      </g>
+    <svg viewBox="0 0 24 24" className="h-6 w-6" fill="none" style={{ stroke: INK }} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="3.2" />
+      <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.89a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 9 4.6a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87c.26.6.85 1 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1Z" />
     </svg>
   );
 }
 function IconProfile() {
   return (
-    <svg viewBox="0 0 24 24" className="h-7 w-7" aria-hidden="true">
-      <circle cx="12" cy="12" r="10.5" style={{ fill: INK }} />
-      <circle cx="12" cy="9" r="3.4" fill="#FFFFFF" />
-      <path d="M5.4 19.5c1.2-3.2 3.6-4.8 6.6-4.8s5.4 1.6 6.6 4.8" fill="none" stroke="#FFFFFF" strokeWidth="2" strokeLinecap="round" />
+    <svg viewBox="0 0 24 24" className="h-6 w-6" fill="none" style={{ stroke: INK }} strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="9" />
+      <circle cx="12" cy="9.5" r="3" />
+      <path d="M5.8 18.5c1.4-2.6 3.6-3.9 6.2-3.9s4.8 1.3 6.2 3.9" />
     </svg>
   );
 }
 function IconPlusCircle() {
   return (
-    <svg viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="#34D399" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+    <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
       <circle cx="12" cy="12" r="9.5" />
       <path d="M12 8v8M8 12h8" />
-    </svg>
-  );
-}
-function IconPlusGrey() {
-  return (
-    <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" style={{ stroke: MUTED }} strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-      <circle cx="12" cy="12" r="9.5" stroke="#D1D5DB" />
-      <path d="M12 8.5v7M8.5 12h7" />
     </svg>
   );
 }
 function IconPlusGreen() {
   return (
     <svg viewBox="0 0 24 24" className="h-6 w-6" aria-hidden="true">
-      <circle cx="12" cy="12" r="10" fill="#34D399" />
-      <path d="M12 8v8M8 12h8" fill="none" stroke="#FFFFFF" strokeWidth="2" strokeLinecap="round" />
-    </svg>
-  );
-}
-function IconCheck() {
-  return (
-    <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="#FFFFFF" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M5 12.5l4.5 4.5L19 7.5" />
+      <circle cx="12" cy="12" r="10" fill="#57D798" />
+      <path d="M12 8v8M8 12h8" fill="none" stroke="#102E26" strokeWidth="2" strokeLinecap="round" />
     </svg>
   );
 }
 function IconCheckGrey() {
   return (
     <svg viewBox="0 0 24 24" className="h-5 w-5" aria-hidden="true">
-      <circle cx="12" cy="12" r="9.5" fill="#E5E7EB" />
-      <path d="M8 12.5l2.7 2.7L16.5 9" fill="none" stroke="#9CA3AF" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  );
-}
-function IconArrowUpRight() {
-  return (
-    <svg viewBox="0 0 24 24" className="h-4 w-4" fill="none" stroke="#FFFFFF" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M7 17L17 7M9 7h8v8" />
-    </svg>
-  );
-}
-function IconSparkle({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 24 24" className={className} fill="#F59E0B" aria-hidden="true">
-      <path d="M12 1l2.2 7.8L22 11l-7.8 2.2L12 21l-2.2-7.8L2 11l7.8-2.2L12 1Z" />
+      <circle cx="12" cy="12" r="9.5" style={{ fill: 'var(--t-chip-bg)' }} />
+      <path d="M8 12.5l2.7 2.7L16.5 9" fill="none" style={{ stroke: 'var(--reader-muted)' }} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   );
 }
@@ -190,10 +174,10 @@ function IconSparkle({ className }: { className?: string }) {
  * by lines, grey, our own drawing. */
 function IconNetwork() {
   return (
-    <svg viewBox="0 0 48 48" className="h-12 w-12" fill="none" stroke="#9CA3AF" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
-      <circle cx="24" cy="12" r="5" fill="#D1D5DB" stroke="none" />
-      <circle cx="12" cy="34" r="5" fill="#D1D5DB" stroke="none" />
-      <circle cx="36" cy="34" r="5" fill="#D1D5DB" stroke="none" />
+    <svg viewBox="0 0 48 48" className="h-12 w-12" fill="none" style={{ stroke: 'var(--reader-muted)' }} strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
+      <circle cx="24" cy="12" r="5" style={{ fill: 'var(--t-chip-bg)' }} stroke="none" />
+      <circle cx="12" cy="34" r="5" style={{ fill: 'var(--t-chip-bg)' }} stroke="none" />
+      <circle cx="36" cy="34" r="5" style={{ fill: 'var(--t-chip-bg)' }} stroke="none" />
       <path d="M24 17v6m0 0l-9 7m9-7l9 7" />
     </svg>
   );
@@ -203,7 +187,7 @@ function IconNetwork() {
  * stand, gold gradients. */
 function IconLantern() {
   return (
-    <svg viewBox="0 0 64 64" className="h-14 w-14" aria-hidden="true">
+    <svg viewBox="0 0 64 64" className="h-11 w-11" aria-hidden="true">
       <defs>
         <linearGradient id="lanternGold" x1="0" y1="0" x2="1" y2="1">
           <stop offset="0" stopColor="#FDE68A" />
@@ -239,13 +223,13 @@ function StreakRing({ fraction }: { fraction: number }) {
           <stop offset="1" stopColor="#F97316" />
         </linearGradient>
       </defs>
-      <circle cx="32" cy="32" r="26" fill="none" stroke="#E5E7EB" strokeWidth="5.5" />
+      <circle cx="32" cy="32" r="26" fill="none" stroke="var(--t-chip-bg)" strokeWidth="5.5" />
       <circle
         cx="32"
         cy="32"
         r="26"
         fill="none"
-        stroke="#FB923C"
+        stroke="url(#fireGrad)"
         strokeWidth="5.5"
         strokeLinecap="round"
         strokeDasharray={`${arc.toFixed(1)} 163.36`}
@@ -261,35 +245,6 @@ function StreakRing({ fraction }: { fraction: number }) {
   );
 }
 
-/* Highlights graphic — our own drawing: tilted gradient capsules +
- * sparkles on black, as in the Step 5 banner decoration. */
-function HighlightsGraphic() {
-  return (
-    <div className="pointer-events-none relative h-[92px] overflow-hidden" aria-hidden="true">
-      <svg viewBox="0 0 220 104" className="absolute inset-0 h-full w-full" fill="none" stroke="#FFFFFF" strokeWidth="1" opacity="0.5">
-        <path d="M150 52 L20 4" />
-        <path d="M150 52 L8 30" />
-        <path d="M150 52 L4 52" />
-        <path d="M150 52 L8 74" />
-        <path d="M150 52 L20 100" />
-      </svg>
-      <div className="absolute right-[18px] top-[10px] flex h-[20px] w-[100px] -rotate-[10deg] items-center justify-center rounded-full bg-gradient-to-r from-[#3B82F6] to-[#60A5FA] shadow-md">
-        <span className="h-[6px] w-[52px] rounded-full bg-white/60" />
-      </div>
-      <div className="absolute left-[18px] top-[36px] flex h-[20px] w-[100px] rotate-[8deg] items-center justify-center rounded-full bg-gradient-to-r from-[#A855F7] to-[#C084FC] shadow-md">
-        <span className="h-[6px] w-[52px] rounded-full bg-white/60" />
-      </div>
-      <div className="absolute right-[30px] top-[66px] flex h-[20px] w-[100px] -rotate-[8deg] items-center justify-center rounded-full bg-gradient-to-r from-[#F472B6] to-[#FB7185] shadow-md">
-        <span className="h-[6px] w-[52px] rounded-full bg-white/60" />
-      </div>
-      <div className="absolute right-[6px] top-[44px] h-[22px] w-[22px] rounded-full bg-[#4ADE80]" />
-      <IconSparkle className="absolute left-[8px] top-[8px] h-3.5 w-3.5" />
-      <IconSparkle className="absolute right-[96px] top-[52px] h-3 w-3" />
-      <IconSparkle className="absolute left-[104px] top-[82px] h-3 w-3" />
-    </div>
-  );
-}
-
 /* ---------------------------------------------------------------- */
 /*  Streak week (shared by the Dashboard and Activity tabs)          */
 /*  Phase 4: live — a day is checked when a session was saved on     */
@@ -299,19 +254,21 @@ function HighlightsGraphic() {
 function DayPill({ day, done }: { day: string; done: boolean }) {
   return (
     <div
-      className={`flex flex-1 flex-col items-center gap-2 rounded-xl px-0.5 py-2.5 ${done ? 'bg-[#DBFFF4]' : ''}`}
+      className="flex min-w-0 flex-1 flex-col items-center gap-1.5 rounded-[10px] px-0.5 py-2"
+      style={done ? { backgroundColor: 'var(--reader-mint)' } : undefined}
     >
-      <span className={`text-[11px] leading-none ${done ? 'font-bold' : ''}`} style={{ color: done ? GREEN : MUTED }}>
+      <span
+        className={`w-full truncate text-center text-[10px] leading-tight ${done ? 'font-bold' : 'font-medium'}`}
+        style={{ color: done ? GREEN : MUTED }}
+      >
         {day}
       </span>
       {done ? (
-        <span className="flex h-[22px] w-[22px] rotate-45 items-center justify-center rounded-[4px] bg-[#22C55E]">
-          <span className="-rotate-45">
-            <IconCheck />
-          </span>
+        <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#57D798] text-[#102E26]">
+          <OutlineIcon name="check" className="h-4 w-4" />
         </span>
       ) : (
-        <span className="h-[22px] w-[22px] rotate-45 rounded-[4px] border-[1.5px] border-dashed border-[#9CA3AF]" />
+        <span className="h-6 w-6 rounded-full border border-hairline" style={{ backgroundColor: 'var(--t-chip-bg)' }} />
       )}
     </div>
   );
@@ -319,38 +276,44 @@ function DayPill({ day, done }: { day: string; done: boolean }) {
 
 /* The streak card, identical on the Dashboard and Activity tabs. */
 function StreakCard({ streak, onNewGoal }: { streak: StreakInfo; onNewGoal: () => void }) {
+  const t = useT();
+  const locale = useUiLocale();
   const doneCount = streak.week.filter((d) => d.done).length;
-  const dayWord = streak.count === 1 ? 'Day' : 'Days';
-  const longestWord = streak.longest === 1 ? 'Day' : 'Days';
+  const dayWord = streak.count === 1 ? t('rb.dash.dayWord') : t('dash.days');
+  const longestWord = streak.longest === 1 ? t('rb.dash.dayWord') : t('dash.days');
   return (
-    <section className="mt-3 flex items-stretch gap-2 rounded-2xl border border-[#E5E7EB] bg-white p-3 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
+    <section className="dash-streak mt-3 flex items-stretch gap-2.5 p-3.5">
       {/* Ring + count. */}
-      <div className="flex w-[76px] shrink-0 flex-col items-center justify-center gap-1">
+      <div className="flex w-[72px] shrink-0 flex-col items-center justify-center gap-1.5">
         <StreakRing fraction={doneCount / 7} />
-        <p className="text-[15px] font-bold leading-none" style={{ color: '#F97316' }}>
-          {streak.count} {dayWord}
+        <p className="text-[15px] font-bold leading-none tabular-nums" style={{ color: INK }}>
+          {formatNumber(streak.count, locale)} {dayWord}
         </p>
       </div>
       {/* Week panel. */}
-      <div className="flex min-w-0 flex-1 flex-col justify-center rounded-xl px-2 py-3" style={{ backgroundColor: 'var(--reader-mint)' }}>
+      <div className="dash-week flex min-w-0 flex-1 flex-col justify-center px-2 py-2.5">
         <div className="flex gap-0.5">
           {streak.week.map((d) => (
-            <DayPill key={d.label} day={d.label} done={d.done} />
+            <DayPill
+              key={d.dateStr}
+              day={formatDate(new Date(`${d.dateStr}T12:00:00`), { weekday: 'short' }, locale)}
+              done={d.done}
+            />
           ))}
         </div>
-        <p className="mt-1.5 pl-1 text-[12px] leading-none" style={{ color: GREEN }}>
-          Longest Streak <span className="font-bold">{streak.longest} {longestWord}</span>
+        <p className="mt-2 pl-1 text-[12px] font-medium leading-none tabular-nums" style={{ color: 'var(--gold-text)' }}>
+          {t('rb.dash.longestStreak')} <span className="font-bold">{formatNumber(streak.longest, locale)} {longestWord}</span>
         </p>
       </div>
       {/* Add: a real button — opens the new-goal modal. The bell
           is gone: it had no reminders screen behind it, so it was
           a dead control. */}
-      <div className="flex w-6 shrink-0 flex-col items-center justify-end py-1">
+      <div className="flex w-9 shrink-0 flex-col items-center justify-center">
         <button
           type="button"
-          aria-label="Start a new goal"
+          aria-label={t('dash.startGoal')}
           onClick={onNewGoal}
-          className="flex h-6 w-6 items-center justify-center"
+          className="dash-press hit-48-36 flex h-9 w-9 items-center justify-center rounded-full border border-hairline bg-card shadow-card"
         >
           <IconPlusCircle />
         </button>
@@ -363,14 +326,14 @@ function StreakCard({ streak, onNewGoal }: { streak: StreakInfo; onNewGoal: () =
  * Today's Goals section and at the top of the Goals tab. Phase 4:
  * opens the new-goal modal. */
 function StartGoalButton({ onNewGoal }: { onNewGoal: () => void }) {
+  const t = useT();
   return (
     <button
       type="button"
       onClick={onNewGoal}
-      className="mt-3 flex h-11 w-full items-center justify-center gap-2 rounded-xl border border-[#E5E7EB] bg-white text-[13px] font-bold tracking-wide shadow-[0_1px_3px_rgba(0,0,0,0.05)]"
-      style={{ color: INK }}
+      className="btn-s dash-start-goal mt-3 w-full"
     >
-      START A NEW GOAL
+      {t('rb.dash.startNewGoal')}
       <IconPlusGreen />
     </button>
   );
@@ -381,47 +344,58 @@ function StartGoalButton({ onNewGoal }: { onNewGoal: () => void }) {
  * Goals tab passes `onArchive` / `onDelete`, the card shows the two
  * real actions: Archive moves the goal to Archived (the model has
  * `archived`), Delete removes it for good. */
+
+/* Stored goal fields are English enum-like strings; display them
+ * through localization (unknown/user text passes through). */
+function goalFieldLabel(t: (k: string) => string, v: string): string {
+  const map: Record<string, string> = {
+    Memorize: 'goal.memorize', Review: 'dash.goalReview', Recite: 'common.recite',
+    '1 page a day': 'goal.pageADay', 'Every day': 'goal.everyDay',
+    'Whole Quran (114 surahs)': 'goal.wholeQuran',
+  };
+  return map[v] ? t(map[v]) : v;
+}
+
 function GoalCard({
   goal,
   onArchive,
   onDelete,
-}: {
+ }: {
   goal: Goal;
   onArchive?: () => void;
   onDelete?: () => void;
 }) {
+  const t = useT();
   return (
-    <div className="rounded-xl border border-[#E5E7EB] bg-white px-3 py-3 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
+    <div className="dash-card dash-goal py-3.5 pe-4 ps-5">
       <div className="flex items-center gap-3">
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-[15px] font-semibold" style={{ color: INK }}>
+          <span className="block truncate text-[15px] font-semibold leading-snug" style={{ color: INK }}>
             {goal.name}
           </span>
-          <span className="block text-[12px]" style={{ color: MUTED }}>
-            {goal.action} · {goal.portion} · {goal.schedule}
+          <span className="mt-0.5 block text-[12px] leading-snug" style={{ color: MUTED }}>
+            {goalFieldLabel(t, goal.action)} · {goalFieldLabel(t, goal.portion)} · {goalFieldLabel(t, goal.schedule)}
           </span>
         </span>
       </div>
       {(onArchive || onDelete) && (
-        <div className="mt-2 flex gap-2 border-t border-[#F3F4F6] pt-2">
+        <div className="mt-3 flex gap-2 border-t border-hairline pt-3">
           {onArchive && (
             <button
               type="button"
               onClick={onArchive}
-              className="rounded-full border border-[#D1D5DB] px-3 py-1 text-[12px] font-semibold"
-              style={{ color: INK }}
+              className="dash-chip-btn"
             >
-              Archive
+              {t('dash.archive')}
             </button>
           )}
           {onDelete && (
             <button
               type="button"
               onClick={onDelete}
-              className="rounded-full border border-[#FECACA] px-3 py-1 text-[12px] font-semibold"
-              style={{ color: '#DC2626' }}
+              className="dash-chip-btn dash-chip-btn-danger"
             >
-              Delete
+              {t('dash.delete')}
             </button>
           )}
         </div>
@@ -433,7 +407,7 @@ function GoalCard({
 /* "Start a New Goal" modal (Phase 4): a name + an action
  * (Memorize / Review). Saving creates a goal in the shared
  * `ili_goals_v1` store. Alive pass: the action choice, so the
- * Memorization tab's Review Goal row can open it as a Review goal. */
+ * Memorization tab's {t('dash.reviewGoal')} row can open it as a Review goal. */
 function GoalModal({
   open,
   onClose,
@@ -445,6 +419,7 @@ function GoalModal({
   onSave: (name: string, action: GoalAction) => void;
   initialAction?: GoalAction;
 }) {
+  const t = useT();
   const [name, setName] = useState('');
   const [action, setAction] = useState<GoalAction>('Memorize');
   // A fresh, empty input (and the preset action) every time the
@@ -455,6 +430,12 @@ function GoalModal({
       setAction(initialAction);
     }
   }, [open, initialAction ]);
+  // v1.8 (item 6): system Back closes this modal first, not the
+  // whole Dashboard under it.
+  useModalBackHandler(open, () => {
+    onClose();
+    return true;
+  });
   if (!open) return null;
   const trimmed = name.trim();
   return (
@@ -464,16 +445,17 @@ function GoalModal({
       role="presentation"
     >
       <div
-        className="w-full rounded-t-3xl bg-white p-5 pb-8 shadow-xl"
+        className="dash-sheet safe-pb-8 w-full p-5 shadow-xl"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
-        aria-label="Start a new goal"
+        aria-label={t('dash.startGoal')}
       >
-        <h2 className="text-[18px] font-bold" style={{ color: INK }}>
-          Start a New Goal
+        <span className="mx-auto mb-4 block h-1 w-10 rounded-full" style={{ backgroundColor: 'var(--t-card-border)' }} aria-hidden="true" />
+        <h2 className="text-[18px] font-bold leading-tight tracking-[-0.015em]" style={{ color: INK }}>
+          {t('dash.startGoal')}
         </h2>
-        <p className="mt-1 text-[13px] leading-snug" style={{ color: MUTED }}>
-          Give your goal a name — for example, “Memorize Surah Al-Mulk”.
+        <p className="mt-1.5 text-[13px] leading-relaxed" style={{ color: MUTED }}>
+          {t('dash.goalNameHint')}
         </p>
         <input
           autoFocus
@@ -482,25 +464,20 @@ function GoalModal({
           onKeyDown={(e) => {
             if (e.key === 'Enter' && trimmed) onSave(trimmed, action);
           }}
-          placeholder="Goal name"
-          aria-label="Goal name"
-          className="mt-4 h-12 w-full rounded-xl border border-[#D1D5DB] px-4 text-[15px] outline-none focus:border-[#16A34A]"
+          placeholder={t('dash.goalName')}
+          aria-label={t('dash.goalName')}
+          className="dash-input mt-4 h-[52px] w-full px-4 text-[15px] outline-none"
         />
-        <div className="mt-3 flex gap-2" role="group" aria-label="Goal action">
+        <div className="dash-segment mt-3" role="group" aria-label={t('dash.goalActionAria')}>
           {(['Memorize', 'Review'] as const).map((a) => (
             <button
               key={a}
               type="button"
               aria-pressed={action === a}
               onClick={() => setAction(a)}
-              className="h-9 flex-1 rounded-full border text-[14px] font-semibold"
-              style={
-                action === a
-                  ? { backgroundColor: '#16A34A', borderColor: '#16A34A', color: '#FFFFFF' }
-                  : { borderColor: '#D1D5DB', color: INK }
-              }
+              className="dash-press"
             >
-              {a}
+              {a === 'Memorize' ? t('goal.memorize') : t('dash.goalReview')}
             </button>
           ))}
         </div>
@@ -508,19 +485,18 @@ function GoalModal({
           <button
             type="button"
             onClick={onClose}
-            className="h-11 flex-1 rounded-full border border-[#D1D5DB] text-[15px] font-semibold"
+            className="dash-press h-12 flex-1 rounded-full border border-hairline bg-card text-[15px] font-semibold"
             style={{ color: INK }}
           >
-            Cancel
+            {t('common.cancel')}
           </button>
           <button
             type="button"
             disabled={!trimmed}
             onClick={() => onSave(trimmed, action)}
-            className="h-11 flex-1 rounded-full text-[15px] font-bold text-white disabled:opacity-40"
-            style={{ backgroundColor: '#16A34A' }}
+            className="dash-press h-12 flex-1 rounded-full bg-[#15803D] text-[15px] font-bold text-white disabled:opacity-40"
           >
-            Save Goal
+            {t('dash.saveGoal')}
           </button>
         </div>
       </div>
@@ -537,189 +513,266 @@ function GoalModal({
  *
  * Features list (2026-11-26, Mehran: "list ALL the features in the
  * Dashboard"): every user-facing feature, one tap to its own screen.
- * It lives inside the "Discover All Free Features" banner (the ONE
+ * It lives inside the "Discover All Features" banner (the ONE
  * features home — no separate Features section). The Gift overlay is
  * not opened from here; it stays reachable from the gift icon in the
  * reader's top bar. Mushaf Reader is the reader underneath this
  * overlay, so its row just closes the Dashboard instead of
  * navigating. */
-const DASHBOARD_FEATURES: { label: string; href: string; icon: string }[] = [
-  { label: 'Recite with Coach', href: '/hifz/recite', icon: '🎙' },
-  { label: 'Test — Testing Mode', href: '/hifz/test', icon: '✎' },
-  { label: 'My Progress', href: '/hifz/my-progress', icon: '📊' },
-  { label: 'Mistakes overview', href: '/hifz/mistakes', icon: '⚠' },
-  { label: 'Search', href: '/hifz/search', icon: '🔍' },
-  { label: 'Memorize', href: '/hifz/memorize', icon: '📖' },
-  { label: 'Goals', href: '/hifz/goals', icon: '🎯' },
-  { label: 'Plans', href: '/hifz/plans', icon: '🗓' },
-  { label: 'Challenges', href: '/hifz/challenges', icon: '🏆' },
-  { label: 'Bookmarks', href: '/hifz/bookmarks', icon: '🔖' },
-  { label: 'Juz Amma', href: '/hifz/juz-amma', icon: '📘' },
-  { label: 'Settings', href: '/hifz/settings', icon: '⚙' },
+// v1.6 FIX 4: feature labels are i18n keys, not hardcoded English —
+// `nav.*` / `mistakes.title` / `rb.dash.tabGoals` are reused where the
+// wording matches exactly; the rest are `dash.feat.*` keys.
+type DashGroup = 'read' | 'memorize' | 'revise' | 'test' | 'progress';
+const DASHBOARD_FEATURES: { key: string; href: string; icon: string; tone: string; group: DashGroup }[] = [
+  { key: 'dash.feat.daily', href: '/hifz/practice?tool=daily', icon: 'calendar', tone: 'emerald', group: 'revise' },
+  { key: 'dash.feat.recite', href: '/hifz/recite', icon: 'mic', tone: 'emerald', group: 'memorize' },
+  { key: 'dash.feat.test', href: '/hifz/test', icon: 'pencil', tone: 'violet', group: 'test' },
+  { key: 'dash.feat.progress', href: '/hifz/my-progress', icon: 'chart', tone: 'teal', group: 'progress' },
+  { key: 'mistakes.title', href: '/hifz/mistakes', icon: 'alert', tone: 'rose', group: 'revise' },
+  { key: 'nav.search', href: '/hifz/search', icon: 'search', tone: 'sapphire', group: 'read' },
+  { key: 'nav.memorize', href: '/hifz/memorize', icon: 'book', tone: 'teal', group: 'memorize' },
+  { key: 'rb.dash.tabGoals', href: '/hifz/goals', icon: 'target', tone: 'gold', group: 'progress' },
+  { key: 'dash.feat.plans', href: '/hifz/plans', icon: 'calendar', tone: 'sapphire', group: 'progress' },
+  { key: 'dash.feat.challenges', href: '/hifz/challenges', icon: 'trophy', tone: 'rose', group: 'progress' },
+  { key: 'dash.feat.bookmarks', href: '/hifz/bookmarks', icon: 'bookmark', tone: 'violet', group: 'read' },
+  { key: 'dash.feat.juzAmma', href: '/hifz/juz-amma', icon: 'book', tone: 'turquoise', group: 'memorize' },
+  { key: 'dash.feat.talqin', href: '/hifz/practice?tool=talqin', icon: 'mic', tone: 'emerald', group: 'memorize' },
+  { key: 'dash.feat.weak', href: '/hifz/practice?tool=weak', icon: 'alert', tone: 'rose', group: 'revise' },
+  { key: 'dash.feat.map', href: '/hifz/practice?tool=map', icon: 'chart', tone: 'teal', group: 'revise' },
+  { key: 'dash.feat.mutashabihat', href: '/hifz/practice?tool=mutashabihat', icon: 'book', tone: 'violet', group: 'revise' },
+  { key: 'dash.feat.reminders', href: '/hifz/practice?tool=reminders', icon: 'calendar', tone: 'gold', group: 'revise' },
+  { key: 'dash.feat.ramadan', href: '/hifz/practice?tool=ramadan', icon: 'calendar', tone: 'emerald', group: 'read' },
+  { key: 'dash.feat.meanings', href: '/hifz/practice?tool=meanings', icon: 'search', tone: 'sapphire', group: 'read' },
+  { key: 'dash.feat.family', href: '/hifz/practice?tool=family', icon: 'trophy', tone: 'teal', group: 'progress' },
+  { key: 'dash.feat.milestones', href: '/hifz/practice?tool=milestones', icon: 'trophy', tone: 'gold', group: 'progress' },
+  { key: 'dash.feat.audio', href: '/hifz/practice?tool=audio', icon: 'book', tone: 'turquoise', group: 'read' },
+  { key: 'dash.feat.voice', href: '/hifz/practice?tool=voice', icon: 'mic', tone: 'sapphire', group: 'read' },
+  { key: 'dash.feat.leagues', href: '/hifz/practice?tool=leagues', icon: 'trophy', tone: 'rose', group: 'progress' },
+  { key: 'dash.feat.settings', href: '/hifz/settings', icon: 'gear', tone: 'emerald', group: 'progress' },
+];
+const DASH_GROUPS: { id: DashGroup; key: string }[] = [
+  { id: 'read', key: 'dash.groupRead' },
+  { id: 'memorize', key: 'dash.groupMemorize' },
+  { id: 'revise', key: 'dash.groupRevise' },
+  { id: 'test', key: 'dash.groupTest' },
+  { id: 'progress', key: 'dash.groupProgress' },
 ];
 
 function DashboardTab({
   displayName,
   goals,
   streak,
+  sessions,
   mistakeSummary,
   onNewGoal,
   onTestYourself,
   onGoToTab,
   onClose,
+  onFeatureTap,
 }: {
   displayName: string | null;
   goals: Goal[];
   streak: StreakInfo;
-  /** Live mistake counts from the on-device log (null before first read). */
+  sessions: CoachSessionRecord[];
   mistakeSummary: { total: number; uncorrected: number } | null;
   onNewGoal: () => void;
   onTestYourself: () => void;
   onGoToTab: (tab: string) => void;
-  /** Closes the Dashboard overlay (the Mushaf Reader row). */
   onClose: () => void;
+  onFeatureTap: () => void;
 }) {
-  /* Recite with Coach goes DIRECTLY to /hifz/recite (2026-11-27):
-   * the recite screen IS the coach now — one white screen, one ayah
-   * at a time, opening on the last-read surah or Al-Fatihah ayah 1.
-   * No picker in between. */
+  const t = useT();
+  const locale = useUiLocale();
+  /* v1.24 Phase 2 overview priority: resume exact position first,
+   * then today's hifz, streak, real progress snapshot, goals,
+   * mistakes, and every feature grouped READ/MEMORIZE/REVISE/TEST/
+   * PROGRESS. Every number is the user's own stored data. */
+  const pos = readReaderSavedPos(847);
+  const editionName = mushafEditionById(pos?.edition).name;
+  const posSurah = pos?.ayah ? ALL_SURAHS.find((x) => x.id === Number(pos.ayah!.split(':')[0])) : undefined;
+  const strengths = surahStrength(loadProgress(), ALL_SURAHS);
+  const memorisedTotal = strengths.reduce((n, x) => n + x.memorised, 0);
+  const learningTotal = strengths.reduce((n, x) => n + x.learning, 0);
+  const todayStr = localDateString();
+  const todaySessions = sessions.filter((x) => localDateString(new Date(x.date)) === todayStr);
+  const todayMinutes = todaySessions.reduce((n, x) => n + x.durationSec, 0) / 60;
+  const isNew = !pos && memorisedTotal === 0 && sessions.length === 0;
   return (
     <>
-      {/* Greeting — dynamic name, never hardcoded. */}
-      <h1 className="mt-4 text-[20px] font-bold leading-tight" style={{ color: INK }}>
-        {displayName ? `Salam ${displayName}!` : 'Salam!'}
+      <h1 className="mt-4 text-[22px] font-bold leading-[1.2] tracking-[-0.02em]" style={{ color: INK }}>
+        {displayName ? t('dash.salamName').replace('{name}', displayName) : t('rb.dash.salam')}
       </h1>
 
-      <StreakCard streak={streak} onNewGoal={onNewGoal} />
-
-      {/* Discover All Free Features — the ONE features home (2026-11-26,
-          Mehran: "remove the features from the section and put it all
-          in the Discover All Free Features banner"). The full list of
-          every feature, one tap to its own screen, lives inside this
-          banner; there is no separate Features section anymore. The
-          Gift overlay is NOT opened from here — it stays reachable
-          from the gift icon in the reader's top bar. */}
-      <section className="mt-4 flex flex-col items-center rounded-2xl border border-[#E5E7EB] bg-white pb-4 pt-5 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
-        <div className="flex flex-col items-center px-5">
+      {/* Resume reading — actual last position + edition; closing the
+          overlay returns to the reader underneath at that exact spot
+          (never the surah start). No position yet = honest start. */}
+      <button
+        type="button"
+        onClick={onClose}
+        className="dash-hero dash-press mt-4 flex w-full items-center gap-4 px-5 py-4 text-left"
+      >
+        <span className="dash-medallion" style={{ width: 52, height: 52 }}>
           <IconLantern />
-          <p className="mt-3 text-center text-[17px] font-bold leading-snug" style={{ color: INK }}>
-            Memorize the Quran better and faster than ever before!
-          </p>
-        </div>
-        <p
-          className="mt-4 flex h-10 w-full items-center justify-center rounded-full text-[17px] font-bold shadow-sm"
-          style={{
-            color: INK,
-            background: 'linear-gradient(90deg, #47BEFF 0%, #44FE9B 100%)',
-          }}
-        >
-          Discover All Free Features
-        </p>
-        <div className="mt-3 w-full px-4">
-          <div className="overflow-hidden rounded-2xl border border-[#E5E7EB] bg-white">
-            {DASHBOARD_FEATURES.map((f) => (
-              <Link
-                key={f.href}
-                href={f.href}
-                className="flex items-center justify-between gap-3 border-b border-[#F3F4F6] px-4 py-3 last:border-b-0"
-              >
-                <span className="flex items-center gap-3">
-                  <span aria-hidden="true" className="text-[17px] leading-none">{f.icon}</span>
-                  <span className="text-[15px] font-semibold" style={{ color: INK }}>{f.label}</span>
-                </span>
-                <span aria-hidden="true" style={{ color: '#1FA36B' }}>→</span>
-              </Link>
-            ))}
-            <button
-              type="button"
-              onClick={onClose}
-              className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left"
-            >
-              <span className="flex items-center gap-3">
-                <span aria-hidden="true" className="text-[17px] leading-none">🕌</span>
-                <span className="text-[15px] font-semibold" style={{ color: INK }}>Mushaf Reader</span>
-              </span>
-              <span aria-hidden="true" style={{ color: '#1FA36B' }}>→</span>
-            </button>
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block text-[16px] font-bold leading-snug text-white">
+            {pos ? t('dash.resumeReading') : t('rb.dash.continueReading')}
+          </span>
+          <span className="mt-0.5 block text-[13px] leading-relaxed text-white/85">
+            {pos
+              ? posSurah && pos.ayah
+                ? t('dash.resumeDetail')
+                    .replace('{surah}', posSurah.name)
+                    .replace('{ref}', pos.ayah)
+                    .replace('{page}', formatNumber(pos.page, locale))
+                    .replace('{edition}', editionName)
+                : t('dash.resumePageOnly')
+                    .replace('{page}', formatNumber(pos.page, locale))
+                    .replace('{edition}', editionName)
+              : t('dash.startReadingHint')}
+          </span>
+        </span>
+        <span aria-hidden="true" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/15 text-white">
+          <OutlineIcon name="chevron" className="h-[18px] w-[18px]" />
+        </span>
+      </button>
+
+      <PlannerLaunch />
+      <RevisionLaunch />
+      <div className="mt-3" data-testid="dashboard-studio-home"><StudioButton /></div>
+
+      {/* Today's Hifz — Sabaq/Sabqi/Manzil (today's revision+practice). */}
+      <SsmDashboardCard onFeatureTap={onFeatureTap} />
+
+      <StreakCard streak={streak} onNewGoal={onNewGoal} />
+      <p className="mt-1.5 px-1 text-[12px] leading-relaxed" style={{ color: MUTED }}>
+        {t('dash.practiceStreakNote')}
+      </p>
+
+      {/* Real progress snapshot + today. Zeros are shown as zeros for
+          a new user (never fictional progress); a hafiz sees the same
+          real totals with memorised share of the whole Quran. */}
+      <section className="dash-stat mt-4 px-5 py-4" aria-label={t('rb.dash.glanceHeading')}>
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div className="min-w-0">
+            <span className="dash-eyebrow block">{t('dash.memorizationCompletion')}</span>
+            <span className="mt-1 block text-[28px] font-bold leading-none tabular-nums" style={{ color: ACTION }}>
+              {formatPercent(memorisedTotal / TOTAL_AYAHS, locale)}
+            </span>
+            <span className="mt-1.5 block text-[13px] leading-snug tabular-nums" style={{ color: MUTED }}>
+              {t('dash.ayahsMemorisedOf').replace('{n}', formatNumber(memorisedTotal, locale)).replace('{total}', formatNumber(TOTAL_AYAHS, locale))}
+              {learningTotal > 0 ? ` · ${t('dash.learningCount').replace('{n}', formatNumber(learningTotal, locale))}` : ''}
+            </span>
+          </div>
+          <div className="shrink-0 text-right">
+            <span className="dash-eyebrow block">{t('dash.todayPractice')}</span>
+            <span className="mt-1 block text-[15px] font-bold leading-snug tabular-nums" style={{ color: INK }}>
+              {todaySessions.length === 0
+                ? t('dash.noPracticeToday')
+                : `${tPlural('dash.sessionsToday', todaySessions.length, locale)} · ${formatNumber(Math.round(todayMinutes * 10) / 10, locale)} ${t('common.minutes')}`}
+            </span>
           </div>
         </div>
+        <span className="mt-3 block h-2 overflow-hidden rounded-full" style={{ backgroundColor: 'var(--t-chip-bg)' }} aria-hidden="true">
+          <span className="block h-full rounded-full" style={{ width: `${Math.min(100, (memorisedTotal / TOTAL_AYAHS) * 100)}%`, backgroundImage: 'var(--cta-grad)' }} />
+        </span>
       </section>
 
-      {/* Highlights. */}
-      <section className="mt-5">
-        <h2 className="text-[17px] font-bold" style={{ color: INK }}>
-          Highlights
-        </h2>
-        <div className="mt-2 flex gap-4 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          <button
-            type="button"
-            onClick={onTestYourself}
-            aria-label="Testing Mode — test your memorization"
-            className="flex h-[228px] w-[220px] shrink-0 flex-col overflow-hidden rounded-2xl bg-black p-3 text-left"
-          >
-            <p className="text-[13px] font-semibold leading-snug text-white">Product 📱 - Testing Mode</p>
-            <div className="mt-2 flex-1">
-              <HighlightsGraphic />
-            </div>
-            <p className="text-[15px] font-bold leading-snug text-white">New Feature</p>
-            <p className="mt-0.5 text-[12px] leading-snug" style={{ color: '#9CA3AF' }}>
-              Test your memorization randomly from anywhere in the Quran.
-            </p>
-            <div className="mt-2 flex items-end justify-between">
-              <p className="text-[11px] font-semibold tracking-wide text-white">TEST YOURSELF NOW!</p>
-              <IconArrowUpRight />
-            </div>
+      {/* Continue goal. */}
+      <section className="mt-6">
+        <div className="flex items-center justify-between">
+          <h2 className="dash-h2">{t('dash.todaysGoals')}</h2>
+          <button type="button" onClick={() => onGoToTab('Goals')} className="dash-press -me-2 flex min-h-[44px] items-center rounded-full px-2 text-[13px] font-semibold" style={{ color: 'var(--t-accent-text)' }}>
+            {t('rb.dash.seeAll')}
           </button>
         </div>
-      </section>
-
-      {/* Today's Goals — Phase 4: the saved goals, from localStorage. */}
-      <section className="mt-5">
-        <div className="flex items-baseline justify-between">
-          <h2 className="text-[17px] font-bold" style={{ color: INK }}>
-            Today&apos;s Goals
-          </h2>
-          <button type="button" onClick={() => onGoToTab('Goals')} className="text-[13px]" style={{ color: MUTED }}>
-            See All
-          </button>
-        </div>
-        <StartGoalButton onNewGoal={onNewGoal} />
-        {goals.length > 0 && (
+        {goals.length > 0 ? (
           <div className="mt-3 flex flex-col gap-2">
-            {goals.map((g) => (
+            {goals.slice(0, 3).map((g) => (
               <GoalCard key={g.id} goal={g} />
             ))}
           </div>
+        ) : (
+          <StartGoalButton onNewGoal={onNewGoal} />
         )}
       </section>
 
-      {/* Mistakes overview — live counts from the mistake log, linking
-          to the dedicated /hifz/mistakes screen. */}
-      <section className="mt-5">
-        <a
-          href="/hifz/mistakes"
-          className="block rounded-2xl border border-[#E5E7EB] bg-white p-4 shadow-[0_1px_3px_rgba(0,0,0,0.05)]"
-        >
-          <span className="flex items-center justify-between gap-3">
-            <span className="text-[17px] font-bold" style={{ color: INK }}>Mistakes overview</span>
-            <span aria-hidden="true" style={{ color: '#1FA36B' }}>→</span>
-          </span>
-          <span className="mt-1 block text-[13px] leading-snug" style={{ color: MUTED }}>
-            {mistakeSummary === null
-              ? 'Your most-missed words, mistakes by surah, and trends over time.'
-              : mistakeSummary.total === 0
-                ? 'No mistakes recorded yet — recite with the mic and your mistakes will appear here.'
-                : `${mistakeSummary.uncorrected} ${mistakeSummary.uncorrected === 1 ? 'mistake' : 'mistakes'} still to fix`}
-          </span>
-          <span className="mt-2 block text-[13px] font-semibold" style={{ color: '#1FA36B' }}>
-            View mistakes overview →
-          </span>
-        </a>
+      {/* Mistakes — only promoted when there is something to fix, or
+          for a returning user; a brand-new user meets it in Revise. */}
+      {(!isNew || (mistakeSummary?.uncorrected ?? 0) > 0) && (
+        <section className="mt-4">
+          <Link href="/hifz/mistakes" prefetch={false} onClick={onFeatureTap} className="rose-tint dash-press block p-[18px] shadow-card" style={{ borderRadius: 20 }}>
+            <span className="flex items-center justify-between gap-3">
+              <span className="text-[16px] font-bold leading-snug tracking-[-0.01em]" style={{ color: INK }}>{t('mistakes.title')}</span>
+              <span aria-hidden="true" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-card text-[15px] font-semibold shadow-card" style={{ color: 'var(--t-accent-text)' }}>→</span>
+            </span>
+            <span className="mt-1.5 block text-[13px] leading-relaxed" style={{ color: MUTED }}>
+              {mistakeSummary === null
+                ? t('dash.mistakesHint')
+                : mistakeSummary.total === 0
+                  ? t('dash.mistakesNone')
+                  : t('mistakes.stillToFix').replace('{n}', formatNumber(mistakeSummary.uncorrected, locale))}
+            </span>
+            <span className="mt-2.5 block text-[13px] font-bold" style={{ color: 'var(--t-accent-text)' }}>
+              {t('mistakes.viewOverview')}
+            </span>
+          </Link>
+        </section>
+      )}
+
+      <section className="mt-6">
+        <h2 className="dash-h2">{t('rb.dash.highlights')}</h2>
+        <div className="mt-3">
+          <PromoCard
+            eyebrow={t('rb.dash.testingModeLabel')}
+            title={t('rb.dash.newFeature')}
+            body={t('rb.dash.testRandom')}
+            ctaLabel={t('rb.dash.testYourselfNow')}
+            onClick={onTestYourself}
+          />
+        </div>
       </section>
 
-      {/* All features — every user-facing feature, one tap to its own
-          screen. Mushaf Reader is the reader underneath this overlay,
-          so its row closes the Dashboard instead of navigating. */}
+      {/* Every feature, grouped — nothing removed, no oversized hero. */}
+      <section className="mt-7" aria-label={t('dash.discoverFeatures')}>
+        <h2 className="dash-h2">{t('dash.discoverFeatures')}</h2>
+        <p className="mt-1 text-[13px] leading-relaxed" style={{ color: MUTED }}>{t('rb.dash.memBetter')}</p>
+        {DASH_GROUPS.map((g) => (
+          <div key={g.id} className="mt-5">
+            <h3 className="dash-eyebrow">{t(g.key)}</h3>
+            <div className="dash-card mt-2 overflow-hidden" style={{ borderRadius: 20 }}>
+              {g.id === 'read' && (
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="dash-row flex min-h-[58px] w-full items-center justify-between gap-3 px-4 py-2.5 text-left"
+                >
+                  <span className="flex min-w-0 items-center gap-3.5" style={{ color: INK }}>
+                    <FeatureChip icon="mosque" tone="emerald" />
+                    <span className="text-[15px] font-medium leading-snug tracking-[-0.01em]">{t('dash.feat.mushaf')}</span>
+                  </span>
+                  <OutlineIcon name="chevron" className="h-[18px] w-[18px] shrink-0 text-muted opacity-70" />
+                </button>
+              )}
+              {DASHBOARD_FEATURES.filter((f) => f.group === g.id).map((f, i, arr) => (
+                <Link
+                  key={f.href}
+                  href={f.href}
+                  prefetch={false}
+                  onClick={onFeatureTap}
+                  className={`dash-row flex min-h-[58px] items-center justify-between gap-3 px-4 py-2.5 ${i === arr.length - 1 ? 'dash-row-last' : ''}`}
+                >
+                  <span className="flex min-w-0 items-center gap-3.5" style={{ color: INK }}>
+                    <FeatureChip icon={f.icon} tone={f.tone} />
+                    <span className="text-[15px] font-medium leading-snug tracking-[-0.01em]">{t(f.key)}</span>
+                  </span>
+                  <OutlineIcon name="chevron" className="h-[18px] w-[18px] shrink-0 text-muted opacity-70" />
+                </Link>
+              ))}
+            </div>
+          </div>
+        ))}
+      </section>
     </>
   );
 }
@@ -742,6 +795,7 @@ function GoalsTab({
   onDeleteGoal: (id: string) => void;
   onRestoreGoal: (id: string) => void;
 }) {
+  const t = useT();
   const active = activeGoals(goals);
   const archived = goals.filter((g) => g.archived);
   return (
@@ -750,22 +804,21 @@ function GoalsTab({
 
       {/* Full Goals page — the tab is the cut-down view; the page has
           templates, the custom form and suggestions. */}
-      <p className="mt-3 text-[13px] font-semibold">
-        <Link href="/hifz/goals" style={{ color: '#1FA36B' }}>
-          Open full Goals page →
+      <p className="mt-2">
+        <Link href="/hifz/goals" className="dash-press -ms-2 inline-flex min-h-[44px] items-center rounded-full px-2 text-[14px] font-bold" style={{ color: 'var(--t-accent-text)' }}>
+          {t('dash.openFullGoals')}
         </Link>
       </p>
 
       {/* Active — Phase 4: the saved goals as white cards. Copy matches
           the /hifz/goals page (rb.dash.activeDesc). */}
-      <section className="mt-5">
-        <h2 className="text-[17px] font-bold" style={{ color: INK }}>
-          Active
+      <section className="mt-4">
+        <h2 className="dash-h2">
+          {t('rb.goals.active')}
         </h2>
-        <p className="mt-1 text-[13px] leading-snug" style={{ color: MUTED }}>
-          Goals you are trying to complete. Tap Edit on a goal to change it, Mark complete when it is done, or Archive or Delete it.
+        <p className="mt-1.5 max-w-[62ch] text-[13px] leading-relaxed" style={{ color: MUTED }}>
+          {t('dash.activeGoalsDesc')}
         </p>
-        <div className="mt-3 border-t border-[#E5E7EB]" />
         {active.length > 0 && (
           <div className="mt-3 flex flex-col gap-2">
             {active.map((g) => (
@@ -780,80 +833,50 @@ function GoalsTab({
         )}
       </section>
 
-      {/* Today's goals. */}
-      <section className="mt-4">
-        <h3 className="text-[11px] font-bold tracking-wide" style={{ color: INK }}>
-          TODAY&apos;S GOALS
-        </h3>
-        {active.length === 0 ? (
-          <div className="mt-2 flex h-11 items-center justify-center rounded-xl border border-[#E5E7EB] bg-white text-[15px] shadow-[0_1px_3px_rgba(0,0,0,0.05)]" style={{ color: INK }}>
-            None
-          </div>
-        ) : (
-          <div className="mt-2 flex flex-col gap-2">
-            {active.map((g) => (
-              <div
-                key={g.id}
-                className="flex min-h-11 items-center rounded-xl border border-[#E5E7EB] bg-white px-4 py-2.5 text-[15px] shadow-[0_1px_3px_rgba(0,0,0,0.05)]"
-                style={{ color: INK }}
-              >
-                {g.name}
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-
       {/* Archived — only goals the user actually archived. */}
-      <section className="mt-5">
-        <div className="flex items-center justify-between">
-          <h2 className="text-[17px] font-bold" style={{ color: INK }}>
-            Archived
-          </h2>
-          <IconChevronDown />
-        </div>
-        <p className="mt-1 text-[13px] leading-snug" style={{ color: MUTED }}>
-          Goals you completed or are no longer working towards.
+      <section className="mt-7">
+        <h2 className="dash-h2">
+          {t('rb.goals.archived')}
+        </h2>
+        <p className="mt-1.5 max-w-[62ch] text-[13px] leading-relaxed" style={{ color: MUTED }}>
+          {t('dash.archivedGoalsDesc')}
         </p>
-        <div className="mt-3 border-t border-[#E5E7EB]" />
         {archived.length === 0 ? (
-          <p className="mt-3 text-[14px] leading-snug" style={{ color: MUTED }}>
-            No archived goals yet. Archive a goal above to move it here.
+          <p className="dash-empty mt-3 px-4 py-4 text-[14px] leading-relaxed" style={{ color: MUTED }}>
+            {t('dash.noArchivedGoals')}
           </p>
         ) : (
           <div className="mt-3 flex flex-col gap-2">
             {archived.map((g) => (
               <div
                 key={g.id}
-                className="rounded-xl border border-[#E5E7EB] bg-white px-3 py-3 shadow-[0_1px_3px_rgba(0,0,0,0.05)]"
+                className="dash-card px-4 py-3.5"
               >
                 <div className="flex items-center gap-3">
                   <IconCheckGrey />
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[15px] line-through" style={{ color: MUTED }}>
+                    <span className="block truncate text-[15px] font-medium leading-snug line-through" style={{ color: MUTED }}>
                       {g.name}
                     </span>
-                    <span className="block text-[12px]" style={{ color: MUTED }}>
-                      {g.action} · {g.portion} · {g.schedule}
+                    <span className="mt-0.5 block text-[12px] leading-snug" style={{ color: MUTED }}>
+                      {goalFieldLabel(t, g.action)} · {goalFieldLabel(t, g.portion)} · {goalFieldLabel(t, g.schedule)}
                     </span>
                   </span>
                 </div>
-                <div className="mt-2 flex gap-2 border-t border-[#F3F4F6] pt-2">
+                <div className="mt-3 flex gap-2 border-t border-hairline pt-3">
                   <button
                     type="button"
                     onClick={() => onRestoreGoal(g.id)}
-                    className="rounded-full border border-[#D1D5DB] px-3 py-1 text-[12px] font-semibold"
-                    style={{ color: INK }}
+                    className="dash-chip-btn"
                   >
-                    Restore
+                    {t('common.restore')}
                   </button>
                   <button
                     type="button"
                     onClick={() => onDeleteGoal(g.id)}
-                    className="rounded-full border border-[#FECACA] px-3 py-1 text-[12px] font-semibold"
-                    style={{ color: '#DC2626' }}
+                    className="dash-chip-btn dash-chip-btn-danger"
                   >
-                    Delete
+                    {t('dash.delete')}
                   </button>
                 </div>
               </div>
@@ -879,6 +902,8 @@ function MemorizationTab({
   goals: Goal[];
   onNewGoal: (action: GoalAction) => void;
 }) {
+  const t = useT();
+  const locale = useUiLocale();
   const strengths = surahStrength(loadProgress(), ALL_SURAHS);
   const memorisedTotal = strengths.reduce((sum, s) => sum + s.memorised, 0);
   const completionPct = Math.round((memorisedTotal / TOTAL_AYAHS) * 100);
@@ -888,102 +913,95 @@ function MemorizationTab({
     <>
       {/* Memorization Completion — a display card, not a button: it
           has no destination of its own. */}
-      <div className="mt-3 flex w-full items-center justify-between rounded-2xl border border-[#E5E7EB] bg-white px-4 py-3 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
-        <span>
-          <span className="block text-[16px] leading-snug" style={{ color: INK }}>
-            Memorization Completion
-          </span>
-          <span className="block text-[22px] font-semibold leading-snug" style={{ color: '#34D399' }}>
-            {completionPct}%
-          </span>
-          <span className="block text-[12px] leading-snug" style={{ color: MUTED }}>
-            {memorisedTotal.toLocaleString()} of {TOTAL_AYAHS.toLocaleString()} ayahs memorised
-          </span>
+      <div className="dash-stat mt-3 w-full px-5 py-5">
+        <span className="dash-eyebrow block">{t('dash.memorizationCompletion')}</span>
+        <span className="mt-2 block text-[36px] font-bold leading-none tracking-[-0.02em] tabular-nums" style={{ color: ACTION }}>
+          {formatPercent(memorisedTotal / TOTAL_AYAHS, locale)}
+        </span>
+        <span className="mt-2 block text-[13px] leading-snug tabular-nums" style={{ color: MUTED }}>
+          {t('dash.ayahsMemorisedOf').replace('{n}', formatNumber(memorisedTotal, locale)).replace('{total}', formatNumber(TOTAL_AYAHS, locale))}
+        </span>
+        <span className="mt-4 block h-2 overflow-hidden rounded-full" style={{ backgroundColor: 'var(--t-chip-bg)' }} aria-hidden="true">
+          <span
+            className="block h-full rounded-full"
+            style={{ width: `${Math.min(100, completionPct)}%`, backgroundImage: 'var(--cta-grad)' }}
+          />
         </span>
       </div>
 
-      <div className="mt-5 border-t border-[#E5E7EB]" />
-
       {/* Goals. */}
-      <section className="mt-4">
-        <h2 className="text-[20px] font-bold" style={{ color: INK }}>
-          Goals
+      <section className="mt-7">
+        <h2 className="dash-h2">
+          {t('rb.dash.tabGoals')}
         </h2>
 
-        <div className="mt-4 flex items-center justify-between">
-          <h3 className="text-[16px] font-semibold" style={{ color: INK }}>
-            Memorization
-          </h3>
-          <IconChevronUp />
-        </div>
+        <h3 className="mt-4 text-[15px] font-bold tracking-[-0.01em]" style={{ color: INK }}>
+          {t('rb.dash.tabMemorization')}
+        </h3>
         <button
           type="button"
           onClick={() => onNewGoal('Memorize')}
-          className="mt-2 flex w-full items-center justify-between rounded-xl border border-[#E5E7EB] bg-white px-4 py-3 text-left shadow-[0_1px_3px_rgba(0,0,0,0.05)]"
+          className="dash-card dash-press mt-2 flex min-h-[68px] w-full items-center justify-between gap-3 px-4 py-3.5 text-left"
         >
-          <span>
-            <span className="block text-[16px] leading-snug" style={{ color: INK }}>
-              Memorization Goal
+          <span className="min-w-0">
+            <span className="block text-[13px] font-medium leading-snug" style={{ color: MUTED }}>
+              {t('dash.memorizationGoal')}
             </span>
-            <span className="block truncate text-[18px] leading-snug" style={{ color: '#34D399' }}>
-              {memGoal ? memGoal.name : 'Not Set'}
+            <span className="mt-0.5 block truncate text-[17px] font-bold leading-snug tracking-[-0.01em]" style={{ color: ACTION }}>
+              {memGoal ? memGoal.name : t('dash.notSet')}
             </span>
           </span>
-          <IconChevronRight className="h-6 w-6" />
+          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full" style={{ backgroundColor: 'var(--reader-mint)' }} aria-hidden="true"><IconChevronRight className="h-4 w-4" /></span>
         </button>
 
-        <div className="mt-5 flex items-center justify-between">
-          <h3 className="text-[16px] font-semibold" style={{ color: INK }}>
-            Review
-          </h3>
-          <IconChevronUp />
-        </div>
+        <h3 className="mt-5 text-[15px] font-bold tracking-[-0.01em]" style={{ color: INK }}>
+          {t('common.review')}
+        </h3>
         <button
           type="button"
           onClick={() => onNewGoal('Review')}
-          className="mt-2 flex w-full items-center justify-between rounded-xl border border-[#E5E7EB] bg-white px-4 py-3 text-left shadow-[0_1px_3px_rgba(0,0,0,0.05)]"
+          className="dash-card dash-press mt-2 flex min-h-[68px] w-full items-center justify-between gap-3 px-4 py-3.5 text-left"
         >
-          <span>
-            <span className="block text-[16px] leading-snug" style={{ color: INK }}>
-              Review Goal
+          <span className="min-w-0">
+            <span className="block text-[13px] font-medium leading-snug" style={{ color: MUTED }}>
+              {t('dash.reviewGoal')}
             </span>
-            <span className="block truncate text-[18px] leading-snug" style={{ color: '#34D399' }}>
-              {revGoal ? revGoal.name : 'Not Set'}
+            <span className="mt-0.5 block truncate text-[17px] font-bold leading-snug tracking-[-0.01em]" style={{ color: ACTION }}>
+              {revGoal ? revGoal.name : t('dash.notSet')}
             </span>
           </span>
-          <IconChevronRight className="h-6 w-6" />
+          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full" style={{ backgroundColor: 'var(--reader-mint)' }} aria-hidden="true"><IconChevronRight className="h-4 w-4" /></span>
         </button>
       </section>
 
       {/* Surah Progress — real, from the memorised store. */}
-      <section className="mt-6">
-        <h2 className="text-[20px] font-bold" style={{ color: INK }}>
-          Surah Progress
+      <section className="mt-7">
+        <h2 className="dash-h2">
+          {t('dash.surahProgress')}
         </h2>
         {strengths.length === 0 ? (
-          <p className="mt-2 text-[14px] leading-snug" style={{ color: MUTED }}>
-            No surahs practised yet. Recite with the mic in the reader, or mark ayahs memorised, and your
-            progress will show here.
+          <p className="dash-empty mt-3 px-4 py-4 text-[14px] leading-relaxed" style={{ color: MUTED }}>
+            {t('dash.noSurahsPractised')}
           </p>
         ) : (
-          <div className="mt-3 flex flex-col gap-3">
+          <div className="mt-3 flex flex-col gap-2">
             {strengths.map((s) => (
               <div
                 key={s.surah}
-                className="flex items-center gap-3 rounded-xl border border-[#E5E7EB] bg-white px-4 py-3 shadow-[0_1px_3px_rgba(0,0,0,0.05)]"
+                className="dash-card flex items-center gap-3 px-4 py-3.5"
               >
-                <span className="w-[86px] shrink-0 truncate text-[15px] font-semibold" style={{ color: INK }}>
+                <span className="w-[78px] shrink-0 truncate text-[14px] font-semibold leading-snug" style={{ color: INK }}>
                   {s.name}
                 </span>
-                <span className="h-2 min-w-0 flex-1 overflow-hidden rounded-full bg-[#E5E7EB]">
+                <span className="h-2 min-w-[36px] flex-1 overflow-hidden rounded-full" style={{ backgroundColor: 'var(--t-chip-bg)' }}>
                   <span
                     className="block h-full rounded-full"
-                    style={{ width: `${s.strengthPct}%`, backgroundColor: '#22C55E' }}
+                    style={{ width: `${s.strengthPct}%`, backgroundImage: 'var(--cta-grad)' }}
                   />
                 </span>
-                <span className="w-[86px] shrink-0 whitespace-nowrap text-right text-[12px]" style={{ color: MUTED }}>
-                  {s.memorised}/{s.ayahCount} Verses
-                  {s.learning > 0 ? ` · ${s.learning} learning` : ''}
+                <span className="shrink-0 whitespace-nowrap text-right text-[12px] tabular-nums" style={{ color: MUTED }}>
+                  {t('dash.versesCount').replace('{n}', formatNumber(s.memorised, locale)).replace('{total}', formatNumber(s.ayahCount, locale))}
+                  {s.learning > 0 ? ` · ${t('dash.learningCount').replace('{n}', formatNumber(s.learning, locale))}` : ''}
                 </span>
               </div>
             ))}
@@ -999,44 +1017,67 @@ function MemorizationTab({
  * When every value is zero the caller shows an honest empty state
  * instead of this chart. */
 function BarChart({ values, labels, unit }: { values: number[]; labels: string[]; unit: string }) {
+  const t = useT();
+  const locale = useUiLocale();
+  const fmt = (v: number) => formatNumber(Math.round(v * 10) / 10, locale);
   const max = Math.max(1, ...values);
   const W = 340;
   const H = 150;
   const left = 30;
   const bottom = 122;
-  const top = 10;
+  const top = 18;
+  const showValues = values.length <= 7;
   const slot = (W - left - 6) / values.length;
   const barW = Math.min(28, slot * 0.55);
   const labelEvery = values.length > 10 ? 5 : values.length > 7 ? 2 : 1;
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} className="h-auto w-full" aria-label={`${unit} per day`}>
-      <line x1={left} y1={top} x2={W - 4} y2={top} stroke="#D1D5DB" strokeWidth="1" strokeDasharray="4 4" />
-      <line x1={left} y1={top} x2={left} y2={bottom} stroke="#34D399" strokeWidth="1.5" />
-      <line x1={left} y1={bottom} x2={W - 4} y2={bottom} stroke="#34D399" strokeWidth="1.5" />
-      <text x={left - 8} y={top + 4} textAnchor="end" fontSize="11" fill="#34D399">
-        {max}
+    <svg viewBox={`0 0 ${W} ${H}`} className="h-auto w-full" aria-label={t('dash.perDay').replace('{unit}', unit)}>
+      <defs>
+        <linearGradient id="dashBarGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#2DD4BF" />
+          <stop offset="1" stopColor="#0B6B3A" />
+        </linearGradient>
+      </defs>
+      <line x1={left} y1={top} x2={W - 4} y2={top} stroke="var(--reader-hairline)" strokeWidth="1" strokeDasharray="4 4" />
+      <line x1={left} y1={(top + bottom) / 2} x2={W - 4} y2={(top + bottom) / 2} stroke="var(--reader-hairline)" strokeWidth="1" strokeDasharray="4 4" opacity="0.6" />
+      <line x1={left} y1={bottom} x2={W - 4} y2={bottom} stroke="var(--t-card-border)" strokeWidth="1.5" />
+      <text x={left - 8} y={top + 4} textAnchor="end" fontSize="11" fontWeight="600" fill="var(--t-accent-text)">
+        {fmt(max)}
       </text>
-      <text x={left - 8} y={bottom + 4} textAnchor="end" fontSize="11" fill="#34D399">
+      <text x={left - 8} y={bottom + 4} textAnchor="end" fontSize="11" fill="var(--reader-muted)">
         0
       </text>
       {values.map((v, i) => {
         const h = (v / max) * (bottom - top);
         const x = left + i * slot + (slot - barW) / 2;
         return (
-          <rect
-            key={i}
-            x={x}
-            y={bottom - h}
-            width={barW}
-            height={v > 0 ? Math.max(h, 2) : 0}
-            rx="3"
-            fill="#34D399"
-          />
+          <g key={i}>
+            <rect
+              x={x}
+              y={bottom - h}
+              width={barW}
+              height={v > 0 ? Math.max(h, 3) : 0}
+              rx="4"
+              fill="url(#dashBarGrad)"
+            />
+            {showValues && v > 0 && (
+              <text x={x + barW / 2} y={bottom - h - 5} textAnchor="middle" fontSize="10.5" fontWeight="600" fill="var(--reader-ink)">
+                {fmt(v)}
+              </text>
+            )}
+          </g>
         );
       })}
       {labels.map((d, i) =>
         i % labelEvery === 0 ? (
-          <text key={d} x={left + i * slot + slot / 2} y={bottom + 18} textAnchor="middle" fontSize="10" fill="#34D399">
+          <text
+            key={`${d}-${i}`}
+            x={left + i * slot + slot / 2}
+            y={bottom + 18}
+            textAnchor={i === 0 ? 'start' : i === labels.length - 1 ? 'end' : 'middle'}
+            fontSize="10"
+            fill="var(--reader-muted)"
+          >
             {d}
           </text>
         ) : null,
@@ -1069,9 +1110,14 @@ function ActivityTab({
   showAllBadges: boolean;
   onToggleBadges: () => void;
 }) {
+  const t = useT();
+  const locale = useUiLocale();
   const [rangeDays, setRangeDays] = useState<3 | 7 | 30>(3);
   const recentRef = useRef<HTMLElement | null>(null);
-  const recent = [...sessions].reverse();
+  const recent = useMemo(() => [...sessions].reverse(), [sessions]);
+  // v1.24: long histories render in batches of 20 (smoothness) —
+  // the full list is one tap away, nothing is hidden permanently.
+  const [visibleSessions, setVisibleSessions] = useState(20);
 
   // The days in the selected range (local dates, oldest first).
   const days = useMemo(() => {
@@ -1086,26 +1132,31 @@ function ActivityTab({
     () =>
       days.map((d) => {
         const [y, m, day] = d.split('-').map(Number);
-        return new Date(y, m - 1, day).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+        return formatDate(new Date(y, m - 1, day), { month: 'short', day: 'numeric' }, locale);
       }),
-    [days],
+    [days, locale],
   );
 
   // Per-day aggregates from the real sessions: minutes, distinct
   // mushaf pages (only takes that recorded a page), session count.
   const byDay = useMemo(() => {
-    const map = new Map<string, { minutes: number; pages: Set<number> }>();
+    const map = new Map<string, { minutes: number; pages: Set<string> }>();
     for (const s of sessions) {
       const day = localDateString(new Date(s.date));
-      const e = map.get(day) ?? { minutes: 0, pages: new Set<number>() };
+      const e = map.get(day) ?? { minutes: 0, pages: new Set<string>() };
       e.minutes += s.durationSec / 60;
-      if (typeof s.page === 'number') e.pages.add(s.page);
+      // Edition identity (v1.24 Phase 2): page 42 Madani and page 42
+      // Indo-Pak are different text — key on edition+page. Older
+      // records without an edition keep their own legacy bucket.
+      if (typeof s.page === 'number') e.pages.add(`${s.edition ?? 'legacy'}:${s.page}`);
       map.set(day, e);
     }
     return map;
   }, [sessions]);
   const pagesData = days.map((d) => byDay.get(d)?.pages.size ?? 0);
-  const minutesData = days.map((d) => Math.round(byDay.get(d)?.minutes ?? 0));
+  // Fractional minutes: rounding made a real 20-second take read as
+  // 0 minutes / no data (v1.24 Phase 2).
+  const minutesData = days.map((d) => Math.round((byDay.get(d)?.minutes ?? 0) * 10) / 10);
   const hasPagesData = pagesData.some((v) => v > 0);
   const hasMinutesData = minutesData.some((v) => v > 0);
 
@@ -1133,6 +1184,10 @@ function ActivityTab({
   }, []);
 
   // Achievements — the real badge results from the progress store.
+  const heatSessionDays = useMemo(() => {
+    const inWindow = new Set(heatWeeks.weeks.flat().filter((d) => d <= heatWeeks.todayStr));
+    return [...sessionDays].filter((d) => inWindow.has(d)).length;
+  }, [heatWeeks, sessionDays]);
   const badgeResults = useMemo(
     () => evaluateBadges(buildBadgeSnapshot(loadProgress(), { bestTestPct: loadBestTestPct() })),
     [],
@@ -1147,68 +1202,68 @@ function ActivityTab({
       <button
         type="button"
         onClick={() => recentRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
-        className="mt-3 flex w-full items-center justify-between rounded-2xl border border-[#E5E7EB] bg-white px-4 py-3 text-left shadow-[0_1px_3px_rgba(0,0,0,0.05)]"
+        className="dash-card dash-press mt-3 flex min-h-[68px] w-full items-center justify-between gap-3 px-4 py-3.5 text-left"
       >
-        <span>
-          <span className="block text-[16px] leading-snug" style={{ color: INK }}>
-            Session History
+        <span className="min-w-0">
+          <span className="block text-[13px] font-medium leading-snug" style={{ color: MUTED }}>
+            {t('set.sessionHistory')}
           </span>
-          <span className="block text-[18px] leading-snug" style={{ color: '#34D399' }}>
-            {sessions.length}
+          <span className="mt-0.5 block text-[22px] font-bold leading-none tabular-nums" style={{ color: ACTION }}>
+            {formatNumber(sessions.length, locale)}
           </span>
         </span>
-        <IconChevronRight className="h-6 w-6" />
+        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full" style={{ backgroundColor: 'var(--reader-mint)' }} aria-hidden="true"><IconChevronRight className="h-4 w-4" /></span>
       </button>
 
       {/* Achievements — the real badge results from the progress
           store. "See All" expands the full list of 20 badges with
           their progress; earned ones are marked. */}
-      <section className="mt-5">
-        <div className="flex items-baseline justify-between">
-          <h2 className="text-[17px] font-bold" style={{ color: INK }}>
-            Achievements
+      <section className="mt-7">
+        <div className="flex items-center justify-between">
+          <h2 className="dash-h2">
+            {t('rb.dash.achievements')}
           </h2>
           <button
             type="button"
             onClick={onToggleBadges}
             aria-expanded={showAllBadges}
-            className="text-[13px]"
-            style={{ color: MUTED }}
+            className="dash-press -me-2 flex min-h-[44px] items-center rounded-full px-2 text-[13px] font-semibold"
+            style={{ color: 'var(--t-accent-text)' }}
           >
-            {showAllBadges ? 'See Less' : 'See All'}
+            {showAllBadges ? t('common.seeLess') : t('rb.dash.seeAll')}
           </button>
         </div>
-        <p className="mt-1 text-[14px]" style={{ color: MUTED }}>
+        <p className="mt-1.5 text-[14px] leading-relaxed" style={{ color: MUTED }}>
           {earnedBadges.length === 0
-            ? 'No badges have been earned yet.'
-            : `${earnedBadges.length} of ${badgeResults.length} badges earned: ${earnedBadges.map((r) => r.badge.name).join(', ')}.`}
+            ? t('dash.noBadgesEarned')
+            : t('dash.badgesEarnedOf').replace('{n}', formatNumber(earnedBadges.length, locale)).replace('{total}', formatNumber(badgeResults.length, locale)).replace('{names}', earnedBadges.map((r) => t(r.badge.nameKey)).join(', '))}
         </p>
         {showAllBadges && (
           <div className="mt-2 flex flex-col gap-2">
             {badgeResults.map((r) => (
               <div
                 key={r.badge.id}
-                className="flex items-center gap-3 rounded-xl border border-[#E5E7EB] bg-white px-4 py-3 shadow-[0_1px_3px_rgba(0,0,0,0.05)]"
+                className="dash-card flex items-center gap-3.5 px-4 py-3.5"
               >
                 <span
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[15px] font-bold"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[15px] font-bold"
                   style={{
-                    backgroundColor: r.earned ? '#DCFCE7' : '#F3F4F6',
-                    color: r.earned ? '#16A34A' : '#9CA3AF',
+                    backgroundColor: r.earned ? 'var(--reader-mint)' : 'var(--t-chip-bg)',
+                    color: r.earned ? 'var(--t-accent-text)' : 'var(--reader-muted)',
                   }}
                   aria-hidden="true"
                 >
                   {r.earned ? '✓' : '○'}
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-semibold" style={{ color: INK }}>
-                    {r.badge.name}
+                  <span className="block text-[15px] font-semibold leading-snug" style={{ color: INK }}>
+                    {t(r.badge.nameKey)}
                   </span>
-                  <span className="block text-[12px] leading-snug" style={{ color: MUTED }}>
-                    {r.badge.description}
+                  <span className="mt-0.5 block text-[12px] leading-relaxed" style={{ color: MUTED }}>
+                    {t(r.badge.descKey).replace('{n}', formatNumber(r.badge.id === 'mem-half' ? 3118 : 6236, locale))}
                   </span>
                   {!r.earned && (
-                    <span className="block text-[12px]" style={{ color: MUTED }}>
+                    <span className="mt-0.5 block text-[12px] font-medium tabular-nums" style={{ color: MUTED }}>
                       {r.current} / {r.target}
                     </span>
                   )}
@@ -1221,13 +1276,13 @@ function ActivityTab({
 
       {/* Activity Tracker — a real 12-week heatmap: one cell per
           day (weeks run Fri–Thu, like the streak); a green cell is
-          a day a session was saved. Free, never a paywall. */}
-      <section className="mt-4">
-        <h2 className="text-[17px] font-bold" style={{ color: INK }}>
-          Activity Tracker
+          a day a session was saved. */}
+      <section className="mt-7">
+        <h2 className="dash-h2">
+          {t('rb.dash.activityTracker')}
         </h2>
-        <div className="mt-2 rounded-2xl border border-[#E5E7EB] bg-white p-3 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
-          <div className="flex gap-[3px]" role="img" aria-label={`Activity in the last 12 weeks: ${sessionDays.size} session days`}>
+        <div className="dash-card mt-3 p-4">
+          <div className="flex gap-[3px]" role="img" aria-label={t('dash.activity12Weeks').replace('{n}', formatNumber(heatSessionDays, locale))}>
             {heatWeeks.weeks.map((week, wi) => (
               <div key={wi} className="flex flex-1 flex-col gap-[3px]">
                 {week.map((d) => {
@@ -1237,10 +1292,11 @@ function ActivityTab({
                     <span
                       key={d}
                       title={d}
-                      className="aspect-square w-full rounded-[3px]"
+                      className="aspect-square w-full rounded-[4px]"
                       style={{
-                        backgroundColor: done ? '#22C55E' : future ? 'transparent' : '#EDEFF1',
-                        border: future ? '1px solid #F3F4F6' : 'none',
+                        backgroundColor: future ? 'transparent' : 'var(--t-chip-bg)',
+                        backgroundImage: done ? 'var(--cta-grad)' : 'none',
+                        border: future ? '1px solid var(--t-card-border)' : 'none',
                       }}
                     />
                   );
@@ -1248,10 +1304,10 @@ function ActivityTab({
               </div>
             ))}
           </div>
-          <p className="mt-2 text-[12px]" style={{ color: MUTED }}>
-            {sessionDays.size === 0
-              ? 'No sessions in the last 12 weeks yet.'
-              : `${sessionDays.size} session ${sessionDays.size === 1 ? 'day' : 'days'} in the last 12 weeks.`}
+          <p className="mt-3 text-[12px] leading-snug" style={{ color: MUTED }}>
+            {heatSessionDays === 0
+              ? t('dash.noSessions12Weeks')
+              : tPlural('dash.sessionDays12Weeks', heatSessionDays, locale)}
           </p>
         </div>
       </section>
@@ -1260,59 +1316,58 @@ function ActivityTab({
           day, from takes that recorded a page. Takes saved before
           the page was recorded (or coach sessions) carry no page
           and are honestly left out. */}
-      <section className="mt-5">
-        <div className="flex items-baseline justify-between">
-          <h2 className="text-[17px] font-bold" style={{ color: INK }}>
-            Pages
+      <section className="mt-7">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="dash-h2">
+            {t('rb.dash.pagesChart')}
           </h2>
           <select
             value={rangeDays}
             onChange={(e) => setRangeDays(Number(e.target.value) as 3 | 7 | 30)}
-            aria-label="Pages chart range"
-            className="rounded-lg border border-[#E5E7EB] bg-white px-2 py-1 text-[14px] outline-none"
+            aria-label={t('dash.pagesChartRange')}
+            className="min-h-[44px] rounded-full border border-hairline bg-card px-3 text-[13px] font-semibold outline-none"
             style={{ color: INK }}
           >
-            <option value={3}>Last 3 Days</option>
-            <option value={7}>Last 7 Days</option>
-            <option value={30}>Last 30 Days</option>
+            <option value={3}>{t('rb.dash.last3Days')}</option>
+            <option value={7}>{t('rb.dash.last7Days')}</option>
+            <option value={30}>{t('dash.last30Days')}</option>
           </select>
         </div>
-        <div className="mt-2 rounded-2xl border border-[#E5E7EB] bg-white p-2 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
+        <div className="dash-card mt-3 p-3">
           {hasPagesData ? (
-            <BarChart values={pagesData} labels={dayLabels} unit="Pages" />
+            <BarChart values={pagesData} labels={dayLabels} unit={t('rb.dash.pagesChart')} />
           ) : (
-            <p className="px-2 py-6 text-[14px] leading-snug" style={{ color: MUTED }}>
-              No pages recorded yet in this range. Recite with the mic in the reader — each take records its
-              mushaf page here.
+            <p className="px-2 py-6 text-center text-[14px] leading-relaxed" style={{ color: MUTED }}>
+              {t('dash.noPagesRange')}
             </p>
           )}
         </div>
       </section>
 
       {/* Engagement chart — real: minutes practised per day. */}
-      <section className="mt-5">
-        <div className="flex items-baseline justify-between">
-          <h2 className="text-[17px] font-bold" style={{ color: INK }}>
-            Engagement
+      <section className="mt-7">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="dash-h2">
+            {t('dash.engagement')}
           </h2>
           <select
             value={rangeDays}
             onChange={(e) => setRangeDays(Number(e.target.value) as 3 | 7 | 30)}
-            aria-label="Engagement chart range"
-            className="rounded-lg border border-[#E5E7EB] bg-white px-2 py-1 text-[14px] outline-none"
+            aria-label={t('dash.engagementChartRange')}
+            className="min-h-[44px] rounded-full border border-hairline bg-card px-3 text-[13px] font-semibold outline-none"
             style={{ color: INK }}
           >
-            <option value={3}>Last 3 Days</option>
-            <option value={7}>Last 7 Days</option>
-            <option value={30}>Last 30 Days</option>
+            <option value={3}>{t('rb.dash.last3Days')}</option>
+            <option value={7}>{t('rb.dash.last7Days')}</option>
+            <option value={30}>{t('dash.last30Days')}</option>
           </select>
         </div>
-        <div className="mt-2 rounded-2xl border border-[#E5E7EB] bg-white p-2 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
+        <div className="dash-card mt-3 p-3">
           {hasMinutesData ? (
-            <BarChart values={minutesData} labels={dayLabels} unit="Minutes" />
+            <BarChart values={minutesData} labels={dayLabels} unit={t('common.minutesTitle')} />
           ) : (
-            <p className="px-2 py-6 text-[14px] leading-snug" style={{ color: MUTED }}>
-              No minutes recorded yet in this range. Recite with the mic in the reader to record practice time.
+            <p className="px-2 py-6 text-center text-[14px] leading-relaxed" style={{ color: MUTED }}>
+              {t('dash.noMinutesRange')}
             </p>
           )}
         </div>
@@ -1320,34 +1375,47 @@ function ActivityTab({
 
       {/* Recent Sessions — Phase 4: the saved sessions, newest first.
           The Session History button above scrolls here. */}
-      <section ref={recentRef} className="mt-5 scroll-mt-2">
-        <h2 className="text-[17px] font-bold" style={{ color: INK }}>
-          Recent Sessions
+      <section ref={recentRef} className="mt-7 scroll-mt-2">
+        <h2 className="dash-h2">
+          {t('dash.recentSessions')}
         </h2>
         {recent.length === 0 ? (
-          <p className="mt-2 text-[14px] leading-snug" style={{ color: MUTED }}>
-            No sessions yet. Tap the mic in the reader and recite to record your first session.
+          <p className="dash-empty mt-3 px-4 py-4 text-[14px] leading-relaxed" style={{ color: MUTED }}>
+            {t('dash.noSessionsYet')}
           </p>
         ) : (
-          <div className="mt-2 flex flex-col gap-2">
-            {recent.map((s) => (
+          <div className="mt-3 flex flex-col gap-2">
+            {recent.slice(0, visibleSessions).map((s) => (
               <div
                 key={s.id}
-                className="rounded-xl border border-[#E5E7EB] bg-white px-4 py-3 shadow-[0_1px_3px_rgba(0,0,0,0.05)]"
+                className="dash-card px-4 py-3.5"
               >
-                <div className="flex items-baseline justify-between gap-2">
-                  <span className="text-[14px] font-semibold" style={{ color: INK }}>
-                    {formatSessionWhen(s.date)}
+                <div className="flex items-center justify-between gap-2">
+                  <span className="min-w-0 text-[14px] font-semibold leading-snug" style={{ color: INK }}>
+                    {formatSessionWhen(s.date, locale)}
                   </span>
-                  <span className="text-[13px] font-semibold" style={{ color: '#16A34A' }}>
-                    {Math.round(s.accuracy)}% Accuracy
+                  <span className="shrink-0 rounded-full px-2.5 py-1 text-[12px] font-bold tabular-nums" style={{ backgroundColor: 'var(--reader-mint)', color: 'var(--t-accent-text)' }}>
+                    {t('dash.accuracyPct').replace('{n}', formatNumber(Math.round(s.accuracy), locale))}
                   </span>
                 </div>
-                <p className="mt-0.5 text-[13px]" style={{ color: MUTED }}>
-                  {s.surah ?? s.range} · {formatSessionDuration(s.durationSec)}
+                <p className="mt-1 text-[13px] leading-snug tabular-nums" style={{ color: MUTED }}>
+                  {s.range} · {formatSessionDuration(s.durationSec, locale)}
+                  {s.complete === false && typeof s.reachedWords === 'number' && typeof s.totalWords === 'number'
+                    ? ` · ${t('dash.partialTake').replace('{reached}', formatNumber(s.reachedWords, locale)).replace('{total}', formatNumber(s.totalWords, locale))}`
+                    : ''}
                 </p>
               </div>
             ))}
+            {recent.length > visibleSessions && (
+              <button
+                type="button"
+                onClick={() => setVisibleSessions((n) => n + 20)}
+                className="dash-press min-h-[48px] rounded-full border border-hairline bg-card px-4 text-[14px] font-semibold"
+                style={{ color: INK }}
+              >
+                {t('rb.dash.showMoreN').replace('{n}', formatNumber(recent.length - visibleSessions, locale))}
+              </button>
+            )}
           </div>
         )}
       </section>
@@ -1376,7 +1444,7 @@ type GlobalRow = {
 };
 
 /* Create / Join group modal — a small bottom sheet over the
- * dashboard. Create: a name + your name (Al-Fatihah, 10 ayahs, 7
+ * dashboard. Create: a name + your name (Al-Fatihah, 7 ayahs, 7
  * days — the same defaults as the challenges page). Join: a pasted
  * code + your name. */
 function GroupModal({
@@ -1390,6 +1458,7 @@ function GroupModal({
   onCreate: (name: string, myName: string) => void;
   onJoin: (code: string, myName: string) => void;
 }) {
+  const t = useT();
   const [name, setName] = useState('');
   const [code, setCode] = useState('');
   const [myName, setMyName] = useState('');
@@ -1399,6 +1468,11 @@ function GroupModal({
     if (mode === 'create') onCreate(name.trim(), myName.trim());
     else onJoin(code.trim(), myName.trim());
   };
+  // v1.8 (item 6): mounted only while open — Back closes it first.
+  useModalBackHandler(true, () => {
+    onClose();
+    return true;
+  });
   return (
     <div
       className="absolute inset-0 z-[85] flex items-end justify-center bg-black/40"
@@ -1406,18 +1480,19 @@ function GroupModal({
       role="presentation"
     >
       <div
-        className="w-full rounded-t-3xl bg-white p-5 pb-8 shadow-xl"
+        className="dash-sheet safe-pb-8 w-full p-5 shadow-xl"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
-        aria-label={mode === 'create' ? 'Create a group' : 'Join a group'}
+        aria-label={mode === 'create' ? t('dash.createGroup') : t('dash.joinGroup')}
       >
-        <h2 className="text-[18px] font-bold" style={{ color: INK }}>
-          {mode === 'create' ? 'Create a Group' : 'Join a Group'}
+        <span className="mx-auto mb-4 block h-1 w-10 rounded-full" style={{ backgroundColor: 'var(--t-card-border)' }} aria-hidden="true" />
+        <h2 className="text-[18px] font-bold leading-tight tracking-[-0.015em]" style={{ color: INK }}>
+          {mode === 'create' ? t('dash.createGroup') : t('dash.joinGroup')}
         </h2>
-        <p className="mt-1 text-[13px] leading-snug" style={{ color: MUTED }}>
+        <p className="mt-1.5 text-[13px] leading-relaxed" style={{ color: MUTED }}>
           {mode === 'create'
-            ? 'A group for Al-Fatihah — 10 ayahs in 7 days. Share its code and your family and friends can join from their own devices.'
-            : 'Paste the group code you were given. The group is stored on this device only.'}
+            ? t('dash.createGroupNote')
+            : t('dash.joinGroupNote')}
         </p>
         {mode === 'create' ? (
           <input
@@ -1427,9 +1502,9 @@ function GroupModal({
             onKeyDown={(e) => {
               if (e.key === 'Enter') save();
             }}
-            placeholder="Group name"
-            aria-label="Group name"
-            className="mt-4 h-12 w-full rounded-xl border border-[#D1D5DB] px-4 text-[15px] outline-none focus:border-[#16A34A]"
+            placeholder={t('dash.groupName')}
+            aria-label={t('dash.groupName')}
+            className="dash-input mt-4 h-[52px] w-full px-4 text-[15px] outline-none"
           />
         ) : (
           <input
@@ -1439,9 +1514,9 @@ function GroupModal({
             onKeyDown={(e) => {
               if (e.key === 'Enter') save();
             }}
-            placeholder="Group code, e.g. HIFZ-7K2Q"
-            aria-label="Group code"
-            className="mt-4 h-12 w-full rounded-xl border border-[#D1D5DB] px-4 text-[15px] outline-none focus:border-[#16A34A]"
+            placeholder={t('dash.groupCodePlaceholder')}
+            aria-label={t('dash.groupCode')}
+            className="dash-input mt-4 h-[52px] w-full px-4 text-[15px] outline-none"
           />
         )}
         <input
@@ -1450,27 +1525,26 @@ function GroupModal({
           onKeyDown={(e) => {
             if (e.key === 'Enter') save();
           }}
-          placeholder="Your name in the group"
-          aria-label="Your name in the group"
-          className="mt-2 h-12 w-full rounded-xl border border-[#D1D5DB] px-4 text-[15px] outline-none focus:border-[#16A34A]"
+          placeholder={t('dash.yourNameInGroup')}
+          aria-label={t('dash.yourNameInGroup')}
+          className="dash-input mt-2.5 h-[52px] w-full px-4 text-[15px] outline-none"
         />
         <div className="mt-4 flex gap-2">
           <button
             type="button"
             onClick={onClose}
-            className="h-11 flex-1 rounded-full border border-[#D1D5DB] text-[15px] font-semibold"
+            className="dash-press h-12 flex-1 rounded-full border border-hairline bg-card text-[15px] font-semibold"
             style={{ color: INK }}
           >
-            Cancel
+            {t('common.cancel')}
           </button>
           <button
             type="button"
             disabled={!primary}
             onClick={save}
-            className="h-11 flex-1 rounded-full text-[15px] font-bold text-white disabled:opacity-40"
-            style={{ backgroundColor: '#16A34A' }}
+            className="dash-press h-12 flex-1 rounded-full bg-[#15803D] text-[15px] font-bold text-white disabled:opacity-40"
           >
-            {mode === 'create' ? 'Create Group' : 'Join Group'}
+            {mode === 'create' ? t('dash.createGroupBtn') : t('dash.joinGroupBtn')}
           </button>
         </div>
       </div>
@@ -1479,24 +1553,36 @@ function GroupModal({
 }
 
 function CommunityTab() {
+  const t = useT();
+  const locale = useUiLocale();
   const [mode, setMode] = useState<'Engagement' | 'Completions'>('Engagement');
   const [rows, setRows] = useState<GlobalRow[]>([]);
+  const [boardState, setBoardState] = useState<'loading' | 'ready' | 'unavailable'>('loading');
   const [updatedAt, setUpdatedAt] = useState<Date | null>(null);
   const [showAll, setShowAll] = useState(false);
   const [groups, setGroups] = useState<GroupChallenge[]>(() => loadChallenges());
   const [groupModal, setGroupModal] = useState<'create' | 'join' | null>(null);
   const [groupMsg, setGroupMsg] = useState<string | null>(null);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
+  const [boardAttempt, setBoardAttempt] = useState(0);
 
-  // The real global board, fetched when the tab renders.
+  // The real global board, fetched when the tab renders (and on Retry).
   useEffect(() => {
+    setBoardState('loading');
     let alive = true;
     (async () => {
       try {
         const sb = getSupabase();
-        if (!sb) return;
+        if (!sb) {
+          if (alive) setBoardState('unavailable');
+          return;
+        }
         const { data, error } = await sb.rpc('global_leaderboard', { p_limit: 50 });
-        if (!alive || error || !Array.isArray(data)) return;
+        if (!alive) return;
+        if (error || !Array.isArray(data)) {
+          setBoardState('unavailable');
+          return;
+        }
         const parsed: GlobalRow[] = [];
         for (const r of data as unknown[]) {
           if (typeof r !== 'object' || r === null) continue;
@@ -1511,14 +1597,16 @@ function CommunityTab() {
         }
         setRows(parsed);
         setUpdatedAt(new Date());
+        setBoardState('ready');
       } catch {
-        /* offline — the board stays empty, never fake */
+        /* offline — explained in the UI, never fake rows */
+        if (alive) setBoardState('unavailable');
       }
     })();
     return () => {
       alive = false;
     };
-  }, []);
+  }, [boardAttempt]);
 
   // Engagement = current streak; Completions = memorised ayahs.
   const sorted = [...rows].sort((a, b) =>
@@ -1531,16 +1619,16 @@ function CommunityTab() {
     setGroups(next);
   };
   const createGroup = (name: string, myName: string) => {
-    const c = createChallenge({ name, surah: ALL_SURAHS[0], targetAyahs: 10, days: 7, myName });
+    const c = createChallenge({ name, surah: ALL_SURAHS[0], targetAyahs: ALL_SURAHS[0].ayahCount, days: 7, myName });
     persistGroups([c, ...groups]);
     setGroupModal(null);
-    setGroupMsg(`Group created — share the code ${c.code} with your family and friends.`);
+    setGroupMsg(t('dash.groupCreatedMsg').replace('{code}', c.code));
   };
   const joinGroup = (code: string, myName: string) => {
     const clean = code.trim().toUpperCase();
     if (!clean) return;
     if (groups.some((g) => g.code === clean)) {
-      setGroupMsg(`${clean} is already on this device.`);
+      setGroupMsg(t('dash.groupAlreadyMsg').replace('{code}', clean));
       setGroupModal(null);
       return;
     }
@@ -1548,22 +1636,22 @@ function CommunityTab() {
     const c: GroupChallenge = {
       id: `${Date.now().toString(36)}-${Math.floor(Math.random() * 1e6).toString(36)}`,
       code: clean,
-      name: `${ALL_SURAHS[0].name} challenge`,
+      name: t('dash.challengeNameOf').replace('{name}', ALL_SURAHS[0].name),
       surahId: ALL_SURAHS[0].id,
       surahName: ALL_SURAHS[0].name,
-      targetAyahs: 10,
+      targetAyahs: ALL_SURAHS[0].ayahCount,
       days: 7,
       createdAt: now.toISOString(),
       endsAt: new Date(now.getTime() + 7 * 86400000).toISOString(),
-      members: [{ name: myName.trim() || 'Me', ayahs: 0, updatedAt: now.toISOString(), mine: true }],
+      members: [{ name: myName.trim() || t('common.me'), ayahs: 0, updatedAt: now.toISOString(), mine: true }],
     };
     persistGroups([c, ...groups]);
     setGroupModal(null);
-    setGroupMsg(`Joined ${clean}. Groups live only on this device.`);
+    setGroupMsg(t('dash.joinedGroupMsg').replace('{code}', clean));
   };
   const leaveGroup = (id: string) => {
     persistGroups(groups.filter((g) => g.id !== id));
-    setGroupMsg('You left the group. Your copy on this device is removed; the group continues without you.');
+    setGroupMsg(t('dash.leftGroupMsg'));
   };
   const copyShareLink = async (c: GroupChallenge) => {
     const link = shareLink(c, window.location.origin);
@@ -1572,49 +1660,49 @@ function CommunityTab() {
       setCopiedCode(c.code);
       window.setTimeout(() => setCopiedCode((v) => (v === c.code ? null : v)), 2000);
     } catch {
-      setGroupMsg(`Share link: ${link}`);
+      setGroupMsg(t('dash.shareLinkMsg').replace('{link}', link));
     }
   };
 
   return (
     <>
       {/* My Groups — the real local groups. */}
-      <h2 className="mt-4 text-[20px] font-bold" style={{ color: INK }}>
-        My Groups
+      <h2 className="dash-h2 mt-4">
+        {t('rb.dash.myGroups')}
       </h2>
+      <p className="mt-1.5 text-[13px] leading-relaxed" style={{ color: MUTED }}>
+        {t('dash.communityKindsNote')}
+      </p>
       {groupMsg && (
-        <p role="status" className="mt-2 rounded-xl border border-[#E5E7EB] bg-white px-4 py-3 text-sm font-semibold text-[#1FA36B]">
+        <p role="status" className="dash-card mt-3 px-4 py-3.5 text-[14px] font-semibold leading-relaxed" style={{ color: 'var(--t-accent-text)' }}>
           {groupMsg}
         </p>
       )}
-      <section className="mt-2 flex flex-col items-center rounded-2xl border border-[#E5E7EB] bg-white px-5 py-5 text-center shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
+      <section className="dash-card mt-3 flex flex-col items-center px-5 py-6 text-center" style={{ borderRadius: 20 }}>
         <IconNetwork />
-        <p dir="rtl" lang="ar" className="font-quran mt-3 text-[16px] leading-relaxed" style={{ color: INK }}>
+        <p dir="rtl" lang="ar" className="font-quran mt-4 text-[17px] leading-[1.9]" style={{ color: INK }}>
           وَفِي ذَٰلِكَ فَلْيَتَنَافَسِ الْمُتَنَافِسُونَ (سورة المطففين: ٢٦)
         </p>
-        <p className="mt-2 text-[15px] leading-snug" style={{ color: INK }}>
-          &quot;And in that let the competitors compete.&quot; (Quran Al-Mutaffifin:26)
+        <p className="mt-2 max-w-[42ch] text-[15px] font-medium leading-relaxed" style={{ color: INK }}>
+          {t('dash.competitorsQuote')}
         </p>
-        <p className="mt-3 text-[13px] leading-relaxed" style={{ color: MUTED }}>
-          Join or start a group and compete with your family and friends to see who reads the most on the
-          leaderboard. Enjoy the motivation and rewards of reading together! Your groups live only on this
-          device.
+        <p className="mt-3 max-w-[52ch] text-[13px] leading-[1.65]" style={{ color: MUTED }}>
+          {t('dash.groupsIntro')}
         </p>
         <button
           type="button"
           onClick={() => setGroupModal('join')}
-          className="mt-4 h-11 w-[220px] rounded-full border border-[#111827] text-[14px] font-semibold tracking-wide"
+          className="dash-press mt-5 min-h-[48px] w-full max-w-[260px] rounded-full border border-hairline bg-card px-5 text-[14px] font-bold tracking-[0.04em]"
           style={{ color: INK }}
         >
-          JOIN A GROUP
+          {t('dash.joinAGroup')}
         </button>
         <button
           type="button"
           onClick={() => setGroupModal('create')}
-          className="mt-2.5 h-11 w-[220px] rounded-full border border-[#111827] text-[14px] font-semibold tracking-wide"
-          style={{ color: INK }}
+          className="dash-press mt-2.5 min-h-[48px] w-full max-w-[260px] rounded-full bg-[#15803D] px-5 text-[14px] font-bold tracking-[0.04em] text-white"
         >
-          CREATE A GROUP
+          {t('dash.createAGroup')}
         </button>
       </section>
 
@@ -1625,36 +1713,40 @@ function CommunityTab() {
             return (
               <div
                 key={g.id}
-                className="rounded-xl border border-[#E5E7EB] bg-white px-4 py-3 shadow-[0_1px_3px_rgba(0,0,0,0.05)]"
+                className="dash-card px-4 py-3.5"
               >
-                <div className="flex items-baseline justify-between gap-2">
-                  <span className="min-w-0 flex-1 truncate text-[15px] font-semibold" style={{ color: INK }}>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="min-w-0 flex-1 truncate text-[15px] font-semibold leading-snug" style={{ color: INK }}>
                     {g.name}
                   </span>
-                  <span className="shrink-0 text-[12px] font-bold" style={{ color: GREEN }}>
+                  <span className="shrink-0 rounded-full px-2.5 py-1 text-[12px] font-bold tracking-[0.04em]" style={{ backgroundColor: 'var(--gold-wash)', color: 'var(--gold-text)' }}>
                     {g.code}
                   </span>
                 </div>
-                <p className="mt-0.5 text-[12px]" style={{ color: MUTED }}>
-                  {g.surahName} · {g.targetAyahs} ayahs · {daysLeft(g)} days left · {g.members.length}{' '}
-                  {g.members.length === 1 ? 'member' : 'members'} · {p.done}/{p.goal} ayahs ({p.pct}%)
+                <p className="mt-1 text-[12px] leading-relaxed tabular-nums" style={{ color: MUTED }}>
+                  {t('dash.groupMeta')
+                    .replace('{surah}', g.surahName)
+                    .replace('{target}', formatNumber(g.targetAyahs, locale))
+                    .replace('{days}', formatNumber(daysLeft(g), locale))
+                    .replace('{members}', tPlural('dash.memberCount', g.members.length, locale))
+                    .replace('{done}', formatNumber(p.done, locale))
+                    .replace('{goal}', formatNumber(p.goal, locale))
+                    .replace('{pct}', formatNumber(p.pct, locale))}
                 </p>
-                <div className="mt-2 flex gap-2">
+                <div className="mt-3 flex gap-2">
                   <button
                     type="button"
                     onClick={() => void copyShareLink(g)}
-                    className="rounded-full border border-[#D1D5DB] px-3 py-1 text-[12px] font-semibold"
-                    style={{ color: INK }}
+                    className="dash-chip-btn"
                   >
-                    {copiedCode === g.code ? 'Link copied!' : 'Copy share link'}
+                    {copiedCode === g.code ? t('dash.linkCopied') : t('chal.copyLink')}
                   </button>
                   <button
                     type="button"
                     onClick={() => leaveGroup(g.id)}
-                    className="rounded-full border border-[#FECACA] px-3 py-1 text-[12px] font-semibold"
-                    style={{ color: '#DC2626' }}
+                    className="dash-chip-btn dash-chip-btn-danger"
                   >
-                    Leave
+                    {t('chal.leaveYes')}
                   </button>
                 </div>
               </div>
@@ -1664,22 +1756,24 @@ function CommunityTab() {
       )}
 
       {/* Global Group Leaderboard — the real opted-in members. */}
-      <section className="mt-5">
-        <h2 className="text-[20px] font-bold" style={{ color: INK }}>
-          Global Group Leaderboard
+      <section className="mt-7">
+        <h2 className="dash-h2">
+          {t('dash.globalLeaderboard')}
         </h2>
-        <p className="mt-1 text-[11px]" style={{ color: MUTED }}>
+        <p className="mt-1.5 text-[12px] leading-relaxed" style={{ color: MUTED }}>
           <span className="font-bold" style={{ color: INK }}>
-            Last updated:
+            {t('dash.lastUpdated')}
           </span>{' '}
           {updatedAt
-            ? `${updatedAt.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}, ${updatedAt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })} (local time)`
-            : 'Not loaded yet'}
+            ? t('dash.localTime')
+                .replace('{date}', formatDate(updatedAt, { weekday: 'long', month: 'long', day: 'numeric' }, locale))
+                .replace('{time}', formatTime(updatedAt, { hour: 'numeric', minute: '2-digit' }, locale))
+            : t('dash.notLoadedYet')}
         </p>
 
         {/* Engagement / Completions toggle — a real sort: streak
             vs memorised ayahs. */}
-        <div className="mt-3 flex gap-2" role="tablist" aria-label="Leaderboard metric">
+        <div className="dash-segment mt-4" role="tablist" aria-label={t('dash.leaderboardMetric')}>
           {(['Engagement', 'Completions'] as const).map((m) => (
             <button
               key={m}
@@ -1687,44 +1781,59 @@ function CommunityTab() {
               role="tab"
               aria-selected={mode === m}
               onClick={() => setMode(m)}
-              className={`rounded-full px-4 py-2 text-[14px] font-semibold ${
-                mode === m ? 'border border-[#E5E7EB] bg-white shadow-sm' : 'bg-[#F3F4F6]'
-              }`}
-              style={{ color: mode === m ? INK : MUTED }}
+              className="dash-press"
             >
-              {m}
+              {m === 'Engagement' ? t('dash.engagement') : t('dash.completions')}
             </button>
           ))}
         </div>
 
-        {rows.length === 0 ? (
-          <p className="mt-3 rounded-xl border border-[#E5E7EB] bg-white px-4 py-4 text-[14px] leading-snug shadow-[0_1px_3px_rgba(0,0,0,0.05)]" style={{ color: MUTED }}>
-            No one on the board yet — members appear here when they choose to appear in Settings → Privacy.
+        {boardState === 'loading' ? (
+          <p role="status" className="dash-empty mt-3 px-4 py-4 text-[14px] leading-relaxed" style={{ color: MUTED }}>
+            {t('dash.boardLoading')}
+          </p>
+        ) : boardState === 'unavailable' ? (
+          <div className="dash-empty mt-3 px-4 py-4">
+            <p role="status" className="text-[14px] leading-relaxed" style={{ color: MUTED }}>
+              {t('dash.boardUnavailable')}
+            </p>
+            <button
+              type="button"
+              onClick={() => setBoardAttempt((n) => n + 1)}
+              className="dash-press mt-3 min-h-[48px] rounded-full border border-hairline bg-card px-5 text-[14px] font-semibold"
+              style={{ color: INK }}
+            >
+              {t('common.retry')}
+            </button>
+          </div>
+        ) : rows.length === 0 ? (
+          <p className="dash-empty mt-3 px-4 py-4 text-[14px] leading-relaxed" style={{ color: MUTED }}>
+            {t('dash.noOneOnBoard')}
           </p>
         ) : (
           <>
             <div className="mt-3">
-              <div className="flex items-center border-b border-[#E5E7EB] pb-1.5 text-[12px]" style={{ color: MUTED }}>
-                <span className="w-8 shrink-0 text-center">Pos</span>
-                <span className="min-w-0 flex-1">Name</span>
+              <div className="flex items-center border-b border-hairline pb-2 text-[11px] font-bold uppercase tracking-[0.06em]" style={{ color: MUTED }}>
+                <span className="w-8 shrink-0 text-center">{t('dash.pos')}</span>
+                <span className="min-w-0 flex-1">{t('common.name')}</span>
                 <span className="w-[80px] shrink-0 text-right">
-                  {mode === 'Engagement' ? 'Streak' : 'Memorised'}
+                  {mode === 'Engagement' ? t('dash.streak') : t('dash.memorised')}
                 </span>
               </div>
               {shown.map((r, i) => (
-                <div key={r.displayName} className="flex items-center border-b border-[#F3F4F6] py-2.5">
+                <div key={`${r.displayName}-${i}`} className="flex min-h-[52px] items-center border-b border-hairline py-2">
                   <span className="w-8 shrink-0 text-center text-[15px]" style={{ color: INK }}>
-                    {i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : String(i + 1)}
+                    <span className={`inline-flex h-7 w-7 items-center justify-center rounded-full text-[12px] font-bold tabular-nums ${i < 3 ? 'bg-[#FFB800] text-[#102E26]' : 'bg-chip text-muted'}`}>{formatNumber(i + 1, locale)}</span>
                   </span>
                   {/* dir="ltr" keeps Arabic names left-aligned at the
                       start of the Name column. */}
-                  <span className="min-w-0 flex-1 truncate text-[13px]" style={{ color: INK }} dir="ltr">
+                  <span className="min-w-0 flex-1 truncate text-[14px] font-medium" style={{ color: INK }} dir="ltr">
                     {r.displayName}
                   </span>
-                  <span className="w-[80px] shrink-0 text-right text-[14px]" style={{ color: INK }}>
-                    {mode === 'Engagement' ? r.currentStreak : r.memorisedAyahs}{' '}
+                  <span className="w-[80px] shrink-0 text-right text-[15px] font-semibold tabular-nums" style={{ color: INK }}>
+                    {formatNumber(mode === 'Engagement' ? r.currentStreak : r.memorisedAyahs, locale)}{' '}
                     <span className="text-[10px]" style={{ color: MUTED }}>
-                      {mode === 'Engagement' ? 'DAYS' : 'AYAHS'}
+                      {mode === 'Engagement' ? t('dash.daysCaps') : t('dash.ayahsCaps')}
                     </span>
                   </span>
                 </div>
@@ -1735,10 +1844,10 @@ function CommunityTab() {
               <button
                 type="button"
                 onClick={() => setShowAll((v) => !v)}
-                className="mt-4 flex h-11 w-full items-center justify-center rounded-xl border border-[#E5E7EB] bg-white text-[13px] font-bold tracking-wide shadow-[0_1px_3px_rgba(0,0,0,0.05)]"
+                className="dash-card dash-press mt-4 flex min-h-[48px] w-full items-center justify-center px-4 text-[13px] font-bold tracking-[0.04em]"
                 style={{ color: INK }}
               >
-                {showAll ? 'Show Less' : `View Full Leaderboard (${sorted.length})`}
+                {showAll ? t('dash.showLess') : t('dash.viewFullLeaderboard').replace('{n}', formatNumber(sorted.length, locale))}
               </button>
             )}
           </>
@@ -1761,7 +1870,13 @@ function CommunityTab() {
 /*  Overlay                                                            */
 /* ---------------------------------------------------------------- */
 
-const TABS = ['Dashboard', 'Goals', 'Memorization', 'Activity', 'Community'];
+const TABS: { id: string; key: string }[] = [
+  { id: 'Dashboard', key: 'rb.dash.tabDashboard' },
+  { id: 'Goals', key: 'rb.dash.tabGoals' },
+  { id: 'Memorization', key: 'rb.dash.tabMemorization' },
+  { id: 'Activity', key: 'rb.dash.tabActivity' },
+  { id: 'Community', key: 'rb.dash.tabCommunity' },
+];
 
 export default function ReaderDashboard({
   open,
@@ -1781,7 +1896,6 @@ export default function ReaderDashboard({
   // Badges "See All" expansion, lifted from ActivityTab (2026-11-30):
   // the header back button unwinds it, and it lives up here.
   const [showAllBadges, setShowAllBadges] = useState(false);
-  const scrollerRef = useRef<HTMLDivElement | null>(null);
   // Greeting name: null = guest with no name stored ("Salam!").
   const [displayName, setDisplayName] = useState<string | null>(null);
   // Alive pass: the profile icon opens a real account card.
@@ -1796,6 +1910,9 @@ export default function ReaderDashboard({
   const [mistakeSummary, setMistakeSummary] = useState<{ total: number; uncorrected: number } | null>(null);
   const [goalModalOpen, setGoalModalOpen] = useState(false);
   const [goalModalAction, setGoalModalAction] = useState<GoalAction>('Memorize');
+  const t = useT();
+  const uiLocale = useUiLocale();
+  const tabTopsRef = useRef<Record<string, number>>({});
 
   // Phase 4: reload sessions/goals/streak whenever the Dashboard
   // opens, so a session or goal saved since the last visit shows up
@@ -1852,8 +1969,7 @@ export default function ReaderDashboard({
       setRendered(true);
       setTab('Dashboard');
       setShowAllBadges(false);
-      const raf = requestAnimationFrame(() => requestAnimationFrame(() => setShown(true)));
-      return () => cancelAnimationFrame(raf);
+      return afterPaint(() => setShown(true));
     }
     setShown(false);
     const timer = window.setTimeout(() => setRendered(false), 200);
@@ -1866,12 +1982,51 @@ export default function ReaderDashboard({
   // Dashboard tab would spend a press collapsing an invisible list).
   useEffect(() => {
     if (tab !== 'Activity') setShowAllBadges(false);
+    // Keep the active tab fully visible in the scrolling tab bar
+    // (Community was clipped at phone width, v1.24 Phase 2).
+    document
+      .querySelector(`[data-dash-tab="${tab}"]`)
+      ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [tab]);
 
-  // Switching tabs scrolls the content back to the top.
+  // Exact features-list position (v1.13): save on scroll/feature tap,
+  // restore the same pixel position on return, retrying while layout
+  // settles and never letting a clamped restore overwrite the save.
+  const {
+    ref: scrollerRef,
+    onScroll: saveDashboardScroll,
+    save: saveDashboardScrollNow,
+  } = useExactScrollRestore(DASHBOARD_SCROLL_KEY, rendered && tab === 'Dashboard');
+
+  // Per-tab scroll memory (v1.28 adoption 9): each tab remembers
+  // its own position; Dashboard keeps its exact-scroll-restore
+  // through the hook above. Switching saves the outgoing tab's
+  // top first, so no tab resets another.
+  const selectTab = useCallback(
+    (next: string) => {
+      if (scrollerRef.current) tabTopsRef.current[tab] = scrollerRef.current.scrollTop;
+      setTab(next);
+    },
+    [tab],
+  );
   useEffect(() => {
-    scrollerRef.current?.scrollTo({ top: 0, behavior: 'instant' });
-  }, [tab]);
+    if (tab !== 'Dashboard') {
+      const top = tabTopsRef.current[tab] ?? 0;
+      requestAnimationFrame(() => {
+        scrollerRef.current?.scrollTo({ top, behavior: 'instant' });
+      });
+    }
+  }, [tab, scrollerRef]);
+  const onTabKeyDown = (e: React.KeyboardEvent) => {
+    const current = TABS.findIndex((tb) => tb.id === tab);
+    const next = nextTabIndex(e.key, current, TABS.length, isRtlLocale(uiLocale));
+    if (next === null) return;
+    e.preventDefault();
+    selectTab(TABS[next].id);
+    requestAnimationFrame(() => {
+      document.querySelector<HTMLElement>(`[data-dash-tab="${TABS[next].id}"]`)?.focus();
+    });
+  };
 
   // Greeting name, resolved whenever the Dashboard opens. Signed-in:
   // the Supabase profile display_name, else the email's local part.
@@ -1892,7 +2047,9 @@ export default function ReaderDashboard({
       setSignedIn(false);
       return;
     }
-    void sb.auth.getSession().then(async ({ data: { session } }) => {
+    void sb.auth
+      .getSession()
+      .then(async ({ data: { session } }) => {
       if (!alive) return;
       const user = session?.user;
       if (!user) {
@@ -1913,20 +2070,44 @@ export default function ReaderDashboard({
       } catch {
         if (alive) setDisplayName(fallback);
       }
-    });
+      })
+      .catch(() => {
+        // Session-load failure falls back to guest display
+        // instead of hanging (v1.28 adoption 9).
+        if (!alive) return;
+        setSignedIn(false);
+        setDisplayName(guestName);
+      });
     return () => {
       alive = false;
     };
   }, [open ]);
+
+  // v1.8 (item 6): system Back unwinds ONE level, mirroring the
+  // on-screen back — account card, then badges/tab, then (false)
+  // the reader closes the whole overlay. The goal/community
+  // modals register above this and close before it is consulted.
+  useModalBackHandler(open, () => {
+    if (accountOpen) {
+      setAccountOpen(false);
+      return true;
+    }
+    if (showAllBadges || tab !== 'Dashboard') {
+      setShowAllBadges(false);
+      setTab('Dashboard');
+      return true;
+    }
+    return false;
+  });
 
   if (!rendered) return null;
 
   return (
     <div
       role="dialog"
-      aria-label="Dashboard"
-      className="absolute inset-0 z-[70] flex flex-col transition-opacity duration-200"
-      style={{ backgroundColor: 'var(--reader-bg)', opacity: shown ? 1 : 0 }}
+      aria-label={t('rb.dash.tabDashboard')}
+      className="dash-root absolute inset-0 z-[70] flex flex-col transition-opacity duration-200"
+      style={{ opacity: shown ? 1 : 0 }}
     >
       {/* Header: back button left, logo centre, profile + gear right.
           Stays fixed while the content below scrolls. Back unwinds
@@ -1936,10 +2117,10 @@ export default function ReaderDashboard({
           modal and the Community create/join sheet cover this button
           when open, so they are not unwindable from here — their own
           Cancel closes them.) */}
-      <header className="flex shrink-0 items-center justify-between px-4 pb-2 pt-4">
+      <header className="safe-pt-4 safe-px-4 flex shrink-0 items-center justify-between px-4 pb-2">
         <button
           type="button"
-          aria-label="Back to reader"
+          aria-label={t('rb.search.goBack')}
           onClick={() => {
             if (accountOpen) {
               setAccountOpen(false);
@@ -1952,7 +2133,7 @@ export default function ReaderDashboard({
             }
             onClose();
           }}
-          className="flex h-7 w-7 items-center justify-center rounded-full border border-[#D1D5DB] bg-white"
+          className="dash-press hit-48-36 flex h-9 w-9 items-center justify-center rounded-full border border-hairline bg-card shadow-card"
         >
           <IconChevronLeft />
         </button>
@@ -1960,18 +2141,18 @@ export default function ReaderDashboard({
             and a heartbeat pulse line). Never the reference's
             two-diamond mark. */}
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src="/logo.svg" alt="I Love Islam" width={24} height={24} className="h-6 w-6" />
-        <div className="flex items-center gap-3">
+        <img src="/logo.svg" alt="I Love Islam" width={28} height={28} className="h-7 w-7" />
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
-            aria-label="Account"
+            aria-label={t('dash.account')}
             aria-expanded={accountOpen}
             onClick={() => setAccountOpen((v) => !v)}
-            className="flex h-7 w-7 items-center justify-center"
+            className="dash-press hit-48-36 flex h-9 w-9 items-center justify-center rounded-full"
           >
             <IconProfile />
           </button>
-          <button type="button" aria-label="Settings" onClick={onOpenSettings} className="flex h-7 w-7 items-center justify-center">
+          <button type="button" aria-label={t('dash.feat.settings')} onClick={onOpenSettings} className="dash-press hit-48-36 flex h-9 w-9 items-center justify-center rounded-full">
             <IconGear />
           </button>
         </div>
@@ -1981,23 +2162,20 @@ export default function ReaderDashboard({
           signed-in state (or guest), a link to Account & backup,
           and sign out when signed in. */}
       {accountOpen && (
-        <div className="shrink-0 border-b border-[#E5E7EB] bg-white px-4 py-3">
-          <p className="text-[15px] font-semibold" style={{ color: INK }}>
-            {signedIn ? `Signed in as ${displayName ?? 'your account'}` : 'Guest'}
+        <div className="dash-account-pane ili-account-pane shrink-0 border-b border-hairline bg-card px-4 py-3.5">
+          <p className="text-[15px] font-bold leading-snug" style={{ color: INK }}>
+            {signedIn ? t('dash.signedInAs').replace('{name}', displayName ?? t('dash.account')) : t('dash.guest')}
           </p>
-          <p className="mt-0.5 text-[13px] leading-snug" style={{ color: MUTED }}>
-            {signedIn
-              ? 'Your progress backs up to your account.'
-              : 'Your progress is stored on this device. Sign in to back it up across devices.'}
+          <p className="mt-1 text-[13px] leading-relaxed" style={{ color: MUTED }}>
+            {signedIn ? t('dash.backupAccount') : t('dash.backupDevice')}
           </p>
-          <div className="mt-2 flex gap-2">
-            <a
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Link
               href="/hifz/settings/account"
-              className="rounded-full border border-[#D1D5DB] px-4 py-1.5 text-[13px] font-semibold"
-              style={{ color: INK }}
+              className="dash-chip-btn"
             >
-              Account &amp; backup
-            </a>
+              {t('dash.accountBackup')}
+            </Link>
             {signedIn && (
               <button
                 type="button"
@@ -2008,10 +2186,9 @@ export default function ReaderDashboard({
                     setAccountOpen(false);
                   });
                 }}
-                className="rounded-full border border-[#FECACA] px-4 py-1.5 text-[13px] font-semibold"
-                style={{ color: '#DC2626' }}
+                className="dash-chip-btn dash-chip-btn-danger"
               >
-                Sign out
+                {t('dash.signOut')}
               </button>
             )}
           </div>
@@ -2021,42 +2198,55 @@ export default function ReaderDashboard({
       {/* Tabs: the active one is bold black with a black underline,
           the rest grey. Horizontal scroll if they overflow. Tapping
           a tab swaps the content below. */}
-      <nav className="shrink-0 border-b border-[#E5E7EB] px-4" aria-label="Dashboard sections">
-        <div className="flex gap-6 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-          {TABS.map((t) => (
+      <nav className="shrink-0 border-b border-hairline px-4" aria-label={t('dash.sectionsAria')}>
+        <div role="tablist" aria-label={t('dash.sectionsAria')} onKeyDown={onTabKeyDown} className="dash-tablist mx-auto flex w-full max-w-2xl gap-6 overflow-x-auto pe-6 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {TABS.map((tb) => (
             <button
-              key={t}
+              key={tb.id}
               type="button"
-              aria-selected={tab === t}
-              onClick={() => setTab(t)}
-              className={`shrink-0 whitespace-nowrap pb-2 pt-1 text-[16px] ${
-                tab === t
-                  ? 'border-b-[3px] border-[#111827] font-bold'
-                  : 'border-b-[3px] border-transparent'
-              }`}
-              style={{ color: tab === t ? INK : '#9CA3AF' }}
+              role="tab"
+              id={`dash-tab-${tb.id}`}
+              data-dash-tab={tb.id}
+              aria-selected={tab === tb.id}
+              aria-controls={`dash-panel-${tb.id}`}
+              tabIndex={tab === tb.id ? 0 : -1}
+              onClick={() => selectTab(tb.id)}
+              className="dash-tab flex min-h-[48px] shrink-0 items-center whitespace-nowrap px-0.5"
             >
-              {t}
+              {t(tb.key)}
             </button>
           ))}
         </div>
       </nav>
 
       {/* Scrollable content — the active tab's view. */}
-      <div ref={scrollerRef} className="min-h-0 flex-1 overflow-y-auto px-4 pb-8">
+      <div
+        ref={scrollerRef}
+        onScroll={(e) => {
+          tabTopsRef.current[tab] = e.currentTarget.scrollTop;
+          if (tab === 'Dashboard') saveDashboardScroll();
+        }}
+        className="safe-pb-8 min-h-0 flex-1 overflow-y-auto px-4"
+      >
+        <div className="mx-auto w-full max-w-2xl">
         {tab === 'Dashboard' && (
+          <div className="dash-tabpanel" role="tabpanel" id="dash-panel-Dashboard" aria-labelledby="dash-tab-Dashboard">
           <DashboardTab
             displayName={displayName}
             goals={activeGoals(goals)}
             streak={streak}
+            sessions={sessions}
             mistakeSummary={mistakeSummary}
             onNewGoal={() => openGoalModal('Memorize')}
             onTestYourself={onTestYourself}
-            onGoToTab={setTab}
+            onGoToTab={selectTab}
             onClose={onClose}
+            onFeatureTap={saveDashboardScrollNow}
           />
+          </div>
         )}
         {tab === 'Goals' && (
+          <div className="dash-tabpanel" role="tabpanel" id="dash-panel-Goals" aria-labelledby="dash-tab-Goals">
           <GoalsTab
             goals={goals}
             onNewGoal={() => openGoalModal('Memorize')}
@@ -2064,9 +2254,13 @@ export default function ReaderDashboard({
             onDeleteGoal={deleteGoal}
             onRestoreGoal={restoreGoal}
           />
+          </div>
         )}
-        {tab === 'Memorization' && <MemorizationTab goals={activeGoals(goals)} onNewGoal={openGoalModal} />}
+        {tab === 'Memorization' && (
+          <div className="dash-tabpanel" role="tabpanel" id="dash-panel-Memorization" aria-labelledby="dash-tab-Memorization"><MemorizationTab goals={activeGoals(goals)} onNewGoal={openGoalModal} /></div>
+        )}
         {tab === 'Activity' && (
+          <div className="dash-tabpanel" role="tabpanel" id="dash-panel-Activity" aria-labelledby="dash-tab-Activity">
           <ActivityTab
             sessions={sessions}
             streak={streak}
@@ -2074,8 +2268,12 @@ export default function ReaderDashboard({
             showAllBadges={showAllBadges}
             onToggleBadges={() => setShowAllBadges((v) => !v)}
           />
+          </div>
         )}
-        {tab === 'Community' && <CommunityTab />}
+        {tab === 'Community' && (
+          <div className="dash-tabpanel" role="tabpanel" id="dash-panel-Community" aria-labelledby="dash-tab-Community"><CommunityTab /></div>
+        )}
+        </div>
       </div>
 
       {/* New-goal modal (Phase 4). */}

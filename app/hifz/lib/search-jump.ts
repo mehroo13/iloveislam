@@ -1,36 +1,60 @@
-// app/hifz/lib/search-jump.ts — shared "jump" parsing for the search
-// surfaces (2026-11-26, features-8 audit S1–S4; extended 2026-11-30
-// for the one-search rebuild).
+// app/hifz/lib/search-jump.ts — shared "jump" parsing + the offline
+// surah index for the search surfaces (2026-11-26, features-8 audit
+// S1–S4; extended 2026-11-30 for the one-search rebuild; extended
+// v1.34 for fast offline search).
 //
 // ONE parser, so a query means the same thing on the hub and in the
-// reader overlay:
+// reader overlay. Everything in this file is local data + pure
+// functions — no network — so every query below resolves offline,
+// instantly, before any word search is attempted:
 //
-//   "1:4" / "2:255"        → the ayah itself (validated against the
-//                             surah's real ayah count)
+//   "1:4" / "2:255" / "2.255" / "2-255" → the ayah itself
+//                             (validated against the surah's real
+//                             ayah count; Arabic-Indic and Urdu
+//                             digits work too: "٢:٢٥٥", "۷۹:۲")
 //   "2:255-257"            → the range: lands on its first ayah
 //   "2 255"                → "2:255" written with a space
-//   "Al-Baqarah 4"         → ayah 4 of that surah
+//   "surah 79 ayah 2"      → the same, spelled out
+//   "Al-Baqarah 4" / "Baqra 4" / "البقرة ٤" / "سورہ بقرہ آیت 4"
+//                          → ayah 4 of that surah
 //   "ayah 4"               → ayah 4 of the surah in context (the surah
 //                             open on the page the search was opened
 //                             from); without a surah in context it is
 //                             an honest dead end, never a word search
-//   "Al-Baqarah"           → the surah (English name, with or without
-//                             "Al-", or Arabic name; partial matches
-//                             return every match, first 8)
+//   "Ayatul Kursi" / "آية الكرسي" / "آیت الکرسی" → 2:255
+//   "Al-Baqarah" / "Baqra" / "Naziat" / "Naziyat" / "An Naziat" /
+//   "Yaseen" / "النازعات" / "البقره" (no diacritics, ة typed as ه) /
+//   "سورہ نازعات" / "یسین"  → the surah. Transliteration aliases and
+//                             spelling folds (ee→i, oo→u, iy→i, doubled
+//                             letters, sun-letter article dropped)
+//                             make the common spellings EXACT matches,
+//                             not fuzzy guesses. Partial matches return
+//                             every match, exact first, first 8.
 //   "bakara"               → fuzzy match: the surah card, flagged
 //                             fuzzy so the UI can say "Did you mean…"
-//   "pg 40" / "page 604"   → the Mushaf page (1–604)
+//   "pg 40" / "page 604"   → the Mushaf page (1–edition total)
 //   "juz 5" / "part 5"     → the Juz (1–30)
 //   "67"                   → surah 67 (1–114); "200" → page 200
-//                             (115–604)
+//                             (115–edition total)
 //
-// Anything else returns null and the caller falls back to word search.
-// A query that LOOKS like a jump but names something that does not
-// exist (1:8, pg 700, juz 31, "ayah 4" with no surah) is NOT a word
-// search either — deadEndFor() explains why, honestly, instead of
-// returning unrelated ayahs.
+// Anything else returns null and the caller falls back to word search
+// (the one online part). A query that LOOKS like a jump but names
+// something that does not exist (1:8, pg 700, juz 31, "ayah 4" with no
+// surah) is NOT a word search either — deadEndFor() explains why,
+// honestly, instead of returning unrelated ayahs. Malformed input
+// (empty, punctuation, emoji, non-string at runtime) never throws:
+// it returns null and the caller shows its clear empty state.
+//
+// No search library: the index is 114 surahs with precomputed
+// normalised keys, built once at module load. A general full-text
+// engine (MiniSearch et al.) would add a dependency to rank 114 rows
+// a linear scan already covers in well under a millisecond.
 
 import { ALL_SURAHS, getSurahById, type HifzSurah } from '../surahs';
+import { totalPagesForEdition, type MushafEditionId } from './mushaf-edition';
+import { t } from './i18n';
+import { normalizeArabic, normalizeDigits } from './arabic-normalize';
+export { normalizeArabic, normalizeDigits };
 
 export type SearchJump =
   | { kind: 'ayah'; surah: HifzSurah; ayah: number }
@@ -39,61 +63,301 @@ export type SearchJump =
   | { kind: 'page'; page: number }
   | { kind: 'juz'; juz: number };
 
-/** A "S:A" reference, or null. */
+
+/** A "S:A" reference, or null. "S.A" and "S-A" (the URL ref form)
+ *  count too. */
 export function parseRef(query: string): { surah: number; ayah: number } | null {
-  const ref = query.trim().match(/^(\d{1,3})\s*:\s*(\d{1,3})$/);
+  if (typeof query !== 'string') return null;
+  const ref = normalizeDigits(query).trim().match(/^(\d{1,4})\s*[:.-]\s*(\d{1,4})$/);
   if (!ref) return null;
   return { surah: Number(ref[1]), ayah: Number(ref[2]) };
 }
 
 /** A "S:A-B" range reference, or null. */
 export function parseRefRange(query: string): { surah: number; from: number; to: number } | null {
-  const ref = query.trim().match(/^(\d{1,3})\s*:\s*(\d{1,3})\s*-\s*(\d{1,3})$/);
+  if (typeof query !== 'string') return null;
+  const ref = normalizeDigits(query).trim().match(/^(\d{1,4})\s*:\s*(\d{1,4})\s*-\s*(\d{1,4})$/);
   if (!ref) return null;
   return { surah: Number(ref[1]), from: Number(ref[2]), to: Number(ref[3]) };
 }
 
-/** Normalise a surah-name query: lower-case, drop a leading "surah " /
- *  "surat " / "al-" so "Baqarah", "Al-Baqarah" and "Surah Al-Baqarah"
- *  all match the same surah. */
-function normaliseSurahName(raw: string): string {
-  return raw
-    .trim()
+
+/** Arabic/Urdu matching key: normalised, "سورة/سورہ" prefix dropped,
+ *  the definite article ال dropped per word (النازعات ≡ نازعات,
+ *  البقرة ≡ بقرہ), words joined. */
+function arabicKey(raw: string): string {
+  const tokens = normalizeArabic(raw)
+    .split(' ')
+    .filter((w) => w && w !== 'سوره' && w !== 'نمبر');
+  return tokens
+    .map((w) => (w.length > 3 && w.startsWith('ال') ? w.slice(2) : w))
+    .join('');
+}
+
+/** Key variants: the key itself plus its alef-less skeleton, so the
+ *  Uthmani dagger-alef spelling (ٱلرَّحْمَٰن → الرحمان) and the imlaei
+ *  spelling (الرحمن) meet, and vice versa (ٱلنَّٰزِعَٰت ≡ النازعات). */
+function arabicKeyVariants(raw: string): string[] {
+  const k = arabicKey(raw);
+  if (!k) return [];
+  const skeleton = k.replace(/ا/g, '');
+  return skeleton && skeleton !== k ? [k, skeleton] : [k];
+}
+
+const ARTICLE_TOKENS = new Set([
+  'al', 'an', 'ar', 'as', 'ash', 'at', 'adh', 'az', 'ad', 'ul', 'ur',
+]);
+
+/** Latin matching key for a transliterated name: accents and
+ *  punctuation gone, "surah" and the (assimilated) article dropped,
+ *  common spelling folds applied (ee→i so Yaseen ≡ Ya-Sin, oo/ou→u
+ *  so Noor ≡ Nur and Nooh ≡ Nuh, iy→i so Naziyat ≡ Nazi'at, ph→f,
+ *  doubled letters collapsed so Muzammil ≡ Muzzammil, trailing -ah
+ *  → -a so Baqarah ≡ Baqara). The same fold runs on the stored name,
+ *  every alias and the query, so a fold can only merge spellings of
+ *  the same name — exactness is decided after folding. */
+export function latinNameKey(raw: string): string {
+  if (typeof raw !== 'string') return '';
+  const tokens = raw
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
     .toLowerCase()
-    .replace(/^surah\s+/, '')
-    .replace(/^surat\s+/, '')
-    .replace(/^al[-\s]/, '');
+    .replace(/['’`]/g, '')
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean)
+    .filter((w, i) => !(i === 0 && (w === 'surah' || w === 'surat' || w === 'sura')));
+  const kept = tokens.filter((w, i) => !(i === 0 && ARTICLE_TOKENS.has(w)));
+  return kept
+    .join('')
+    .replace(/ph/g, 'f')
+    .replace(/ee/g, 'i')
+    .replace(/oo/g, 'u')
+    .replace(/ou/g, 'u')
+    .replace(/iy/g, 'i')
+    .replace(/([a-z])\1+/g, '$1')
+    .replace(/ah$/, 'a')
+    .replace(/h$/, '');
 }
 
-/** Surah-name matches (English or Arabic), first 8, or [] . */
-export function matchSurahsByName(query: string): HifzSurah[] {
-  const lower = query.trim().toLowerCase();
-  const norm = normaliseSurahName(query);
-  if (!lower) return [];
-  return ALL_SURAHS.filter((s) => {
-    if (s.arabic.includes(query.trim())) return true;
-    const nameLower = s.name.toLowerCase();
-    if (nameLower.includes(lower)) return true;
-    if (norm.length >= 3 && normaliseSurahName(s.name).includes(norm)) return true;
-    return false;
-  }).slice(0, 8);
+/** Transliteration aliases + Arabic/Urdu-script alternate names, by
+ *  surah id. Only spellings the folds above do NOT already produce;
+ *  every entry is folded through the same key function as the query,
+ *  so "Baqra" here matches "baqra", "BAQRA" and "Surah Baqra". Script
+ *  entries cover names Urdu/Arabic speakers actually type that differ
+ *  from the stored Arabic name (یسین, بنی اسرائیل, آیت الکرسی is a
+ *  named ayah below). */
+const SURAH_ALIASES: Record<number, string[]> = {
+  1: ['fateha', 'fatiha'],
+  2: ['baqra', 'bakara', 'baqarah'],
+  3: ['aal-e-imran', 'ale imran', 'al-e-imran', 'imran'],
+  4: ['nisaa'],
+  5: ['maida', 'maidah'],
+  6: ['anaam', 'anam'],
+  7: ['aaraaf', 'araf'],
+  8: ['anfaal'],
+  9: ['tauba', 'tawba', 'baraah', 'براءه'],
+  10: ['younus', 'younas'],
+  11: ['hood'],
+  12: ['yousuf', 'yusaf'],
+  13: ['raad'],
+  14: ['ibraheem'],
+  15: ['hijar'],
+  17: ['bani israil', 'bani israel', 'israa', 'بنی اسرائيل', 'اسراء'],
+  18: ['kahaf'],
+  20: ['ta ha'],
+  21: ['anbiya', 'ambiya'],
+  23: ['muminoon', 'mominun', 'mominoon', 'muminun'],
+  24: ['noor'],
+  26: ['shuara', 'shoara'],
+  29: ['ankaboot', 'ankabut'],
+  30: ['room'],
+  31: ['lukman'],
+  32: ['sajda'],
+  33: ['ahzaab'],
+  34: ['sabaa'],
+  36: ['yaseen', 'yasin', 'ya seen', 'يسين', 'يس'],
+  37: ['saaffaat'],
+  38: ['saad', 'swad'],
+  40: ['momin', 'mumin', 'مومن'],
+  41: ['ha meem sajda', 'حم سجده'],
+  42: ['shura', 'shoora'],
+  44: ['dukhaan'],
+  45: ['jathiya', 'jasiya'],
+  48: ['fatah'],
+  49: ['hujuraat'],
+  50: ['qaaf'],
+  51: ['zariyat', 'dhariyaat'],
+  52: ['toor'],
+  55: ['rehman', 'rahmaan'],
+  56: ['waqia', 'waqiah', 'waqea'],
+  57: ['hadeed'],
+  58: ['mujadala', 'mujadilah'],
+  60: ['mumtahina', 'mumtahinah'],
+  61: ['saff'],
+  62: ['jumma', 'jummah', 'jumuah'],
+  63: ['munafiqoon', 'munafiqun'],
+  65: ['talaaq'],
+  66: ['tahreem'],
+  67: ['mulk'],
+  69: ['haqqa', 'haqqah'],
+  70: ['maarij', 'ma arij'],
+  71: ['nooh'],
+  73: ['muzammil', 'muzzamil'],
+  74: ['mudassir', 'muddassir'],
+  75: ['qiyama', 'qiyamat', 'قيامت'],
+  76: ['dahr', 'dahar', 'دهر'],
+  78: ['nabaa', 'naba'],
+  79: ['naziat', 'naziyat', 'naziaat'],
+  83: ['tatfif', 'تطفيف'],
+  85: ['burooj'],
+  87: ['aala', 'alaa'],
+  88: ['ghashiya', 'ghashiyah'],
+  91: ['shams'],
+  92: ['lail', 'layl', 'laili'],
+  93: ['zuha', 'duha'],
+  94: ['inshirah', 'alam nashrah', 'انشراح'],
+  95: ['teen'],
+  96: ['iqra', 'اقرا'],
+  97: ['qadar', 'lailatul qadr'],
+  98: ['bayyina', 'bayyinah'],
+  99: ['zilzal', 'zalzala'],
+  100: ['aadiyat'],
+  101: ['qaria', 'qariah'],
+  103: ['asar'],
+  104: ['humaza', 'humazah'],
+  105: ['feel'],
+  106: ['quraish', 'quresh'],
+  107: ['maoon'],
+  108: ['kausar', 'kawthar', 'kauthar'],
+  109: ['kafiroon'],
+  111: ['lahab', 'لهب'],
+  114: ['naas'],
+};
+
+/** Named ayahs people search by name. Latin keys and Arabic/Urdu keys
+ *  are both folded with the same functions as the query. */
+const NAMED_AYAHS: { surah: number; ayah: number; names: string[] }[] = [
+  {
+    surah: 2,
+    ayah: 255,
+    names: [
+      'ayatul kursi', 'ayat al kursi', 'ayah al kursi', 'ayat ul kursi',
+      'ayatul-kursi', 'kursi ayah', 'اية الكرسي', 'آية الكرسي',
+      'آیت الکرسی', 'ايت الكرسي',
+    ],
+  },
+];
+
+interface IndexEntry {
+  surah: HifzSurah;
+  latinKeys: string[];
+  arabicKeys: string[];
 }
 
-/** Strip the marks that make the same Arabic word look different:
-//  tatweel, tashkeel, dagger alef — and fold alef / yeh / teh-marbuta
-//  variants together. Matching only: the original text is never
-//  changed. Shared with the word-search route (scoped search). */
-export function normalizeArabic(raw: string): string {
-  return raw
-    .replace(/[ـً-ٰٓ]/g, '')
-    .replace(/[أإآٱ]/g, 'ا')
-    .replace(/ة/g, 'ه')
-    .replace(/ى/g, 'ي')
-    .trim();
+/** The offline index: every surah with its precomputed matching keys
+ *  (stored name, slug, Arabic name, aliases). Built once. */
+const SURAH_INDEX: IndexEntry[] = ALL_SURAHS.map((surah) => {
+  const aliases = SURAH_ALIASES[surah.id] ?? [];
+  const latin = new Set<string>();
+  const arabic = new Set<string>();
+  for (const raw of [surah.name, surah.slug, ...aliases]) {
+    if (/[؀-ۿ]/.test(raw)) {
+      for (const k of arabicKeyVariants(raw)) arabic.add(k);
+    } else {
+      const k = latinNameKey(raw);
+      if (k) latin.add(k);
+    }
+  }
+  for (const k of arabicKeyVariants(surah.arabic)) arabic.add(k);
+  return { surah, latinKeys: [...latin], arabicKeys: [...arabic] };
+});
+
+const NAMED_AYAH_KEYS = NAMED_AYAHS.map((n) => ({
+  surah: n.surah,
+  ayah: n.ayah,
+  latin: new Set(n.names.filter((x) => !/[؀-ۿ]/.test(x)).map(latinNameKey)),
+  arabic: new Set(n.names.filter((x) => /[؀-ۿ]/.test(x)).flatMap(arabicKeyVariants)),
+}));
+
+type MatchTier = 0 | 1 | 2; // exact, prefix, contains
+
+function tierFor(keys: string[], queryKey: string): MatchTier | null {
+  if (!queryKey) return null;
+  let best: MatchTier | null = null;
+  for (const k of keys) {
+    if (k === queryKey) return 0;
+    if (queryKey.length >= 2 && k.startsWith(queryKey)) best = 1;
+    else if (queryKey.length >= 3 && k.includes(queryKey) && best === null) best = 2;
+  }
+  return best;
+}
+
+/** Ranked surah-name matches (English transliteration, aliases, or
+ *  Arabic/Urdu script), exact first. When an exact match exists only
+ *  exact matches return ("Nas" → An-Nas, not also An-Nasr; "Naziat" →
+ *  An-Nazi'at alone) unless `exactOnly:false` (the surah-list filter,
+ *  where incremental typing should keep near matches visible). */
+const matchCache = new Map<string, HifzSurah[]>();
+
+export function matchSurahsByName(
+  query: string,
+  limit = 8,
+  opts?: { exactOnly?: boolean },
+): HifzSurah[] {
+  if (typeof query !== 'string') return [];
+  // Suggestions + submit parse the same query twice; cache the scan.
+  const cacheKey = `${limit}|${opts?.exactOnly === false ? 0 : 1}|${query}`;
+  const cached = matchCache.get(cacheKey);
+  if (cached) return [...cached];
+  const trimmed = query.trim();
+  if (!trimmed) return [];
+  const isScript = /[؀-ۿ]/.test(trimmed);
+  const queryKeys = isScript ? arabicKeyVariants(trimmed) : [latinNameKey(trimmed)];
+  const scored: { surah: HifzSurah; tier: MatchTier }[] = [];
+  for (const entry of SURAH_INDEX) {
+    let tier: MatchTier | null = null;
+    for (const qk of queryKeys) {
+      const t = tierFor(isScript ? entry.arabicKeys : entry.latinKeys, qk);
+      if (t !== null && (tier === null || t < tier)) tier = t;
+    }
+    if (tier !== null) scored.push({ surah: entry.surah, tier });
+  }
+  // Legacy partial behaviour for very short Latin queries the key
+  // fold empties or shortens ("al", "an"): substring of the raw name.
+  if (scored.length === 0 && !isScript) {
+    const lower = trimmed.toLowerCase();
+    for (const s of ALL_SURAHS) {
+      if (s.name.toLowerCase().includes(lower)) scored.push({ surah: s, tier: 2 });
+    }
+  }
+  scored.sort((a, b) => a.tier - b.tier || a.surah.id - b.surah.id);
+  const exact = scored.filter((x) => x.tier === 0);
+  const pool = exact.length > 0 && opts?.exactOnly !== false ? exact : scored;
+  const result = pool.slice(0, limit).map((x) => x.surah);
+  if (matchCache.size >= 64) matchCache.clear();
+  matchCache.set(cacheKey, result);
+  return [...result];
+}
+
+/** Does this surah match the query (any tier)? For list filters that
+ *  keep their own ordering — one matcher, every surface. */
+export function surahMatchesQuery(surah: HifzSurah, query: string): boolean {
+  if (typeof query !== 'string' || !query.trim()) return true;
+  return matchSurahsByName(query, ALL_SURAHS.length, { exactOnly: false })
+    .some((s) => s.id === surah.id);
+}
+
+/** The one surah a name part unambiguously names (exact tier), or
+ *  undefined — what "Baqra 4" / "نازعات 2" resolve against. */
+function exactSurahForName(namePart: string): HifzSurah | undefined {
+  const matches = matchSurahsByName(namePart);
+  // matchSurahsByName returns exact-only when an exact match exists;
+  // a lone prefix/contains match is still unambiguous ("baqar 4").
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 /** Small edit distance for fuzzy surah-name matching ("bakara" →
-//  "baqarah"). Plain dynamic programming; names are short. */
+ *  "baqarah"). Plain dynamic programming; names are short. */
 function levenshtein(a: string, b: string): number {
   if (a === b) return 0;
   const m = a.length;
@@ -116,35 +380,49 @@ function levenshtein(a: string, b: string): number {
   return prev[n];
 }
 
-/** Letters-only form of a transliterated surah name, for fuzzy
- *  matching: "Al-Baqarah" → "baqarah". */
-function fuzzyForm(raw: string): string {
-  return normaliseSurahName(raw).replace(/[^a-z]/g, '');
-}
-
-/** Fuzzy surah-name matches (a misspelling, up to 2 edits away),
-//  closest first, at most 3 — or [] . Used for did-you-mean, and as
-//  a last-resort jump so "bakara" still lands on Al-Baqarah instead
-//  of an empty word search. */
+/** Fuzzy surah-name matches (a misspelling, up to 2 edits away from
+ *  the name or any alias), closest first, at most 3 — or [] . Used
+ *  for did-you-mean, and as a last-resort jump so "bakara" still
+ *  lands on Al-Baqarah instead of an empty word search. */
 export function fuzzyMatchSurahs(query: string): HifzSurah[] {
-  const form = fuzzyForm(query);
+  if (typeof query !== 'string') return [];
+  const form = latinNameKey(query);
   if (form.length < 4) return [];
   const scored: { s: HifzSurah; d: number }[] = [];
-  for (const s of ALL_SURAHS) {
-    const d = levenshtein(form, fuzzyForm(s.name));
-    if (d <= 2) scored.push({ s, d });
+  for (const entry of SURAH_INDEX) {
+    let d = Infinity;
+    for (const k of entry.latinKeys) {
+      if (Math.abs(k.length - form.length) <= 2) d = Math.min(d, levenshtein(form, k));
+    }
+    if (d <= 2) scored.push({ s: entry.surah, d });
   }
   scored.sort((a, b) => a.d - b.d || a.s.id - b.s.id);
   return scored.slice(0, 3).map((x) => x.s);
+}
+
+/** "SurahName N" / "سورة الاسم آية N" / "سورہ نام آیت N" split, or
+ *  null. The name part may itself contain spaces ("Aal-e-Imran 10",
+ *  "بنی اسرائیل 5"); an optional ayah word (ayah/ayat/آية/آیت) may
+ *  sit before the number. */
+function splitNamedAyah(query: string): { name: string; ayah: number } | null {
+  const m = normalizeDigits(query)
+    .trim()
+    .match(/^(.+?)\s+(?:ayah|ayat|verse|آية|اية|آیت|ایت)?\s*(\d{1,3})$/i);
+  if (!m) return null;
+  const name = m[1].trim();
+  if (!name || /^\d+$/.test(name)) return null;
+  return { name, ayah: Number(m[2]) };
 }
 
 /** Parse a jump query. Returns null when the query is not a jump
  *  (the caller then runs a word search, or asks deadEndFor() whether
  *  the query is a jump-shaped dead end). `contextSurahId` is the
  *  surah the search was opened from — it is what "ayah N" resolves
- *  against. */
-export function parseSearchJump(raw: string, contextSurahId?: number): SearchJump | null {
-  const query = raw.trim();
+ *  against. Never throws, whatever it is handed. */
+export function parseSearchJump(raw: string, contextSurahId?: number, edition: MushafEditionId = 'madani-1405'): SearchJump | null {
+  if (typeof raw !== 'string') return null;
+  const totalPages = totalPagesForEdition(edition);
+  const query = normalizeDigits(raw).trim();
   if (!query) return null;
   const lower = query.toLowerCase();
 
@@ -169,7 +447,7 @@ export function parseSearchJump(raw: string, contextSurahId?: number): SearchJum
   }
 
   // "S N" — surah and ayah separated by a space ("2 255").
-  const spaced = query.match(/^(\d{1,3})\s+(\d{1,3})$/);
+  const spaced = query.match(/^(\d{1,4})\s+(\d{1,4})$/);
   if (spaced) {
     const s = getSurahById(Number(spaced[1]));
     const a = Number(spaced[2]);
@@ -177,37 +455,63 @@ export function parseSearchJump(raw: string, contextSurahId?: number): SearchJum
     return null;
   }
 
+  // Spelled-out reference: "surah 79 ayah 2", "79 ayah 2",
+  // "ayah 2 surah 79", "سورہ 79 آیت 2".
+  const spelled =
+    lower.match(/^(?:surah|surat|sura|سورة|سوره|سورہ|سورۃ)\s*(\d{1,3})\s*(?:ayah|ayat|verse|آية|اية|آیت|ایت)\s*(\d{1,3})$/) ??
+    lower.match(/^(\d{1,3})\s+(?:ayah|ayat|verse|آية|اية|آیت|ایت)\s*(\d{1,3})$/);
+  const spelledRev = spelled
+    ? null
+    : lower.match(/^(?:ayah|ayat|verse|آية|اية|آیت|ایت)\s*(\d{1,3})\s+(?:surah|surat|sura|سورة|سوره|سورہ|سورۃ)\s*(\d{1,3})$/);
+  if (spelled || spelledRev) {
+    const surahNo = Number(spelled ? spelled[1] : spelledRev![2]);
+    const a = Number(spelled ? spelled[2] : spelledRev![1]);
+    const s = getSurahById(surahNo);
+    if (s && a >= 1 && a <= s.ayahCount) return { kind: 'ayah', surah: s, ayah: a };
+    return null;
+  }
+
+  // Named ayah: "Ayatul Kursi", "آية الكرسي", "آیت الکرسی" → 2:255.
+  const isScript = /[؀-ۿ]/.test(query);
+  const namedKeys = isScript ? arabicKeyVariants(query) : [latinNameKey(query)];
+  for (const n of NAMED_AYAH_KEYS) {
+    if (namedKeys.some((k) => (isScript ? n.arabic : n.latin).has(k))) {
+      const s = getSurahById(n.surah);
+      if (s) return { kind: 'ayah', surah: s, ayah: n.ayah };
+    }
+  }
+
   // Page: "pg 62" / "page 62".
-  const pg = lower.match(/^(?:pg|page)\s*(\d{1,3})$/);
+  const pg = lower.match(/^(?:pg|page)\s*(\d{1,5})$/);
   if (pg) {
     const n = Number(pg[1]);
-    if (n >= 1 && n <= 604) return { kind: 'page', page: n };
+    if (n >= 1 && n <= totalPages) return { kind: 'page', page: n };
     return null;
   }
 
   // Juz: "juz 5" / "part 5".
-  const juz = lower.match(/^(?:juz|part)\s*(\d{1,2})$/);
+  const juz = lower.match(/^(?:juz|part)\s*(\d{1,3})$/);
   if (juz) {
     const n = Number(juz[1]);
     if (n >= 1 && n <= 30) return { kind: 'juz', juz: n };
     return null;
   }
 
-  // Bare number: a surah number (1–114), else a mushaf page (115–604).
-  if (/^\d{1,3}$/.test(query)) {
+  // Bare number: a surah number (1–114), else a mushaf page in the current edition.
+  if (/^\d{1,5}$/.test(query)) {
     const n = Number(query);
     if (n >= 1 && n <= 114) {
       const s = getSurahById(n);
       if (s) return { kind: 'surahs', surahs: [s] };
     }
-    if (n >= 1 && n <= 604) return { kind: 'page', page: n };
+    if (n >= 1 && n <= totalPages) return { kind: 'page', page: n };
     return null;
   }
 
   // "ayah N" — ayah N of the surah in context. Without one there is
   // nothing to resolve against, so this stays null and deadEndFor()
   // explains it instead of word-searching the digits.
-  const ayahN = lower.match(/^ayah\s+(\d{1,3})$/);
+  const ayahN = lower.match(/^(?:ayah|ayat|verse|آية|اية|آیت|ایت)\s+(\d{1,3})$/);
   if (ayahN) {
     const s = contextSurahId != null ? getSurahById(contextSurahId) : undefined;
     const a = Number(ayahN[1]);
@@ -215,22 +519,22 @@ export function parseSearchJump(raw: string, contextSurahId?: number): SearchJum
     return null;
   }
 
-  // "SurahName N" — "Al-Baqarah 4", "Baqarah 4". The name part must
-  // match exactly one surah, or the number is meaningless.
-  const named = query.match(/^(.*\S)\s+(\d{1,3})$/);
+  // "SurahName N" — "Al-Baqarah 4", "Baqra 4", "نازعات 2". The name
+  // part must name exactly one surah, or the number is meaningless.
+  const named = splitNamedAyah(query);
   if (named) {
-    const matches = matchSurahsByName(named[1]);
-    if (matches.length === 1) {
-      const s = matches[0];
-      const a = Number(named[2]);
-      if (a >= 1 && a <= s.ayahCount) return { kind: 'ayah', surah: s, ayah: a };
+    const s = exactSurahForName(named.name);
+    if (s) {
+      if (named.ayah >= 1 && named.ayah <= s.ayahCount) {
+        return { kind: 'ayah', surah: s, ayah: named.ayah };
+      }
       return null;
     }
-    // More than one surah matches the name part (or none): fall
-    // through to the plain surah-name / word-search path below.
+    // No single surah matches the name part: fall through to the
+    // plain surah-name / word-search path below.
   }
 
-  // Surah name — English or Arabic.
+  // Surah name — transliteration, alias, or Arabic/Urdu script.
   const matches = matchSurahsByName(query);
   if (matches.length > 0) return { kind: 'surahs', surahs: matches };
 
@@ -245,17 +549,19 @@ export function parseSearchJump(raw: string, contextSurahId?: number): SearchJum
  *  names something that does not exist — or null when the query is
  *  not jump-shaped at all (the caller then word-searches it). The
  *  message is the result: never a word search over the digits. */
-export function deadEndFor(raw: string, contextSurahId?: number): string | null {
-  const query = raw.trim();
+export function deadEndFor(raw: string, contextSurahId?: number, edition: MushafEditionId = 'madani-1405'): string | null {
+  if (typeof raw !== 'string') return null;
+  const totalPages = totalPagesForEdition(edition);
+  const query = normalizeDigits(raw).trim();
   if (!query) return null;
   const lower = query.toLowerCase();
 
   const range = parseRefRange(query);
   if (range) {
     const s = getSurahById(range.surah);
-    if (!s) return `There is no surah ${range.surah} — the Quran has 114 surahs.`;
+    if (!s) return t('search.deadNoSurah').replace('{n}', String(range.surah));
     if (range.from < 1 || range.to > s.ayahCount || range.from >= range.to) {
-      return `There is no range ${range.surah}:${range.from}-${range.to} — Surah ${s.name} has ${s.ayahCount} ayahs.`;
+      return t('search.deadNoRange').replace('{range}', `${range.surah}:${range.from}-${range.to}`).replace('{name}', s.name).replace('{n}', String(s.ayahCount));
     }
     return null;
   }
@@ -263,60 +569,58 @@ export function deadEndFor(raw: string, contextSurahId?: number): string | null 
   const ref = parseRef(query);
   if (ref) {
     const s = getSurahById(ref.surah);
+    if (s && ref.ayah >= 1 && ref.ayah <= s.ayahCount) return null;
     return s
-      ? `There is no ayah ${ref.surah}:${ref.ayah} — Surah ${s.name} has ${s.ayahCount} ayahs.`
-      : `There is no surah ${ref.surah} — the Quran has 114 surahs.`;
+      ? t('search.deadNoAyahRef').replace('{ref}', `${ref.surah}:${ref.ayah}`).replace('{name}', s.name).replace('{n}', String(s.ayahCount))
+      : t('search.deadNoSurah').replace('{n}', String(ref.surah));
   }
 
-  const spaced = query.match(/^(\d{1,3})\s+(\d{1,3})$/);
+  const spaced = query.match(/^(\d{1,4})\s+(\d{1,4})$/);
   if (spaced) {
     const s = getSurahById(Number(spaced[1]));
     const a = Number(spaced[2]);
+    if (s && a >= 1 && a <= s.ayahCount) return null;
     return s
-      ? `There is no ayah ${spaced[1]}:${a} — Surah ${s.name} has ${s.ayahCount} ayahs.`
-      : `There is no surah ${spaced[1]} — the Quran has 114 surahs.`;
+      ? t('search.deadNoAyahRef').replace('{ref}', `${spaced[1]}:${a}`).replace('{name}', s.name).replace('{n}', String(s.ayahCount))
+      : t('search.deadNoSurah').replace('{n}', spaced[1]);
   }
 
-  const pg = lower.match(/^(?:pg|page)\s*(\d{1,3})$/);
+  const pg = lower.match(/^(?:pg|page)\s*(\d{1,5})$/);
   if (pg) {
     const n = Number(pg[1]);
-    if (n < 1 || n > 604) return `There is no Mushaf page ${n} — the Mushaf has 604 pages.`;
+    if (n < 1 || n > totalPages) return t('search.deadNoPage').replace('{n}', String(n)).replace('{total}', String(totalPages));
     return null;
   }
 
-  const juz = lower.match(/^(?:juz|part)\s*(\d{1,2})$/);
+  const juz = lower.match(/^(?:juz|part)\s*(\d{1,3})$/);
   if (juz) {
     const n = Number(juz[1]);
-    if (n < 1 || n > 30) return `There is no Juz ${n} — the Quran has 30 juz.`;
+    if (n < 1 || n > 30) return t('search.deadNoJuz').replace('{n}', String(n));
     return null;
   }
 
-  if (/^\d{1,3}$/.test(query)) {
+  if (/^\d{1,5}$/.test(query)) {
     const n = Number(query);
-    if (n > 604) return `There is no surah or Mushaf page ${n} — surahs run 1–114, pages 1–604.`;
+    if (n > totalPages) return t('search.deadNoSurahPage').replace('{n}', String(n)).replace('{total}', String(totalPages));
     return null;
   }
 
-  const ayahN = lower.match(/^ayah\s+(\d{1,3})$/);
+  const ayahN = lower.match(/^(?:ayah|ayat|verse|آية|اية|آیت|ایت)\s+(\d{1,3})$/);
   if (ayahN) {
     const s = contextSurahId != null ? getSurahById(contextSurahId) : undefined;
     const a = Number(ayahN[1]);
-    if (!s) return `“Ayah ${a}” of which surah? Try “2:${a}” or “Al-Baqarah ${a}”.`;
+    if (!s) return t('search.deadWhichSurah').split('{n}').join(String(a));
     if (a < 1 || a > s.ayahCount) {
-      return `There is no ayah ${a} — Surah ${s.name} has ${s.ayahCount} ayahs.`;
+      return t('search.deadNoAyah').replace('{n}', String(a)).replace('{name}', s.name).replace('{total}', String(s.ayahCount));
     }
     return null;
   }
 
-  const named = query.match(/^(.*\S)\s+(\d{1,3})$/);
+  const named = splitNamedAyah(query);
   if (named) {
-    const matches = matchSurahsByName(named[1]);
-    if (matches.length === 1) {
-      const s = matches[0];
-      const a = Number(named[2]);
-      if (a < 1 || a > s.ayahCount) {
-        return `There is no ayah ${a} — Surah ${s.name} has ${s.ayahCount} ayahs.`;
-      }
+    const s = exactSurahForName(named.name);
+    if (s && (named.ayah < 1 || named.ayah > s.ayahCount)) {
+      return t('search.deadNoAyah').replace('{n}', String(named.ayah)).replace('{name}', s.name).replace('{total}', String(s.ayahCount));
     }
   }
   return null;

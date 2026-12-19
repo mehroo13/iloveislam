@@ -204,9 +204,16 @@ export class SileroVad {
         // where jsDelivr is not listed. Derive the version from the
         // bundled runtime so an onnxruntime-web upgrade stays in step.
         const ortVersion = (ort.env as { versions?: { web?: string } }).versions?.web;
-        const wasmBase = ortVersion
-          ? `https://tilawa.dev/v1/runtime/ort/${ortVersion}/`
-          : SILERO_VAD_WASM_BASE_URL;
+        // Packaged app: use the SAME bundled ORT pair the lite engine
+        // loads (public/tilawa/v2/runtime/ort/<version>/) — never the
+        // CDN. The old tilawa.dev/v1 base both broke the hint offline
+        // and fought Tilawa over the shared ort.env.wasm.wasmPaths.
+        const inApp = typeof (window as unknown as { Capacitor?: unknown }).Capacitor !== 'undefined';
+        const wasmBase = inApp
+          ? new URL(`/tilawa/v2/runtime/ort/${ortVersion ?? '1.30.0'}/`, window.location.origin).href
+          : ortVersion
+            ? `https://tilawa.dev/v1/runtime/ort/${ortVersion}/`
+            : SILERO_VAD_WASM_BASE_URL;
         try {
           ort.env.wasm.wasmPaths = wasmBase;
         } catch {

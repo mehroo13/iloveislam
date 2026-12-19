@@ -1,6 +1,6 @@
 // app/hifz/settings/DetailContent.tsx — the detail-screen bodies for the
 // sections that moved off the main Settings page: Your Data
-// (export/import/clear), Microphone Help, Support. Moved verbatim from
+// (export/import/clear), Microphone Help. Moved verbatim from
 // SettingsClient (same storage keys, same behaviour) — only the
 // presentation moved.
 'use client';
@@ -9,13 +9,18 @@ import { useEffect, useRef, useState } from 'react';
 import {
   loadProgress, loadMistakes, loadSettings, saveProgress, saveMistakes, saveSettings,
   exportProgress, importProgress, downloadProgressJson,
+  collectBackupLocalData, applyBackupLocalData,
   localDateString,
   type HifzSettings,
 } from '../progress';
-import { mirrorAllToIdb } from '../lib/store';
+import { mirrorAllToIdb, deleteAllLocalData, personalStorageIsEmpty, wipePersonalLocalStorage, NON_PERSONAL_MODEL_KEYS } from '../lib/store';
 import { loadBookmarks, saveBookmarks } from '../lib/bookmarks';
 import { loadChallenges, saveChallenges } from '../lib/challenges';
+import { loadGoals, saveGoals, type Goal } from '../lib/goals';
+import { readReaderSavedPos, writeReaderSavedPos, READER_POS_KEY, type ReaderSavedPos } from '../lib/reader-position';
 import { resetUiPrefsToDefaults, syncPrefsFromStorage, useT } from '../lib/i18n';
+import { sealBackup, unlockBackup, isVault, isLabsBackup, unlockLabsBackup, backupErrorMessageKey } from '../lib/backup-vault';
+import { resolvePlannerPrefs, backupDue } from '../lib/practice-planner';
 
 /** Your Data — export / import / clear (was the "Your data" card on the
     main Settings page). */
@@ -24,7 +29,23 @@ export function DataDetail() {
   const [msg, setMsg] = useState<string | null>(null);
   const [importMsg, setImportMsg] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const [vaultPw,setVaultPw]=useState(''); const [vaultPw2,setVaultPw2]=useState(''); const [showPw,setShowPw]=useState(false); const [vaultText,setVaultText]=useState('');
+  const vaultSectionRef = useRef<HTMLElement | null>(null);
+  const vaultPwRef = useRef<HTMLInputElement | null>(null);
   const t = useT();
+
+  // Deep link /hifz/settings/data#vault (Settings + Data usage entry
+  // points): land on the encrypted-backup section, password focused.
+  useEffect(() => {
+    const goVault = () => {
+      if (window.location.hash !== '#vault') return;
+      vaultSectionRef.current?.scrollIntoView({ block: 'start' });
+      vaultPwRef.current?.focus({ preventScroll: true });
+    };
+    const raf = requestAnimationFrame(goVault);
+    window.addEventListener('hashchange', goVault);
+    return () => { cancelAnimationFrame(raf); window.removeEventListener('hashchange', goVault); };
+  }, []);
 
   useEffect(() => {
     try {
@@ -35,6 +56,7 @@ export function DataDetail() {
   }, []);
 
   const doExport = () => {
+    try { localStorage.setItem('ili_last_backup', String(Date.now())); } catch { /* ignore */ }
     try {
       const progress = loadProgress();
       const mistakes = loadMistakes();
@@ -45,6 +67,9 @@ export function DataDetail() {
         exportProgress(progress, mistakes, settings!, {
           bookmarks: loadBookmarks(),
           challenges: loadChallenges(),
+        goals: loadGoals(),
+        readerPosition: readReaderSavedPos(847) as unknown as Record<string, unknown> | null,
+          localData: collectBackupLocalData(window.localStorage),
         }),
       );
     } catch {
@@ -52,22 +77,49 @@ export function DataDetail() {
     }
   };
 
+
+  const buildBackupJson=()=>exportProgress(loadProgress(),loadMistakes(),settings!,{bookmarks:loadBookmarks(),challenges:loadChallenges(),goals:loadGoals(),readerPosition:readReaderSavedPos(847) as unknown as Record<string,unknown>|null,localData:collectBackupLocalData(window.localStorage)});
+  const doVaultExport=async()=>{if(vaultPw.length<12||vaultPw!==vaultPw2){setMsg(t('studio.vaultMismatch'));return;}try{const sealed=await sealBackup(buildBackupJson(),vaultPw);setVaultText(sealed);downloadProgressJson(`hifz-${localDateString()}.locked.json`,sealed);try{localStorage.setItem('ili_last_backup',String(Date.now()));}catch{}}catch(err){setMsg(t(backupErrorMessageKey(err)));}};
   const doImport = (file: File) => {
     const reader = new FileReader();
-    reader.onload = () => {
-      const result = importProgress(String(reader.result ?? ''));
+    reader.onload = async () => {
+      let text=String(reader.result ?? '');
+      // Encrypted backups (our ili-vault-v1, or a Labs
+      // ili-local-backup-1 file via its separate format check):
+      // unlock, and only then let importProgress validate the
+      // schema — nothing is written before that passes, so a wrong
+      // password / tampered / malformed / oversized file leaves
+      // existing data untouched. Each failure says what it was
+      // (backupErrorMessageKey), never one generic message.
+      if(isVault(text)||isLabsBackup(text)){ try{ text=isLabsBackup(text)?await unlockLabsBackup(text,vaultPw):await unlockBackup(text,vaultPw);}catch(err){setImportMsg(t(backupErrorMessageKey(err)));return;} }
+      const result = importProgress(text);
       if (!result.ok) {
-        setImportMsg(result.error);
+        setImportMsg(t(result.error));
         return;
       }
+      // v1.35 REPLACE restore (plain and encrypted alike): the file
+      // is valid, but nothing is written until the user explicitly
+      // confirms that current data is replaced — anything not in
+      // the backup is removed, matching applyBackupLocalData.
+      if (!window.confirm(t('backup.replaceConfirm'))) return;
       // Stage 7 (§24): an import restores the whole backup — bookmarks
       // and challenges included. (Before this fix the import validated
       // them and then silently dropped them.)
       saveProgress(result.progress);
       saveMistakes(result.mistakes);
       saveSettings(result.settings);
+      applyBackupLocalData(result.localData, window.localStorage);
+      // Typed fields are a true replace too, written AFTER
+      // localData so they win over its raw copies (ili_goals_v1 /
+      // ili_mushaf_reader_pos_v1): an empty/absent list in the
+      // backup CLEARS the current one instead of silently keeping
+      // it (the pre-v1.35 merge guard is gone — the confirm above
+      // is what protects the user now).
       saveBookmarks(result.bookmarks);
       saveChallenges(result.challenges);
+      saveGoals(result.goals as Goal[]);
+      if (result.readerPosition) writeReaderSavedPos(result.readerPosition as unknown as ReaderSavedPos);
+      else { try { window.localStorage.removeItem(READER_POS_KEY); } catch { /* ignore */ } }
       mirrorAllToIdb();
       setSettings(result.settings);
       setImportMsg(t('rb.dash.importedOk'));
@@ -78,14 +130,20 @@ export function DataDetail() {
     reader.readAsText(file);
   };
 
-  const clearAll = () => {
-    if (!window.confirm('Delete ALL your Hifz data on this device — progress, mistakes, goals, settings and saved audio recordings? This cannot be undone. Export first if you want a copy.')) return;
+  const doVaultPaste=()=>{ if(!vaultText.trim())return; doImport(new File([vaultText],'backup.locked.json',{type:'application/json'})); };
+  // Copy ALWAYS re-seals the current data fresh (new salt/IV, the
+  // password now in the fields) — it never re-copies whatever sealed
+  // text happens to sit in the paste box, which could be stale or
+  // sealed with a different password. backup.copyFreshNote says so.
+  const doVaultCopy=async()=>{ if(vaultPw.length<12||vaultPw!==vaultPw2){setMsg(t('studio.vaultMismatch'));return;} try{const sealed=await sealBackup(buildBackupJson(),vaultPw); setVaultText(sealed); await navigator.clipboard.writeText(sealed); setMsg(t('studio.vaultCopy'));}catch(err){setMsg(t(backupErrorMessageKey(err)));} };
+  const clearAll = async () => {
+    if (!window.confirm(t('rb.set.deleteAllConfirm'))) return;
     try {
-      for (const k of Object.keys(localStorage)) {
-        if (k.startsWith('ili_') || k.startsWith('quran_bookmarks')) localStorage.removeItem(k);
-      }
-      if (typeof indexedDB !== 'undefined') {
-        indexedDB.deleteDatabase('ili-hifz');
+      wipePersonalLocalStorage(localStorage);
+      const wiped = await deleteAllLocalData();
+      if (!wiped || !personalStorageIsEmpty(localStorage, NON_PERSONAL_MODEL_KEYS)) {
+        setMsg(t('rb.set.clearFailed'));
+        return;
       }
       setMsg(t('rb.set.clearedAll'));
       // Reset the live locale/theme to the defaults right away.
@@ -96,24 +154,41 @@ export function DataDetail() {
   };
 
   return (
-    <div className="rounded-xl border border-[#E8EAED] bg-white p-5 shadow-sm sm:p-6">
+    <div className="dash-card p-5 sm:p-6">
       {msg && (
-        <p role="status" className="mb-3 rounded-xl border border-[#E8EAED] bg-white px-4 py-3 text-sm font-semibold text-[#1FA36B]">
+        <p role="status" className="dash-card mb-3 px-4 py-3 text-sm font-semibold" style={{ color: 'var(--t-accent-text)' }}>
           {msg}
         </p>
       )}
-      <div className="flex flex-wrap gap-2">
+      <section id="vault" ref={vaultSectionRef} aria-label={t('studio.vault')} className="scroll-mt-4">
+        <h2 className="text-base font-bold" style={{ color: 'var(--t-ink)' }}>{t('studio.vault')}</h2>
+        <p className="mt-1 text-sm" style={{ color: 'var(--reader-muted)' }}>{t('studio.vaultPassword')}</p>
+        <p className="mt-1 text-sm font-semibold" style={{ color: 'var(--reader-danger)' }}>{t('backup.passwordWarning')}</p>
+        <p className="mt-1 text-sm" style={{ color: 'var(--reader-muted)' }}>{t('backup.copyFreshNote')}</p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <input ref={vaultPwRef} type={showPw?'text':'password'} autoComplete="new-password" value={vaultPw} onChange={(e)=>setVaultPw(e.target.value)} placeholder={t('studio.vaultPassword')} aria-label={t('studio.vaultPassword')} className="min-h-12 rounded-[14px] border px-4 text-base" style={{borderColor:'var(--t-card-border)',background:'var(--t-page)',color:'var(--t-ink)'}} />
+        <input type={showPw?'text':'password'} autoComplete="new-password" value={vaultPw2} onChange={(e)=>setVaultPw2(e.target.value)} placeholder={t('studio.vaultConfirm')} aria-label={t('studio.vaultConfirm')} className="min-h-12 rounded-[14px] border px-4 text-base" style={{borderColor:'var(--t-card-border)',background:'var(--t-page)',color:'var(--t-ink)'}} />
+        <label className="flex min-h-11 items-center gap-2 text-sm font-semibold"><input type="checkbox" className="h-5 w-5" checked={showPw} onChange={e=>setShowPw(e.target.checked)} />{t('studio.vaultShow')}</label>
+        <button type="button" onClick={()=>void doVaultExport()} className="ili-vault-primary" style={{width:'auto',paddingInline:20}}>{t('studio.vault')}</button>
+        <button type="button" onClick={()=>void doVaultCopy()} className="dash-chip-btn min-h-11 px-5 py-2.5 text-sm">{t('studio.vaultCopy')}</button>
+        <textarea value={vaultText} onChange={e=>setVaultText(e.target.value)} placeholder={t('studio.vaultPaste')} aria-label={t('studio.vaultPaste')} className="min-h-[110px] w-full rounded-[14px] border px-4 py-3 text-sm" style={{borderColor:'var(--t-card-border)',background:'var(--t-page)',color:'var(--t-ink)'}} />
+        <button type="button" onClick={doVaultPaste} className="dash-chip-btn min-h-11 px-5 py-2.5 text-sm">{t('studio.vaultPaste')}</button>
+      </div>
+      </section>
+      <div className="mt-5 border-t pt-4" style={{ borderColor: 'var(--t-card-border)' }}>
+        <p className="text-sm" style={{ color: 'var(--reader-muted)' }}>{t('rb.dash.backupNote')}</p>
+      <div className="mt-3 flex flex-wrap gap-2">
         <button
           type="button"
           onClick={doExport}
-          className="min-h-11 rounded-full bg-[#102E26] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#1FA36B]"
+          className="dash-press min-h-11 rounded-full px-5 py-2.5 text-sm font-semibold text-white" style={{ backgroundColor: 'var(--t-accent-text)' }}
         >
           {t('set.export')}
         </button>
         <button
           type="button"
           onClick={() => fileRef.current?.click()}
-          className="min-h-11 rounded-full border border-[#102E26] px-5 py-2.5 text-sm font-semibold text-[#111827] hover:bg-[#E4FFF2]"
+          className="dash-chip-btn min-h-11 px-5 py-2.5 text-sm"
         >
           {t('set.import')}
         </button>
@@ -132,15 +207,29 @@ export function DataDetail() {
         <button
           type="button"
           onClick={clearAll}
-          className="min-h-11 rounded-full border border-red-700 px-5 py-2.5 text-sm font-semibold text-red-700 hover:bg-red-50"
+          className="dash-chip-btn dash-chip-btn-danger min-h-11 px-5 py-2.5 text-sm"
         >
           {t('set.clear')}
         </button>
       </div>
+      </div>
       {importMsg && (
-        <p role="status" className="mt-3 text-sm font-semibold text-[#1FA36B]">{importMsg}</p>
+        <p role="status" className="mt-3 text-sm font-semibold" style={{ color: 'var(--t-accent-text)' }}>{importMsg}</p>
       )}
-      <p className="mt-3 text-sm text-[#6B7280]">{t('rb.dash.backupNote')}</p>
+      {(() => {
+        let planner = resolvePlannerPrefs(null); let last: number | null = null;
+        try { planner = resolvePlannerPrefs(JSON.parse(localStorage.getItem('ili_planner_v1') ?? '{}')); last = Number(localStorage.getItem('ili_last_backup') || 0) || null; } catch { /* defaults */ }
+        return (
+          <div className="mt-3 grid gap-2">
+            {backupDue(last, planner.backupReminderDays, Date.now()) && <p role="status" className="text-sm font-semibold" style={{ color: 'var(--reader-danger)' }}>{t('planner.backupDue')}</p>}
+            <label className="flex min-h-12 items-center justify-between gap-3 text-sm font-semibold">
+              <span>{t('planner.neverShare')}</span>
+              <input type="checkbox" className="h-6 w-6" defaultChecked={planner.neverShareRecordings}
+                onChange={(e) => { try { localStorage.setItem('ili_planner_v1', JSON.stringify({ ...planner, neverShareRecordings: e.target.checked })); } catch { /* live only */ } }} />
+            </label>
+          </div>
+        );
+      })()}
     </div>
   );
 }
@@ -150,31 +239,15 @@ export function DataDetail() {
 export function MicHelpDetail() {
   const t = useT();
   return (
-    <div className="rounded-xl border border-[#E8EAED] bg-white p-5 shadow-sm sm:p-6">
+    <div className="dash-card p-5 sm:p-6">
       {/* Logical `ps-*` (not `pl-*`) so the list indent mirrors in RTL. */}
-      <ul className="list-disc space-y-1 ps-5 text-sm leading-relaxed text-[#6B7280]">
+      <ul className="list-disc space-y-1 ps-5 text-sm leading-relaxed" style={{ color: 'var(--reader-muted)' }}>
         <li>{t('rb.set.micPerm')}</li>
         <li>{t('rb.set.micQuiet')}</li>
         <li>{t('rb.set.micMadd')}</li>
         <li>{t('rb.set.micOffline')}</li>
         <li>{t('rb.set.micStuck')}</li>
       </ul>
-    </div>
-  );
-}
-
-/** Support — donate note + button (was a card on the main Settings page). */
-export function SupportDetail() {
-  const t = useT();
-  return (
-    <div className="rounded-xl border border-[#E8EAED] bg-white p-5 shadow-sm sm:p-6">
-      <p className="text-sm leading-relaxed text-[#6B7280]">{t('rb.set.donateNote')}</p>
-      <a
-        href="/about#support"
-        className="mt-3 inline-block rounded-full bg-[#FFB800] px-5 py-2.5 text-sm font-bold text-[#111827] hover:brightness-105"
-      >
-        {t('set.donate')}
-      </a>
     </div>
   );
 }

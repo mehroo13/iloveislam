@@ -4,7 +4,7 @@
 // from the real layout files (app/hifz/data/mushaf-*-layout.json,
 // surahFirstPage), extracted into the small
 // app/hifz/data/mushaf-surah-pages.json by
-// ~/workspace/mushaf-research/gen_client_maps.py — the big per-word
+// ~/workspace/mushaf-research/gen-surah-pages.py — the big per-word
 // maps never ship to the browser. Madani 1405 reuses the generated
 // maps in app/hifz/mushaf.ts (the Quran.com default data IS the 1405
 // layout).

@@ -13,9 +13,15 @@
 // landed 114:6 on p604's topmost ayah, 112:1).
 'use client';
 
-import { useEffect, useState } from 'react';
+import { afterPaint } from '../lib/after-paint';
+import { useEffect, useRef, useState } from 'react';
+import { useT } from '../lib/i18n';
 import type { MushafEditionId } from '../lib/mushaf-edition';
 import UnifiedSearch from './UnifiedSearch';
+/* v1.7 (item 38/G10): shared modal focus (trap + initial focus +
+   restoration). The search input's own autoFocus is respected —
+   the hook leaves focus where it already is inside the dialog. */
+import { useModalFocus } from './SharedSheets';
 
 export default function ReaderSearch({
   open,
@@ -43,16 +49,20 @@ export default function ReaderSearch({
    *  a fresh open — empty overlay. */
   initialQuery?: string;
 }) {
+  const t = useT();
   const [rendered, setRendered] = useState(open);
   const [shown, setShown] = useState(false);
+  /* v1.7 (item 38/G10): focus trap + initial focus + restoration.
+     Called before the `if (!rendered) return null` below. */
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  useModalFocus(panelRef, open);
 
   // Mount / fade lifecycle: mount, then fade in; on close, fade out
   // and unmount after the transition.
   useEffect(() => {
     if (open) {
       setRendered(true);
-      const raf = requestAnimationFrame(() => requestAnimationFrame(() => setShown(true)));
-      return () => cancelAnimationFrame(raf);
+      return afterPaint(() => setShown(true));
     }
     setShown(false);
     const timer = window.setTimeout(() => setRendered(false), 200);
@@ -63,8 +73,9 @@ export default function ReaderSearch({
 
   return (
     <div
+      ref={panelRef}
       role="dialog"
-      aria-label="Search"
+      aria-label={t('common.search')}
       className="absolute inset-0 z-[60] flex flex-col transition-opacity duration-200"
       style={{ backgroundColor: 'var(--reader-bg)', opacity: shown ? 1 : 0 }}
     >

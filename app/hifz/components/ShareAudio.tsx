@@ -29,11 +29,11 @@
  *    Nothing is ever uploaded by the app; sharing hands the file to the
  *    app the user picks, downloading saves it to their device.
  *
- * Everything is free; no account, no Premium tier.
+ * No account is needed.
  */
 
 import { useState } from 'react';
-import { useT } from '../lib/i18n';
+import { t as translate, useT } from '../lib/i18n';
 
 /** One recorded recitation, held in memory only. */
 export interface SharedRecording {
@@ -118,8 +118,8 @@ export async function shareRecording(
   try {
     await navigator.share({
       files: [file],
-      title: 'My Quran recitation',
-      text: 'My recitation — please listen and correct me.',
+      title: translate('share.myRecitation'),
+      text: translate('share.listenCorrect'),
     });
     return 'shared';
   } catch (err) {
@@ -162,6 +162,13 @@ export function ShareAudioButtons({
   const t = useT();
   const [status, setStatus] = useState<string | null>(null);
   const shareSupported = canShareFiles(recording);
+  const neverShare = (() => {
+    try { return JSON.parse(localStorage.getItem('ili_planner_v1') ?? '{}').neverShareRecordings === true; }
+    catch { return false; }
+  })();
+  if (neverShare && recording) {
+    return <p className="text-xs" style={{ color: 'var(--reader-muted)' }}>{t('planner.neverShare')}</p>;
+  }
 
   if (!recording) {
     return (
@@ -199,7 +206,7 @@ export function ShareAudioButtons({
                 // 'cancelled': the user backed out of the share sheet — stay silent.
               })();
             }}
-            className="rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1FA36B] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1FA36B]"
+            className="rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#15803D] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
           >
             {t('share.shareTeacher')}
           </button>
@@ -210,7 +217,7 @@ export function ShareAudioButtons({
             downloadRecording(recording);
             setStatus(t('share.downloaded').replace('{file}', recording.fileName));
           }}
-          className="rounded-full border border-[#102E26] px-4 py-2 text-sm font-semibold text-[#102E26] hover:bg-[#E4FFF2] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1FA36B]"
+          className="rounded-full border border-[#102E26] px-4 py-2 text-sm font-semibold text-[#102E26] hover:bg-[#E4FFF2] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
         >
           {t('share.download')}
         </button>
@@ -224,7 +231,7 @@ export function ShareAudioButtons({
         {note ?? t('share.note')}
       </p>
       {status && (
-        <p role="status" className="mt-1 text-sm font-semibold text-[#1FA36B]">{status}</p>
+        <p role="status" className="mt-1 text-sm font-semibold text-[#15803D]">{status}</p>
       )}
     </div>
   );

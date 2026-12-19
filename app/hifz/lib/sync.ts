@@ -39,7 +39,9 @@ import {
   createDefaultSettings,
   loadMistakes,
   loadProgress,
+  mergeAyahProgress,
   loadSettings,
+  localDateString,
   saveMistakes,
   saveProgress,
   saveSettings,
@@ -156,14 +158,17 @@ function newer(a: string | null | undefined, b: string | null | undefined): bool
   return a > b;
 }
 
-/** Per-ayah merge: keep the newer record for each ayah. Streak: the doc
+/** Per-ayah merge: keep the newer record for each ayah, except
+ *  learnedAt which keeps the EARLIEST either device holds (SSM
+ *  v1.12 — mergeAyahProgress in progress.ts; the newer record must
+ *  never erase the day an ayah was first learned). Streak: the doc
  *  with the more recent lastActiveDate wins; on a tie the larger count
  *  wins. minutesToday: today's entry wins; older days are dropped. */
 export function mergeProgress(local: HifzProgress, cloud: HifzProgress): HifzProgress {
   const ayahs: HifzProgress['ayahs'] = { ...local.ayahs };
   for (const [key, c] of Object.entries(cloud.ayahs ?? {})) {
-    const l = ayahs[key];
-    if (!l || newer(c.lastPractised, l.lastPractised)) ayahs[key] = c;
+    const merged = mergeAyahProgress(ayahs[key], c);
+    if (merged) ayahs[key] = merged;
   }
   const cloudStreakNewer = newer(cloud.streak?.lastActiveDate, local.streak?.lastActiveDate);
   const streak =
@@ -172,7 +177,7 @@ export function mergeProgress(local: HifzProgress, cloud: HifzProgress): HifzPro
       (cloud.streak?.count ?? 0) > (local.streak?.count ?? 0))
       ? cloud.streak
       : local.streak;
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localDateString(); // local day, not UTC (v1.24 Phase 2)
   const minutesToday =
     cloud.minutesToday?.date === today && (local.minutesToday?.date !== today || (cloud.minutesToday.minutes ?? 0) >= (local.minutesToday.minutes ?? 0))
       ? cloud.minutesToday
@@ -335,7 +340,12 @@ function openOutbox(): Promise<IDBDatabase | null> {
       req.onupgradeneeded = () => {
         if (!req.result.objectStoreNames.contains(OUTBOX_STORE)) req.result.createObjectStore(OUTBOX_STORE);
       };
-      req.onsuccess = () => resolve(req.result);
+      req.onsuccess = () => {
+        // v1.24: close on version change so Delete All can delete
+        // this database instead of blocking on our connection.
+        req.result.onversionchange = () => req.result.close();
+        resolve(req.result);
+      };
       req.onerror = () => resolve(null);
     } catch {
       resolve(null);
@@ -343,47 +353,52 @@ function openOutbox(): Promise<IDBDatabase | null> {
   });
 }
 
+// v1.24: one read-write transaction per operation — concurrent
+// enqueues can no longer read the same old set and lose each
+// other's docs, and take-then-delete cannot drop a doc enqueued
+// in between. The connection always closes (Delete All hygiene).
 export async function queuePendingDocs(docs: SyncDocType[]): Promise<void> {
+  const db = await openOutbox();
+  if (!db) return;
   try {
-    const db = await openOutbox();
-    if (!db) return;
-    const existing = await new Promise<SyncDocType[]>((resolve) => {
-      try {
-        const req = db.transaction(OUTBOX_STORE, 'readonly').objectStore(OUTBOX_STORE).get(OUTBOX_KEY);
-        req.onsuccess = () => resolve(Array.isArray(req.result) ? (req.result as SyncDocType[]) : []);
-        req.onerror = () => resolve([]);
-      } catch {
-        resolve([]);
-      }
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(OUTBOX_STORE, 'readwrite');
+      const store = tx.objectStore(OUTBOX_STORE);
+      const req = store.get(OUTBOX_KEY);
+      req.onsuccess = () => {
+        const existing = Array.isArray(req.result) ? (req.result as SyncDocType[]) : [];
+        store.put([...new Set([...existing, ...docs])], OUTBOX_KEY);
+      };
+      tx.oncomplete = () => resolve();
+      tx.onabort = tx.onerror = () => reject(tx.error);
     });
-    const merged = [...new Set([...existing, ...docs])];
-    const tx = db.transaction(OUTBOX_STORE, 'readwrite');
-    tx.objectStore(OUTBOX_STORE).put(merged, OUTBOX_KEY);
   } catch {
     /* outbox failure is never fatal */
+  } finally {
+    db.close();
   }
 }
 
 export async function takePendingDocs(): Promise<SyncDocType[]> {
+  const db = await openOutbox();
+  if (!db) return [];
   try {
-    const db = await openOutbox();
-    if (!db) return [];
-    const pending = await new Promise<SyncDocType[]>((resolve) => {
-      try {
-        const req = db.transaction(OUTBOX_STORE, 'readonly').objectStore(OUTBOX_STORE).get(OUTBOX_KEY);
-        req.onsuccess = () => resolve(Array.isArray(req.result) ? (req.result as SyncDocType[]) : []);
-        req.onerror = () => resolve([]);
-      } catch {
-        resolve([]);
-      }
-    });
-    if (pending.length > 0) {
+    return await new Promise<SyncDocType[]>((resolve, reject) => {
       const tx = db.transaction(OUTBOX_STORE, 'readwrite');
-      tx.objectStore(OUTBOX_STORE).delete(OUTBOX_KEY);
-    }
-    return pending;
+      const store = tx.objectStore(OUTBOX_STORE);
+      const req = store.get(OUTBOX_KEY);
+      let pending: SyncDocType[] = [];
+      req.onsuccess = () => {
+        pending = Array.isArray(req.result) ? (req.result as SyncDocType[]) : [];
+        if (pending.length > 0) store.delete(OUTBOX_KEY);
+      };
+      tx.oncomplete = () => resolve(pending);
+      tx.onabort = tx.onerror = () => reject(tx.error);
+    });
   } catch {
     return [];
+  } finally {
+    db.close();
   }
 }
 

@@ -20,6 +20,8 @@
  * `LevelWarnings` is pure logic (no DOM) and unit-testable in Node.
  */
 
+import { t as translate } from './i18n';
+
 export type LevelWarning = 'clipping' | 'too-quiet' | 'noisy';
 
 /** Peak at/above this is clipping (dBFS). */
@@ -33,11 +35,14 @@ const CLIP_FRAMES = 3;
 const QUIET_FRAMES = 90;
 const NOISY_FRAMES = 120;
 
-export const LEVEL_WARNING_COPY: Record<LevelWarning, string> = {
-  clipping: 'Too loud — clipping. Move the phone a little further away.',
-  'too-quiet': 'Too quiet — move closer to the microphone.',
-  noisy: 'Noisy background — move somewhere quieter if you can.',
+export const LEVEL_WARNING_KEYS: Record<LevelWarning, string> = {
+  clipping: 'mic.warn.clipping',
+  'too-quiet': 'mic.warn.tooQuiet',
+  noisy: 'mic.warn.noisy',
 };
+export function levelWarningCopy(w: LevelWarning): string {
+  return translate(LEVEL_WARNING_KEYS[w]);
+}
 
 /**
  * Sustained-condition warnings from one level reading per animation

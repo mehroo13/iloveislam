@@ -18,7 +18,7 @@
 
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { getSurahById } from '../surahs';
 import { API, BISMILLAH, KHATTAB_TRANSLATION_ID, cleanTranslationText, translationLangDir, translationLangTag, translationName, type QuranScript } from '../../quran/lib';
 import { type MushafVerse } from '../lib/fetch';
@@ -38,6 +38,55 @@ import {
 } from '../lib/tajweed';
 import ReaderSurahHeader from './ReaderSurahHeader';
 import { ReaderRosette } from './ReaderPage';
+/* v1.7 (item 14/G11): one focusable "Ayah options" control per ayah —
+   the accessible equivalent of the word tap / long-press. */
+import AyahActionsMenu from './AyahActionsMenu';
+import { useT } from '../lib/i18n';
+import { fetchPageTranslation } from '../lib/page-translation';
+
+/* v1.35 hide toggle: the parent's revealed set only ever adds (and
+ * logs the peek, deduped by key). Re-hiding is a local overlay here:
+ * tap a hidden ayah to reveal it (peek logged), tap the same ayah
+ * again to hide it back (never un-logged). Module-shared so the
+ * continuous, translation and Bismillah sites agree; clears when
+ * Hide Verses turns off. Lit words, mistake words (tooltip),
+ * buttons and long-press word play keep precedence over the toggle. */
+let rehiddenVersesShared: ReadonlySet<string> = new Set();
+const rehiddenVerseListeners = new Set<() => void>();
+function subscribeRehiddenVerses(fn: () => void): () => void {
+  rehiddenVerseListeners.add(fn);
+  return () => { rehiddenVerseListeners.delete(fn); };
+}
+function setVerseRehidden(key: string, rehidden: boolean): void {
+  if (rehiddenVersesShared.has(key) === rehidden) return;
+  const next = new Set(rehiddenVersesShared);
+  if (rehidden) next.add(key); else next.delete(key);
+  rehiddenVersesShared = next;
+  rehiddenVerseListeners.forEach((fn) => fn());
+}
+function useRehiddenVerses(hideVerses: boolean | undefined): ReadonlySet<string> {
+  const rehidden = useSyncExternalStore(
+    subscribeRehiddenVerses,
+    () => rehiddenVersesShared,
+    () => rehiddenVersesShared,
+  );
+  useEffect(() => {
+    if (hideVerses === false && rehiddenVersesShared.size > 0) {
+      rehiddenVersesShared = new Set();
+      rehiddenVerseListeners.forEach((fn) => fn());
+    }
+  }, [hideVerses]);
+  return rehidden;
+}
+/** Effective hidden state for one ayah/Bismillah key. */
+function verseHidden(
+  hideVerses: boolean | undefined,
+  revealed: ReadonlySet<string> | undefined,
+  rehidden: ReadonlySet<string>,
+  key: string,
+): boolean {
+  return !!hideVerses && (!(revealed?.has(key) ?? false) || rehidden.has(key));
+}
 
 const INK = 'var(--reader-ink)';
 const MUTED = 'var(--reader-muted)';
@@ -101,7 +150,7 @@ function AyahWords({
   /** WORD PLAY (2026-11-27): press and hold a word to hear just
    *  that word. The keys are the display word's engine keys — the
    *  parent resolves them onto the audio segment (see playWord). */
-  onPlayWord?: (verseKey: string, page: number, keys: string[]) => void;
+  onPlayWord?: (verseKey: string, page: number, keys: string[], position?: number) => void;
 }) {
   const guard = useTapGuard();
   // WORD PLAY: a hold on a revealed word plays just that word. No
@@ -109,8 +158,8 @@ function AyahWords({
   // — a hidden verse peeks on tap, never plays — and a hold on a red
   // mistake word plays the word instead of opening its tooltip (the
   // click that follows the hold is suppressed, see below).
-  const longPress = useWordLongPress((verseKey, keys) => {
-    if (clickable !== false) onPlayWord?.(verseKey, page, keys);
+  const longPress = useWordLongPress((verseKey, keys, position) => {
+    if (clickable !== false) onPlayWord?.(verseKey, page, keys, position);
   });
   const words = verseDisplayWords(verse, script);
   // Align this ayah's display words to the tajweed text once per
@@ -142,7 +191,7 @@ function AyahWords({
         // only on a revealed verse. The pointerdown merges with the
         // tap guard's (a red word records both); the other hold
         // handlers are the word's own.
-        const lpBind = clickable !== false && onPlayWord ? longPress.bind(verse.verse_key, w.keys) : null;
+        const lpBind = clickable !== false && onPlayWord ? longPress.bind(verse.verse_key, w.keys, w.position) : null;
         const off = offsets[i] ?? -1;
         // Tajweed colours (display only): coloured letter-runs inside
         // the word span, exactly like the Book reader — the green/red
@@ -172,7 +221,7 @@ function AyahWords({
               // a word in both buckets (correct → highlighted, missed
               // → mistake), so the flip cannot green a mistake word
               // outside playback.
-              className={`reader-word${highlighted ? ' highlight-green' : mistake ? (mistake.type === 'uncertain' ? ' highlight-amber' : ' highlight-red') : ''}${mistake ? ' mistake-word' : ''}`}
+              className={`reader-word${highlighted ? ' highlight-green' : mistake ? (mistake.type === 'tracking' ? ' highlight-blue' : mistake.type === 'uncertain' || mistake.type === 'provisional' ? ' highlight-amber' : ' highlight-red') : ''}${mistake ? ' mistake-word' : ''}`}
               style={tajweedOn ? undefined : { color: TAJWEED_BLACK }}
               onPointerDown={(e) => {
                 if (mistake && clickable !== false) guard.down(e);
@@ -285,8 +334,8 @@ export function consumeWordLongPress(): boolean {
  *  the pointer id guards against a second finger cancelling the
  *  first hold. onContextMenu is swallowed so a hold never pops the
  *  browser's callout / selection menu over the word. */
-export function useWordLongPress(onLongPress: (verseKey: string, keys: string[]) => void) {
-  const press = useRef<{ id: number; x: number; y: number; timer: number | null } | null>(null);
+export function useWordLongPress(onLongPress: (verseKey: string, keys: string[], position?: number) => void) {
+  const press = useRef<{ id: number; x: number; y: number; timer: number | null; fired?: boolean } | null>(null);
   const cbRef = useRef(onLongPress);
   cbRef.current = onLongPress;
   useEffect(
@@ -298,19 +347,26 @@ export function useWordLongPress(onLongPress: (verseKey: string, keys: string[])
   );
   const cancel = (e: React.PointerEvent) => {
     const p = press.current;
-    if (p && p.id === e.pointerId && p.timer !== null) {
+    if (!p || p.id !== e.pointerId) return;
+    if (p.timer !== null) {
       window.clearTimeout(p.timer);
       p.timer = null;
     }
+    // v1.36: refresh click suppression at RELEASE, however long the
+    // hold lasted. The old fixed 2.5s window from fire expired on
+    // holds over ~3s, so the release click then started ayah/line
+    // playback — he heard the following words after the held word.
+    if (p.fired) markWordLongPress();
+    press.current = null;
   };
   return {
-    bind: (verseKey: string, keys: string[]) => ({
+    bind: (verseKey: string, keys: string[], position?: number) => ({
       onPointerDown: (e: React.PointerEvent) => {
         if (press.current?.timer !== null && press.current?.timer !== undefined) window.clearTimeout(press.current.timer);
         const timer = window.setTimeout(() => {
-          press.current = null;
+          if (press.current) { press.current.timer = null; press.current.fired = true; }
           markWordLongPress();
-          cbRef.current(verseKey, keys);
+          cbRef.current(verseKey, keys, position);
         }, WORD_LONG_PRESS_MS);
         press.current = { id: e.pointerId, x: e.clientX, y: e.clientY, timer };
       },
@@ -362,8 +418,10 @@ function SurahIntro({
   // text, and leaving it sharp while every ayah is blurred defeats
   // Hide mode for that line at every surah (seen live 2026-11-28).
   // Tap-to-peek reveals it, like an ayah.
+  const rehidden = useRehiddenVerses(hideVerses);
   const bKey = `B${sid}`;
-  const bHidden = !!hideVerses && !(revealed?.has(bKey) ?? false);
+  const bHidden = verseHidden(hideVerses, revealed, rehidden, bKey);
+  const bToggleBack = !!hideVerses && !bHidden && !!onReveal;
   return (
     <div className="mb-3">
       <ReaderSurahHeader name={name} />
@@ -377,9 +435,22 @@ function SurahIntro({
             fontSize: `${arabicSize ?? 1.6}rem`,
             ...(bHidden
               ? { filter: 'blur(7px)', cursor: 'pointer', userSelect: 'none' }
-              : undefined),
+              : bToggleBack
+                ? { cursor: 'pointer' }
+                : undefined),
           }}
-          onClick={bHidden && onReveal ? () => onReveal(bKey) : undefined}
+          {...(hideVerses ? { role: 'button' as const, tabIndex: 0, 'aria-pressed': !bHidden } : {})}
+          onKeyDown={hideVerses && onReveal ? (e) => {
+            if (e.key !== 'Enter' && e.key !== ' ') return;
+            e.preventDefault();
+            if (bHidden) { setVerseRehidden(bKey, false); onReveal(bKey); }
+            else setVerseRehidden(bKey, true);
+          } : undefined}
+          onClick={bHidden && onReveal
+            ? () => { setVerseRehidden(bKey, false); onReveal(bKey); }
+            : bToggleBack
+              ? () => setVerseRehidden(bKey, true)
+              : undefined}
         >
           {BISMILLAH}
         </p>
@@ -439,6 +510,7 @@ export function ReaderContinuousText({
   tajweedOn = true,
   onPlayFromVerse,
   onPlayWord,
+  onRosetteClick,
 }: {
   pages: { page: number; verses: MushafVerse[]; meta: ReaderPageData['meta']; tajweed?: Record<number, TajweedSurah> }[];
   textSize: number;
@@ -457,12 +529,16 @@ export function ReaderContinuousText({
   /** TAP TO PLAY (2026-11-27): tap an ayah to hear the recitation
    *  from there. The second arg is the mushaf page the ayah sits
    *  on, so the queue is fetched for the right page. */
-  onPlayFromVerse?: (verseKey: string, page: number) => void;
+  onPlayFromVerse?: (verseKey: string, page: number, wordTarget?: { position: number; keys: string[] }, force?: boolean) => void;
   /** WORD PLAY (2026-11-27): press and hold a word to hear just
    *  that word. Passed through to AyahWords with the page. */
-  onPlayWord?: (verseKey: string, page: number, keys: string[]) => void;
+  onPlayWord?: (verseKey: string, page: number, keys: string[], position?: number) => void;
+  /** Open this ayah's tafsir sheet (rosette tap / Ayah menu). */
+  onRosetteClick?: (verseKey: string) => void;
 }) {
+  const t = useT();
   const guard = useTapGuard();
+  const rehidden = useRehiddenVerses(hideVerses);
   const seenSurahs = new Set<number>();
   return (
     <div className="w-full px-1 pb-10">
@@ -505,9 +581,10 @@ export function ReaderContinuousText({
                     className={`${scriptFontClass(script)} text-justify leading-[2.1]`}
                     style={{ fontSize: `${textSize}rem`, color: INK }}
                   >
-                    {g.verses.map((v) => {
+                  {g.verses.map((v) => {
                       const key = `V${v.verse_key}`;
-                      const hidden = hideVerses && !revealed.has(key);
+                      const hidden = verseHidden(hideVerses, revealed, rehidden, key);
+                      const toggleBack = hideVerses && !hidden;
                       const ayahNum = Number(v.verse_key.split(':')[1]);
                       return (
                         <span
@@ -528,12 +605,37 @@ export function ReaderContinuousText({
                           // WORD PLAY: a tap that follows a word
                           // long-press is suppressed — the hold
                           // already played just that word.
-                          onPointerDown={hidden ? guard.down : onPlayFromVerse ? guard.down : undefined}
+                          {...(hideVerses ? { role: 'button' as const, tabIndex: 0, 'aria-pressed': !hidden, 'aria-label': t('reader.hideToggleAria').replace('{key}', v.verse_key) } : {})}
+                          onKeyDown={hideVerses ? (e) => {
+                            if ((e.target as HTMLElement).closest('button')) return;
+                            if (e.key !== 'Enter' && e.key !== ' ') return;
+                            e.preventDefault();
+                            if (hidden) { setVerseRehidden(key, false); onReveal(key, versePeekInfo(v, script)); }
+                            else setVerseRehidden(key, true);
+                          } : undefined}
+                          onPointerDown={hidden || toggleBack || onPlayFromVerse ? guard.down : undefined}
                           onClick={
                             hidden
                               ? (e) => {
-                                  if (guard.ok(e)) onReveal(key, versePeekInfo(v, script));
+                                  if ((e.target as HTMLElement).closest('button')) return;
+                                  if (guard.ok(e)) {
+                                    setVerseRehidden(key, false);
+                                    onReveal(key, versePeekInfo(v, script));
+                                  }
                                 }
+                              : toggleBack
+                                ? (e) => {
+                                    const t = e.target as HTMLElement;
+                                    if (t.closest('button') || t.closest('.mistake-word')) return;
+                                    if (consumeWordLongPress()) return;
+                                    if (!guard.ok(e)) return;
+                                    // Lit words never toggle: they play.
+                                    if (t.closest('.highlight-green')) {
+                                      onPlayFromVerse?.(v.verse_key, page);
+                                      return;
+                                    }
+                                    setVerseRehidden(key, true);
+                                  }
                               : onPlayFromVerse
                                 ? (e) => {
                                     const t = e.target as HTMLElement;
@@ -546,7 +648,9 @@ export function ReaderContinuousText({
                           style={
                             hidden
                               ? { filter: 'blur(7px)', cursor: 'pointer', userSelect: 'none' }
-                              : undefined
+                              : toggleBack
+                                ? { cursor: 'pointer' }
+                                : undefined
                           }
                         >
                           <AyahWords
@@ -562,6 +666,28 @@ export function ReaderContinuousText({
                             onPlayWord={onPlayWord}
                           />{' '}
                           <ReaderRosette ayah={ayahNum} />
+                          {/* v1.7 repair (G11): one focusable "Ayah
+                              options" control per ayah — the same
+                              menu the mushaf lines and translation
+                              mode already render. sr-only trigger so
+                              the flowing justified text is untouched;
+                              the ayah span's tap-to-play already
+                              ignores taps on buttons. */}
+                          <AyahActionsMenu
+                            verseKey={v.verse_key}
+                            page={page}
+                            surahId={g.sid}
+                            ayahNum={ayahNum}
+                            indopakText={v.words
+                              .filter((w) => w.char_type_name !== 'end')
+                              .map((w) => w.text_indopak ?? w.text_uthmani ?? '')
+                              .join(' ')}
+                            mistakes={mistakes}
+                            onPlayFromVerse={onPlayFromVerse}
+                            onRosetteClick={onRosetteClick}
+                            onMistakeWordClick={onMistakeWordClick}
+                            srOnlyTrigger
+                          />
                         </span>
                       );
                     })}
@@ -666,14 +792,17 @@ function TranslationAyahBlock({
   /** TAP TO PLAY (2026-11-27): tap the ayah (Arabic or its
    *  translation) to hear the recitation from there. The second
    *  arg is the mushaf page the ayah sits on. */
-  onPlayFromVerse?: (verseKey: string, page: number) => void;
+  onPlayFromVerse?: (verseKey: string, page: number, wordTarget?: { position: number; keys: string[] }, force?: boolean) => void;
   /** WORD PLAY (2026-11-27): press and hold a word to hear just
    *  that word. Passed through to AyahWords with the page. */
-  onPlayWord?: (verseKey: string, page: number, keys: string[]) => void;
+  onPlayWord?: (verseKey: string, page: number, keys: string[], position?: number) => void;
 }) {
+  const t = useT();
   const guard = useTapGuard();
+  const rehidden = useRehiddenVerses(hideVerses);
   const key = `V${verse.verse_key}`;
-  const hidden = hideVerses && !revealed.has(key);
+  const hidden = verseHidden(hideVerses, revealed, rehidden, key);
+  const toggleBack = hideVerses && !hidden;
   const ayahNum = Number(verse.verse_key.split(':')[1]);
   const sid = Number(verse.verse_key.split(':')[0]);
   return (
@@ -707,18 +836,45 @@ function TranslationAyahBlock({
     >
       {/* Arabic — blurs in Hide Verses mode; tap reveals. */}
       <div
-        onPointerDown={hidden ? guard.down : undefined}
+        {...(hideVerses ? { role: 'button' as const, tabIndex: 0, 'aria-pressed': !hidden, 'aria-label': t('reader.hideToggleAria').replace('{key}', verse.verse_key) } : {})}
+        onKeyDown={hideVerses ? (e) => {
+          if ((e.target as HTMLElement).closest('button')) return;
+          if (e.key !== 'Enter' && e.key !== ' ') return;
+          e.preventDefault();
+          if (hidden) { setVerseRehidden(key, false); onReveal(key, versePeekInfo(verse, script)); }
+          else setVerseRehidden(key, true);
+        } : undefined}
+        onPointerDown={hidden || toggleBack ? guard.down : undefined}
         onClick={
           hidden
             ? (e) => {
-                if (guard.ok(e)) onReveal(key, versePeekInfo(verse, script));
+                if ((e.target as HTMLElement).closest('button')) return;
+                e.stopPropagation();
+                if (guard.ok(e)) {
+                  setVerseRehidden(key, false);
+                  onReveal(key, versePeekInfo(verse, script));
+                }
               }
-            : undefined
+            : toggleBack
+              ? (e) => {
+                  const target = e.target as HTMLElement;
+                  // Buttons, mistake tooltip and lit words keep
+                  // precedence (they bubble to their own handlers /
+                  // tap-to-play); anything else hides the ayah back.
+                  if (target.closest('button') || target.closest('.mistake-word')
+                    || target.closest('.highlight-green')) return;
+                  if (consumeWordLongPress()) return;
+                  e.stopPropagation();
+                  if (guard.ok(e)) setVerseRehidden(key, true);
+                }
+              : undefined
         }
         style={
           hidden
             ? { filter: 'blur(7px)', cursor: 'pointer', userSelect: 'none' }
-            : undefined
+            : toggleBack
+              ? { cursor: 'pointer' }
+              : undefined
         }
       >
         <p
@@ -743,7 +899,7 @@ function TranslationAyahBlock({
           {onRosetteClick ? (
             <button
               type="button"
-              aria-label={`Tafsir for ${verse.verse_key}`}
+              aria-label={t('reader.tafsirFor').replace('{key}', verse.verse_key)}
               onPointerDown={guard.down}
               onClick={(e) => {
                 if (guard.ok(e)) onRosetteClick(verse.verse_key);
@@ -755,6 +911,25 @@ function TranslationAyahBlock({
           ) : (
             <ReaderRosette ayah={ayahNum} />
           )}
+          {/* v1.7 (item 14/G11): one focusable "Ayah options" control
+              per ayah — the accessible equivalent of the word tap /
+              long-press actions. Visible here (block layout, not
+              justified Mushaf lines). */}
+          {' '}
+          <AyahActionsMenu
+            verseKey={verse.verse_key}
+            page={page}
+            surahId={sid}
+            ayahNum={ayahNum}
+            indopakText={verse.words
+              .filter((w) => w.char_type_name !== 'end')
+              .map((w) => w.text_indopak ?? w.text_uthmani ?? '')
+              .join(' ')}
+            mistakes={mistakes}
+            onPlayFromVerse={onPlayFromVerse}
+            onRosetteClick={onRosetteClick}
+            onMistakeWordClick={onMistakeWordClick}
+          />
         </p>
       </div>
       {/* Translation in the selected language — stays visible as the
@@ -765,22 +940,26 @@ function TranslationAyahBlock({
           (`<sup foot_note=…>1</sup>`, rendered literally before
           the Part 1 fix); cleanTranslationText strips the whole
           marker — tag and number — and nothing else. */}
-      {translationFailed ? (
-        <p dir="ltr" className="pt-2 text-[14px] leading-relaxed text-[#DC2626]">
-          Could not load the translation for this surah.
-        </p>
-      ) : translation ? (
+      {translation ? (
         <p
           lang={translationLangTag(translationId)}
           dir={translationLangDir(translationId)}
           translate="no"
-          className="pt-2 text-[15px] leading-relaxed text-[#374151]"
+          className="pt-2 text-[15px] leading-relaxed [overflow-wrap:anywhere]"
+          style={{ color: INK }}
         >
           {cleanTranslationText(translation)}
         </p>
+      ) : translationFailed ? (
+        /* Honest partial (v1.28): this ayah's translation did not
+           arrive validated — say so here; the group banner above
+           carries the Retry. Never another ayah's text. */
+        <p className="pt-2 text-[14px] leading-relaxed [overflow-wrap:anywhere]" style={{ color: 'var(--reader-danger, #B91C1C)' }}>
+          {t('reader.translationFailed')}
+        </p>
       ) : (
-        <p dir="ltr" className="pt-2 text-[14px] leading-relaxed" style={{ color: MUTED }}>
-          Loading translation…
+        <p className="pt-2 text-[14px] leading-relaxed" style={{ color: MUTED }}>
+          {t('reader.loadingTranslation')}
         </p>
       )}
       <p dir="ltr" className="pt-1 text-[12px]" style={{ color: MUTED }}>
@@ -836,71 +1015,138 @@ export function ReaderTranslationMode({
   tajweedOn?: boolean;
   /** TAP TO PLAY (2026-11-27): tap an ayah to hear the recitation
    *  from there. Passed through to each TranslationAyahBlock. */
-  onPlayFromVerse?: (verseKey: string, page: number) => void;
+  onPlayFromVerse?: (verseKey: string, page: number, wordTarget?: { position: number; keys: string[] }, force?: boolean) => void;
   /** WORD PLAY (2026-11-27): press and hold a word to hear just
    *  that word. Passed through to each TranslationAyahBlock. */
-  onPlayWord?: (verseKey: string, page: number, keys: string[]) => void;
+  onPlayWord?: (verseKey: string, page: number, keys: string[], position?: number) => void;
 }) {
   // Keyed by `${surah}:${translationId}` so switching translations
   // never shows the previous translation's text.
-  const [translations, setTranslations] = useState<Record<string, Record<number, string>>>({});
-  const [loading, setLoading] = useState<Record<number, boolean>>({});
-  const [failed, setFailed] = useState<Record<number, boolean>>({});
-  const loadedRef = useRef<Record<string, boolean>>({});
+  const t = useT();
+  type Slot = {
+    status: 'loading' | 'ready' | 'partial' | 'failed';
+    map: Record<number, string>;
+    missing: number[];
+  };
+  const [slots, setSlots] = useState<Record<string, Slot>>({});
+  const controllersRef = useRef(new Map<string, AbortController>());
+  const attemptedRef = useRef(new Map<string, string>());
 
-  // Fetch the selected translation for each surah in the loaded
-  // range, once per surah per translation. Khattab (131) is not a
-  // v4 resource — it comes from its own route; every other id comes
-  // from v4.
+  const loadSlot = useCallback(
+    (sid: number, required: number[]) => {
+      const loadKey = `${sid}:${translationId}`;
+      if (controllersRef.current.has(loadKey)) return; // dedupe in-flight
+      const ctrl = new AbortController();
+      controllersRef.current.set(loadKey, ctrl);
+      attemptedRef.current.set(loadKey, required.join(','));
+      setSlots((prev) => ({
+        ...prev,
+        [loadKey]: {
+          status: 'loading',
+          map: prev[loadKey]?.map ?? {},
+          missing: prev[loadKey]?.missing ?? [],
+        },
+      }));
+      const khattab = translationId === KHATTAB_TRANSLATION_ID;
+      const url = khattab
+        ? `https://www.iloveislam.life/api/quran/khattab/${sid}`
+        : `${API}/verses/by_chapter/${sid}?fields=text_uthmani&translations=${translationId}&per_page=all`;
+      void fetchPageTranslation({
+        url,
+        surahId: sid,
+        translationId,
+        khattab,
+        required,
+        signal: ctrl.signal,
+      }).then((result) => {
+        // Stale-response guard: only the current controller for
+        // this slot may write state.
+        if (controllersRef.current.get(loadKey) !== ctrl) return;
+        controllersRef.current.delete(loadKey);
+        if (result.status === 'cancelled') {
+          attemptedRef.current.delete(loadKey);
+          setSlots((prev) => {
+            const next = { ...prev };
+            delete next[loadKey];
+            return next;
+          });
+          return;
+        }
+        setSlots((prev) => ({
+          ...prev,
+          [loadKey]: { status: result.status as Slot['status'], map: result.map, missing: result.missing },
+        }));
+      });
+    },
+    [translationId],
+  );
+
+  // Required ayah set per surah from the verses actually loaded;
+  // abort in-flight slots no longer on screen (or for a previous
+  // translator); load slots whose required set is not yet covered.
+  // Bounded automatic retry + honest partial live in
+  // lib/page-translation.ts — a missing ayah never loops forever.
   useEffect(() => {
+    const needed = new Map<number, Set<number>>();
     for (const { verses } of pages) {
-      for (const g of groupBySurah(verses)) {
-        const sid = g.sid;
-        const loadKey = `${sid}:${translationId}`;
-        if (loadedRef.current[loadKey] || loading[sid] || translations[loadKey]) continue;
-        loadedRef.current[loadKey] = true;
-        setLoading((l) => ({ ...l, [sid]: true }));
-        const url =
-          translationId === KHATTAB_TRANSLATION_ID
-            ? `/api/quran/khattab/${sid}`
-            : `${API}/verses/by_chapter/${sid}?fields=text_uthmani&translations=${translationId}&per_page=all`;
-        fetch(url)
-          .then((r) => {
-            if (!r.ok) throw new Error(`translation ${sid}: ${r.status}`);
-            return r.json();
-          })
-          .then((d: { translations?: Record<number, string>; verses?: { verse_number?: number; translations?: { text?: string }[] }[] }) => {
-            if (d.translations) {
-              setTranslations((t) => ({ ...t, [loadKey]: d.translations ?? {} }));
-            } else if (Array.isArray(d.verses)) {
-              const map: Record<number, string> = {};
-              for (const v of d.verses) {
-                if (typeof v?.verse_number === 'number' && v.translations?.[0]?.text) {
-                  map[v.verse_number] = v.translations[0].text;
-                }
-              }
-              setTranslations((t) => ({ ...t, [loadKey]: map }));
-            } else {
-              throw new Error(`translation ${sid}: unexpected payload`);
-            }
-            setFailed((f) => ({ ...f, [sid]: false }));
-          })
-          .catch(() => {
-            loadedRef.current[loadKey] = false;
-            setFailed((f) => ({ ...f, [sid]: true }));
-          })
-          .finally(() => setLoading((l) => ({ ...l, [sid]: false })));
+      for (const v of verses) {
+        const [sid, ayah] = v.verse_key.split(':').map(Number);
+        if (!Number.isInteger(sid) || !Number.isInteger(ayah)) continue;
+        if (!needed.has(sid)) needed.set(sid, new Set());
+        needed.get(sid)!.add(ayah);
       }
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    // `loading` is a dep on purpose: if the user switches translation
-    // while a surah is still loading, the first fetch is skipped and
-    // this re-runs when it finishes, so the new translation loads.
-  }, [pages, translationId, loading]);
+    const neededKeys = new Set([...needed.keys()].map((sid) => `${sid}:${translationId}`));
+    for (const [key, ctrl] of [...controllersRef.current]) {
+      if (!neededKeys.has(key)) {
+        ctrl.abort();
+        controllersRef.current.delete(key);
+        attemptedRef.current.delete(key);
+      }
+    }
+    for (const [sid, ayahs] of needed) {
+      const loadKey = `${sid}:${translationId}`;
+      const required = [...ayahs].sort((a, b) => a - b);
+      const slot = slots[loadKey];
+      const covered =
+        slot &&
+        slot.status !== 'loading' &&
+        required.every((ayah) => ayah in slot.map || slot.missing.includes(ayah));
+      if (covered) continue;
+      if (controllersRef.current.has(loadKey)) continue;
+      if (attemptedRef.current.get(loadKey) === required.join(',')) continue;
+      loadSlot(sid, required);
+    }
+  }, [pages, translationId, slots, loadSlot]);
+
+  // Abort everything on unmount.
+  useEffect(() => {
+    const controllers = controllersRef.current;
+    return () => {
+      for (const ctrl of controllers.values()) ctrl.abort();
+      controllers.clear();
+    };
+  }, []);
+
+  const retrySlot = useCallback(
+    (sid: number) => {
+      const required = new Set<number>();
+      for (const { verses } of pages) {
+        for (const v of verses) {
+          const [vsid, ayah] = v.verse_key.split(':').map(Number);
+          if (vsid === sid && Number.isInteger(ayah)) required.add(ayah);
+        }
+      }
+      attemptedRef.current.delete(`${sid}:${translationId}`);
+      loadSlot(sid, [...required].sort((a, b) => a - b));
+    },
+    [pages, translationId, loadSlot],
+  );
 
   // A surah split across two mushaf pages gets ONE header ornament
   // (on its first appearance) — same as ReaderContinuousText.
   const seenSurahs = new Set<number>();
+  const seenBanners = new Set<number>();
   return (
     <div className="w-full px-1 pb-4">
       {pages.map(({ page, verses, meta, tajweed }, pageIdx) => {
@@ -914,6 +1160,11 @@ export function ReaderTranslationMode({
               const startsHere = Number(g.verses[0]?.verse_key.split(':')[1]) === 1;
               const first = startsHere && !seenSurahs.has(g.sid);
               if (first) seenSurahs.add(g.sid);
+              const slot = slots[`${g.sid}:${translationId}`];
+              const showBanner =
+                (slot?.status === 'partial' || slot?.status === 'failed') &&
+                !seenBanners.has(g.sid);
+              if (showBanner) seenBanners.add(g.sid);
               return (
                 <div key={`${page}-${g.sid}`}>
                   {/* Bismillah at the ayah text size (1.5rem) so the intro
@@ -928,6 +1179,25 @@ export function ReaderTranslationMode({
                       onReveal={onReveal}
                     />
                   )}
+                  {showBanner && (
+                    <div
+                      role="alert"
+                      data-testid={`translation-retry-${g.sid}`}
+                      className="mb-4 flex items-center gap-3 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-4 py-2"
+                    >
+                      <p className="min-w-0 flex-1 text-[14px] leading-snug [overflow-wrap:anywhere]" style={{ color: '#991B1B' }}>
+                        {t('reader.translationFailed')}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => retrySlot(g.sid)}
+                        className="min-h-12 shrink-0 rounded-full px-4 text-[14px] font-bold focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
+                        style={{ color: INK }}
+                      >
+                        {t('common.retry')}
+                      </button>
+                    </div>
+                  )}
                   {g.verses.map((v) => {
                     const ayahNum = Number(v.verse_key.split(':')[1]);
                     return (
@@ -936,8 +1206,8 @@ export function ReaderTranslationMode({
                         verse={v}
                         page={page}
                         meta={meta}
-                        translation={translations[`${g.sid}:${translationId}`]?.[ayahNum]}
-                        translationFailed={failed[g.sid] === true}
+                        translation={slot?.map[ayahNum]}
+                        translationFailed={slot?.missing.includes(ayahNum) === true}
                         translationId={translationId}
                         hideVerses={hideVerses}
                         revealed={revealed}
@@ -973,7 +1243,7 @@ export function ReaderTranslationMode({
         );
       })}
       <p dir="ltr" className="pt-1 text-center text-[12px] leading-snug" style={{ color: MUTED }}>
-        Translation: {translationName(translationId)}.
+        {t('reader.translationLabel')}: {translationName(translationId)}.
       </p>
     </div>
   );

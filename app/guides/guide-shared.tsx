@@ -20,7 +20,7 @@ export const GUIDES: { slug: string; title: string; blurb: string }[] = [
     slug: 'memorize-quran-online-free',
     title: 'Memorize Quran Online Free',
     blurb:
-      'Memorize in your browser — nothing to install, no sign-up, no payment — with instant word-by-word feedback.',
+      'Memorize in your browser with instant word-by-word feedback.',
   },
   {
     slug: 'quran-recitation-checker',
@@ -38,7 +38,7 @@ export const GUIDES: { slug: string; title: string; blurb: string }[] = [
     slug: 'best-hifz-app',
     title: 'Best Hifz App',
     blurb:
-      'How to choose a Quran memorization app — what to compare, what is free, and what this site does differently.',
+      'How to choose a Quran memorization app — what to compare and what this site does differently.',
   },
   {
     slug: 'tajweed',
@@ -152,7 +152,7 @@ export function GuideFaq({ faqs }: { faqs: Faq[] }) {
 export function GuideCta() {
   return (
     <div className="rounded-[12px] border border-[#E5E7EB] bg-white p-6 text-center shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
-      <h2 className="text-lg font-bold">Try it now — free, no sign-up</h2>
+      <h2 className="text-lg font-bold">Try it now</h2>
       <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-[#6B7280]">
         Open the coach, pick a surah, and recite aloud. The coach listens and shows you,
         word by word, how you did.

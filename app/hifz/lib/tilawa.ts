@@ -7,24 +7,48 @@
  * the UI.
  *
  * LOADING RULES (spec §6 performance budget):
- *  - The engine is loaded ONLY on demand, via dynamic `import()` inside
- *    `loadEngine()`. Nothing in this module is statically imported by a
- *    page: the coach itself is loaded with `next/dynamic(..., { ssr: false })`
- *    and only calls `loadEngine()` after the user taps "Recite".
+ *  - The engine is loaded via dynamic `import()` inside
+ *    `loadEngine()` — never in the first-paint bundle. The reader
+ *    warms it at idle only (lib/engine-idle-warm.ts: after the page
+ *    is interactive, inside requestIdleCallback, deferred during
+ *    scroll/zoom; lite bundled, full only when already cached);
+ *    a tap before the warm finishes joins the same load behind the
+ *    30 s in-tap buffer and the staged preparing state.
  *  - `onnxruntime-web` is therefore never in the first-paint bundle.
- *  - Model tiers: `full` (68 MB, `tilawa-v2-full-c16-l128-int8@1`, default) and `lite`
- *    (25 MB, `tilawa-v2-lite-c16-l128-int8@1`). `tier: 'auto'` (default) lets
- *    Tilawa pick lite on devices reporting < 4 GB RAM or mobile without
- *    WebGPU. `onnxruntime-web` is pinned to 1.30.0 because that is the
- *    version Tilawa hosts its WASM runtime for at tilawa.dev (see its
- *    v2/manifest.json); a newer ORT would fail to load its WASM files.
+ *  - Model tiers: `lite` (25 MB, `tilawa-v3-lite-c16-l256-int8@1`,
+ *    bundled in the app) and `full` (68 MB,
+ *    `tilawa-v3-full-c16-l256-int8@1`, downloaded once). LITE is the
+ *    default everywhere (Mehran's 2026-12-14 decision, reversing
+ *    his 2026-12-10 full-default pick — identical A/B scores, and
+ *    lite works offline immediately with no 68 MB first-use
+ *    download). Full is an explicit Settings choice only
+ *    (lib/engine-tier.ts): `loadEngine()` defaults to
+ *    `readEngineTierChoice()` (stored choice, else
+ *    `ENGINE_TIER_POLICY` = `'lite'`) and every call site passes
+ *    `readEngineTierChoice()`, so `tier: 'auto'` (which would let
+ *    Tilawa pick by device) is never used.
+ *    `onnxruntime-web` is pinned to 1.30.0 (TILAWA_ORT_VERSION)
+ *    because that is the version whose jsep WASM pair ships bundled
+ *    in the app (`public/tilawa/v2/runtime/ort/1.30.0/`) and that
+ *    Tilawa hosts at tilawa.dev for the website; a newer ORT would
+ *    fail to load its WASM files. In the app the SDK is always
+ *    pointed at the bundled pair via `wasmPaths`
+ *    (resolveTilawaWasmPaths) — for BOTH tiers: the full tier's
+ *    assetBase is the CDN (its model downloads), and without an
+ *    explicit wasmPaths the SDK derives the runtime URL from that
+ *    CDN base, so a full-tier load fetched its WASM from
+ *    tilawa.dev and died offline / on any CDN failure with a
+ *    provider error that then poisoned the in-page lite fallback
+ *    (ORT backend abort is sticky for the page lifetime).
  *  - Downloads report progress (`onProgress`) and are cancellable via
  *    `AbortSignal`. Files are cached by the Cache API after the first
  *    download, so repeat visits are near-instant and the coach can work
  *    offline once cached.
  *
- * WHAT THE ENGINE GIVES US (Tilawa 2.0.1, `@tilawa/core/web`):
- *  - `createTilawa({ tier, onProgress, signal })` → `Tilawa`
+ * WHAT THE ENGINE GIVES US (Tilawa 2.4.0, `@tilawa/core/web`):
+ *  - `createTilawa({ tier, onProgress, signal, telemetry: false })` →
+ *    `Tilawa` (telemetry is ON by default from 2.3.0; we always pass
+ *    `false` — see loadEngine).
  *  - `startMemorization({ surah, fromAyah, toAyah })` — a declared-passage
  *    session: the tracker stays inside the passage and `position` events
  *    carry the word the reciter should be on (`expected`).
@@ -63,15 +87,30 @@
  *    started after them, so they were never attempted, however the checker
  *    flagged them (Mehran, 2026-11-26).
  *  - uncertain (Phase 1, mic upgrade): the checker flagged the word and
- *    then doubted it (`resolved` / `uncertain`), or flagged it before the
- *    anchor where the alignment is too weak to say which word was wrong.
- *    Shown neutrally (amber, "not sure — try this word again"), never as
- *    a definite error, never in the mistake log, never touching the streak.
+ *    then doubted it (`uncertain` — too unclear to judge), or flagged it
+ *    before the anchor where the alignment is too weak to say which word
+ *    was wrong. Shown neutrally (amber, "not sure — try this word
+ *    again"), never as a definite error, never in the mistake log, never
+ *    touching the streak.
+ *  - self-corrected (v1.17): the checker flagged the word and the
+ *    reciter then said it right (`resolved` — a self-correction or a
+ *    recovered skip). This is NOT uncertain: the word was genuinely
+ *    recited correctly, so it counts as correct/reached, lights green,
+ *    and is no longer outstanding. (v1.16 conflated resolved with
+ *    uncertain, so a corrected word stayed amber forever.)
+ *  - provisional (v1.17, live only): a suspected omission the reciter
+ *    has read past (`due`) — shown as a word still owed, taken down
+ *    when it ends resolved/uncertain/confirmed. Never in a final
+ *    result, never saved, never counted.
+ *  - withdrawn (v1.17, live only): the tracker took back a word it had
+ *    shown (declared-start move) — the UI un-lights it and the final
+ *    result calls it not-reached unless it is recited again.
  *  - The adapter NEVER emits tajweed labels, scores or rule names. Tilawa's
- *    pronunciation error classes exist in the engine but are unsupported in
- *    v2 (`capabilities.unsupported`) and are never surfaced. Measured
- *    2026-12-02: both shipped model manifests (`tilawa-v2-lite-c16-l128-int8` and
- *    `tilawa-v2-full-c16-l128-int8`, `models-v2.json`) list ONLY the four memorization
+ *    pronunciation error classes exist in the engine but are gated behind
+ *    the opt-in pronunciation policy (default off in 2.4), which this
+ *    adapter never enables, so they are never surfaced. Measured
+ *    2026-12-02: both shipped model manifests (`tilawa-v3-lite-c16-l256-int8` and
+ *    `tilawa-v3-full-c16-l256-int8`, `models-v3.json`) list ONLY the four memorization
  *    classes as `supported`, so `short_vowel` — the class a pure
  *    vowel-only (tashkeel) error would need — cannot fire on this model
  *    version, and the adapter never populates a heard word for the
@@ -89,37 +128,327 @@
 import type {
   CheckerEvent,
   EngineEvent,
+  ModelStorage,
   PositionEvent,
   Tilawa,
   TilawaSession,
   WordRef,
 } from '@tilawa/core';
 import type { Microphone, PreparedMicrophone } from '@tilawa/core/web';
+import { t as translate } from './i18n';
 import { splitSpokenWords } from './alignment';
 import { alignWordLists, type WordAlignment } from './word-numbering';
-import { AnchorTracker, ANCHOR_MIN_CONFIDENCE } from './recitation-anchor';
+import {
+  AnchorTracker, ANCHOR_MIN_CONFIDENCE, classifyImproved, spanIsClean,
+  resolvedCreditLock, mergeDecisionImproved, reanalysisWindowRange,
+  type MicVariant, type WordEvidence,
+  omissionSpanWords, rankRecoveryHypotheses, recoveryWinner, needsSecondPass,
+  computeAliasHorizons, pendingGreenGate, suspectedPendingDeletion,
+  provisionalAnchorIndex, headCertV2Decision, headCertFirstLockSpanDecision,
+  PENDING_GREEN_MIN_DELAY_MS,
+} from './recitation-anchor';
+export type { MicVariant, WordEvidence };
 import { Pcm16Downsampler, TAKE_SAMPLE_RATE } from './pcm-wav';
+import type { StopStage } from './mic-state';
+import { planLongReviewWindows, planReanalysisFeed, routeCheckerEvent, windowsCoverage, type CoachMode } from './recitation-studio';
+import { shouldShowTracking, checkGapIndices, lagDiagnostics } from './v130-core';
+export type { CoachMode };
+import {
+  ENGINE_TIER_POLICY,
+  TILAWA_CACHE_NAME,
+  readEngineTierChoice,
+} from './engine-tier';
+
+export { ENGINE_TIER_POLICY, TILAWA_CACHE_NAME };
 
 export type EngineTier = 'auto' | 'full' | 'lite';
 
+/**
+ * THE tier policy (B-12, v1.7; flipped v1.12): `ENGINE_TIER_POLICY`
+ * lives in lib/engine-tier.ts (re-exported above) so Settings can
+ * read/write the choice without importing this adapter. It is
+ * `'lite'` — Mehran's 2026-12-14 decision reversing the 2026-12-10
+ * full default (v3 A/B: identical scores; lite is bundled and
+ * works offline immediately, full costs a 68 MB first-use
+ * download). Full loads only when the user explicitly chose it in
+ * Settings. Every call site (RecitationCoach, ReaderScreen,
+ * VoiceTool, Diagnostics; talqin embeds the coach) passes
+ * `readEngineTierChoice()`, and `loadEngine()` defaults to it, so
+ * no caller can silently drift to `'auto'` or a stale literal. Do
+ * NOT change the default tier without his call: it is a product
+ * decision, not a loading fix (B-2).
+ */
+
+/** CDN base for the full tier (never bundled: 68 MB would breach Play's 150 MB AAB cap). */
+export const TILAWA_CDN_ASSET_BASE = 'https://tilawa.dev/v3/';
+/** Path of the bundled lite assets inside the app (`public/tilawa/v2/`). */
+export const TILAWA_LOCAL_ASSET_PATH = '/tilawa/v2/';
+/**
+ * Pinned onnxruntime-web version. MUST equal the `onnxruntime-web`
+ * pin in package.json AND the bundled runtime directory
+ * `public/tilawa/v2/runtime/ort/<version>/` (guarded by
+ * tests/tilawa-engine-guard.test.mjs + scripts/check-tilawa-assets.mjs):
+ * the SDK loads `ort-wasm-simd-threaded.jsep.{mjs,wasm}` from
+ * wasmPaths, and a version skew there is a provider load failure.
+ */
+export const TILAWA_ORT_VERSION = '1.30.0';
+/** Path of the bundled ORT WASM pair inside the app, for `wasmPaths`. */
+export const TILAWA_LOCAL_WASM_PATH = `/tilawa/v2/runtime/ort/${TILAWA_ORT_VERSION}/`;
+
+/**
+ * The runtime facts the asset/wasm resolvers key on, injectable so
+ * the guard tests can exercise in-app vs website without a DOM.
+ * Production callers omit it and get the live window's facts.
+ */
+export interface TilawaRuntimeEnv {
+  /** `window.location.origin` (`https://localhost` in the packaged app). */
+  origin?: string;
+  /** True when the Capacitor bridge (`window.Capacitor`) is present. */
+  hasCapacitor?: boolean;
+}
+
+function currentTilawaRuntimeEnv(): TilawaRuntimeEnv {
+  if (typeof window === 'undefined') return {};
+  return {
+    origin: window.location.origin,
+    hasCapacitor:
+      typeof (window as unknown as { Capacitor?: unknown }).Capacitor !== 'undefined',
+  };
+}
+
+/**
+ * True in the packaged Capacitor app. Keying on the bridge, not the
+ * exact origin string, keeps bundled assets local even if the
+ * WebView origin ever gains a port; the exact `https://localhost`
+ * origin also counts (bridge not yet injected / harness). Mirrors
+ * the bundled-runtime check in lib/silero-vad.ts.
+ */
+export function isTilawaInApp(env: TilawaRuntimeEnv = currentTilawaRuntimeEnv()): boolean {
+  return env.hasCapacitor === true || env.origin === 'https://localhost';
+}
+
+/** Absolute URL of a bundled path on the app origin (never throws). */
+function tilawaLocalUrl(path: string, env: TilawaRuntimeEnv): string {
+  try {
+    return new URL(path, env.origin ?? 'https://localhost').href;
+  } catch {
+    return `https://localhost${path}`;
+  }
+}
+
+/**
+ * Resolve the asset base for one tier (B-1, v1.7). Evaluated lazily at
+ * call time, in the browser — never at module scope (`window` is
+ * undefined during SSR).
+ *
+ *  - `full`: always the Tilawa CDN — the 68 MB full model is not
+ *    bundled (see above) and downloads on first use, then caches.
+ *  - `lite`: the bundled copy when running in the Capacitor app
+ *    (origin `https://localhost`, so the base is
+ *    `https://localhost/tilawa/v2/` — model, reference and ORT wasm
+ *    all ship in the APK). Anywhere else, a build-time
+ *    `NEXT_PUBLIC_TILAWA_ASSET_BASE` when baked in, else the CDN
+ *    default. This replaces the v1.6 behaviour, where the lite branch
+ *    read the env var at runtime, the var was never baked into the
+ *    build, and the "bundled" lite tier silently loaded from the CDN
+ *    — first-use offline coach was impossible.
+ *  - `auto`: the CDN — the effective tier is only known inside the
+ *    SDK, so the localhost base (lite files only) could 404 a full
+ *    load. No caller passes `'auto'` (see ENGINE_TIER_POLICY).
+ */
+export function resolveTilawaAssetBase(
+  tier: EngineTier,
+  env: TilawaRuntimeEnv = currentTilawaRuntimeEnv(),
+): string {
+  if (tier === 'full') return TILAWA_CDN_ASSET_BASE;
+  // Packaged app (see isTilawaInApp): the bundled lite model stays
+  // local — the lite default must never hit the CDN.
+  if (tier === 'lite' && isTilawaInApp(env)) {
+    return tilawaLocalUrl(TILAWA_LOCAL_ASSET_PATH, env);
+  }
+  const baked = process.env.NEXT_PUBLIC_TILAWA_ASSET_BASE;
+  if (baked) return baked.endsWith('/') ? baked : `${baked}/`;
+  return TILAWA_CDN_ASSET_BASE;
+}
+
+/**
+ * Resolve the SDK `wasmPaths` (where onnxruntime-web's
+ * `.jsep.mjs`/`.jsep.wasm` pair is served from) for one tier.
+ *
+ * The SDK default is `<assetBase>runtime/ort/<ortVersion>/`, which
+ * is correct only when the asset base is the bundled copy. For the
+ * full tier assetBase is always the Tilawa CDN (the 68 MB model is
+ * not bundled), so the default sent the in-app full load to
+ * `https://tilawa.dev/v3/runtime/ort/1.30.0/` for its WASM: offline
+ * (or any CDN failure) that fetch died, ORT aborted, the abort was
+ * sticky for the page, and the lite fallback then failed with the
+ * same cached provider error — the mic was bricked until an app
+ * restart even though the exact runtime pair ships in the APK.
+ *
+ *  - In the app (either tier, incl. the lite fallback): the bundled
+ *    pair, `https://localhost/tilawa/v2/runtime/ort/1.30.0/` — the
+ *    same location lib/silero-vad.ts points the shared ORT runtime
+ *    at, so the two never fight over `ort.env.wasm.wasmPaths`.
+ *    Only the full MODEL still downloads from the CDN; its runtime
+ *    never does, so a cached full model also works fully offline.
+ *  - On the website: `undefined` — the SDK derives wasmPaths from
+ *    the asset base (CDN, or a baked mirror) exactly as before;
+ *    the website does not ship the bundled pair at that path.
+ */
+export function resolveTilawaWasmPaths(
+  tier: EngineTier,
+  env: TilawaRuntimeEnv = currentTilawaRuntimeEnv(),
+): string | undefined {
+  void tier; // both tiers share the one bundled runtime in-app
+  if (!isTilawaInApp(env)) return undefined;
+  return tilawaLocalUrl(TILAWA_LOCAL_WASM_PATH, env);
+}
+
 export interface EngineLoadProgress {
-  /** 'model' | 'reference' | 'warmup' (Tilawa load stages). */
-  stage: string;
-  /** 0..1 within the current stage. */
+  /** 'model' | 'reference' | 'warmup' | 'done' (Tilawa load stages + completion). */
+  stage: EngineLoadStage;
+  /** 0..1 within the current stage (alias: `fraction`, kept for existing renderers). */
   fraction: number;
+  /** 0..1 within the current stage. */
+  stageFraction: number;
+  /**
+   * 0..1 overall for the whole load: byte-weighted across model +
+   * reference (0..0.9) and warmup (0.9..1.0). NEVER decreases across
+   * events — including across a lite-fallback retry (B-7). The `done`
+   * event carries 1.
+   */
+  overallFraction: number;
   loaded: number;
   total: number;
   fromCache: boolean;
+  /** The tier this event is loading (`'lite'` during a fallback retry). */
+  tier: EngineTier;
   /** Human-readable size label for the tier being downloaded. */
   tierLabel: string;
+  /** True once the load has fallen back from full to the bundled lite tier (B-5). */
+  downgraded?: boolean;
 }
 
 export interface LoadEngineOptions {
   onProgress?: (p: EngineLoadProgress) => void;
-  /** Default 'auto'. */
+  /** Default: the user's Settings choice, else ENGINE_TIER_POLICY ('lite'). */
   tier?: EngineTier;
-  /** Cancels the download; loadEngine then rejects with an AbortError. */
+  /** Cancels THIS caller's wait; loadEngine then rejects with an
+   * AbortError. The shared download itself is cancelled only when
+   * no interested caller remains (see joinSharedLoad). */
   signal?: AbortSignal;
+}
+
+/** Load stages, including the terminal `done` event loadEngine emits on success. */
+export type EngineLoadStage = 'model' | 'reference' | 'warmup' | 'done';
+
+/** Stable cause classes for a load failure (B-15, v1.7). */
+export type EngineLoadErrorKind = 'network' | 'storage' | 'integrity' | 'provider' | 'unknown';
+
+/**
+ * App-level load error (B-15, v1.7): every non-abort failure from
+ * `loadEngine()` is thrown as this, so callers never have to guess
+ * from the message. Shape (the loader contract):
+ * `{ stage: 'model'|'reference'|'warmup'|'done', kind:
+ * 'network'|'storage'|'integrity'|'provider'|'unknown', cause }`.
+ * The `stage` comes from the thrown error itself (the SDK wraps load
+ * failures as `TilawaLoadError(stage, …)`) — never from the last
+ * progress event, which can be the stage that *finished* while a
+ * concurrent stage failed (B-7). The UI copy mapping (which headline
+ * + action each kind gets) lives with the UI, not here.
+ */
+export class EngineLoadError extends Error {
+  readonly stage: EngineLoadStage;
+  readonly kind: EngineLoadErrorKind;
+  readonly cause: unknown;
+  constructor(stage: EngineLoadStage, kind: EngineLoadErrorKind, cause: unknown) {
+    const message = cause instanceof Error ? cause.message : String(cause);
+    super(`Engine load failed at stage "${stage}" (${kind}): ${message}`);
+    this.name = 'EngineLoadError';
+    this.stage = stage;
+    this.kind = kind;
+    this.cause = cause;
+  }
+}
+
+/** True for an abort (DOM AbortError, or an Error named AbortError). Aborts are rethrown as-is, never classified. */
+export function isEngineAbortError(err: unknown): boolean {
+  return (
+    (typeof DOMException !== 'undefined' && err instanceof DOMException && err.name === 'AbortError') ||
+    (err instanceof Error && err.name === 'AbortError')
+  );
+}
+
+/**
+ * Map any load failure to the stable {@link EngineLoadError} shape
+ * (B-15). Classification order matters: integrity first (a checksum
+ * failure is not a network failure), then provider (ORT could not run
+ * the model — a `warmup` failure, not a download failure), then
+ * storage (Cache API / quota), then network.
+ */
+export function classifyLoadError(err: unknown, fallbackStage: EngineLoadStage = 'model'): EngineLoadError {
+  if (err instanceof EngineLoadError) return err;
+  const rawStage = (err as { stage?: unknown } | null)?.stage;
+  let stage: EngineLoadStage =
+    rawStage === 'model' || rawStage === 'reference' || rawStage === 'warmup' ? rawStage : fallbackStage;
+  const name = err instanceof Error ? err.name : '';
+  const message = err instanceof Error ? err.message : String(err);
+  const text = `${name} ${message}`;
+  let kind: EngineLoadErrorKind;
+  if (
+    name === 'ModelIntegrityError' ||
+    /checksum mismatch|truncated|larger than the expected/i.test(message)
+  ) {
+    kind = 'integrity';
+  } else if (name === 'ModelBudgetError') {
+    kind = 'storage';
+  } else if (/no onnxruntime-web provider could run the model/i.test(message)) {
+    kind = 'provider';
+    stage = 'warmup';
+  } else if (/QuotaExceededError|SecurityError|cache api|storage|quota/i.test(text)) {
+    kind = 'storage';
+  } else if (
+    name === 'TypeError' ||
+    /failed to fetch|networkerror|network|fetch|ERR_|timed out|offline|HTTP \d{3}|status \d{3}/i.test(text)
+  ) {
+    kind = 'network';
+  } else {
+    kind = 'unknown';
+  }
+  // No explicit stage from the SDK and the message names the
+  // reference asset: the failure was the reference, not the model.
+  if (rawStage === undefined && /reference\/ref-v3\.json/i.test(message)) stage = 'reference';
+  return new EngineLoadError(stage, kind, err);
+}
+
+/**
+ * Sticky provider failure (provider-load fix): when ORT cannot run
+ * the model — e.g. its WASM pair could not be fetched/instantiated —
+ * the backend abort is cached inside onnxruntime-web for the rest of
+ * the page lifetime. Every later in-page attempt (the lite fallback
+ * after a full failure, a Try-again tap, another screen's warm)
+ * re-throws the same provider error without re-fetching anything,
+ * so an in-page retry can NEVER succeed; only a fresh page can.
+ * loadEngine() records the first provider-kind failure here and
+ * turns the NEXT load attempt into a page reload (see loadEngine).
+ * The first failure itself never reloads — the user sees the honest
+ * error and chooses to retry.
+ */
+let providerLoadFailedInPage = false;
+
+/** True once a provider-kind load failure has poisoned this page. */
+export function hasProviderLoadFailedInPage(): boolean {
+  return providerLoadFailedInPage;
+}
+
+/**
+ * Record a final load failure; returns it unchanged for `throw`.
+ * Only provider-kind failures stick (see above) — network/storage/
+ * integrity failures retry in-page as before.
+ */
+function noteFinalLoadFailure(err: EngineLoadError): EngineLoadError {
+  if (err.kind === 'provider') providerLoadFailedInPage = true;
+  return err;
 }
 
 /** One expected word, as the coach passes it in. */
@@ -140,7 +469,22 @@ export interface ExpectedAyah {
   uthmaniText?: string;
 }
 
-export type CoachWordStatus = 'correct' | 'missed' | 'wrong' | 'not-reached' | 'uncertain';
+export type CoachWordStatus =
+  | 'correct'
+  | 'missed'
+  | 'wrong'
+  | 'extra'
+  | 'not-reached'
+  | 'uncertain'
+  /** Checker `resolved`: flagged, then genuinely corrected/recovered.
+   *  Counts as correct; never outstanding, never uncertain (v1.17). */
+  | 'self-corrected'
+  /** Live only: a `due` suspected omission, still owed (v1.17). */
+  | 'provisional'
+  /** Live only: tracker withdrew a shown word (v1.17). */
+  | 'withdrawn'
+  /** Live only v1.30: blue tracking pending — no credit/mastery. */
+  | 'tracking';
 
 export interface WordEvent {
   /**
@@ -166,11 +510,37 @@ export interface WordEvent {
    * `uthmaniText`. Identical when both are Uthmani.
    */
   displayIndex?: number | null;
+  /**
+   * True for every LIVE event (v1.17): live lights are provisional —
+   * the checker/tracker can still revise them (a flag, a resolution, a
+   * withdrawal) — and only the stop() result is final. Final-result
+   * words never carry this flag.
+   */
+  provisional?: boolean;
+  /** v1.30 omission group: single feedback for span. */
+  feedbackGroup?: string;
 }
 
 export interface SessionWordResult extends WordEvent {
-  /** What the engine heard at this spot, when it could say (normalised). */
   heard?: string;
+  /** v1.29: a hint revealed this word — assisted, never mastery. */
+  helped?: boolean;
+  /** v1.29: approximate take-audio clip bounds (ms), when timed. */
+  clipStartMs?: number;
+  clipEndMs?: number;
+  /** v1.30 interior gap: uncertain, check/compare, never upgraded. */
+  checkGap?: boolean;
+  /** v1.35 evidence behind the status (direct lock vs span membership
+   * vs resolved+lock vs checker flag). Merge rules read this so span
+   * membership alone can never masquerade as a direct lock. */
+  evidence?: WordEvidence;
+}
+
+export interface PronunciationNote {
+  id: string;
+  errorClass: string;
+  location: { surah: number; ayah: number; word: number };
+  timeMs: number;
 }
 
 export interface SessionResult {
@@ -179,13 +549,20 @@ export interface SessionResult {
   correctCount: number;
   reachedCount: number;
   missedCount: number;
+  /** Added words the checker confirmed (added_word) — never counted as missed. */
+  extraCount: number;
   /**
-   * Words the checker flagged and then doubted, or flagged where the
+   * Words the checker flagged and then doubted (`uncertain` only —
+   * `resolved` is self-corrected, see selfCorrectedCount), or flagged where the
    * alignment is too weak to trust — shown neutrally as "uncertain",
    * never as a definite error and never in the mistake log.
    * (Phase 1, mic upgrade.)
    */
   uncertainCount: number;
+  /** Words flagged then genuinely corrected/recovered (checker
+   *  `resolved`). Included in correctCount and reachedCount; never
+   *  in missedCount/uncertainCount or the mistake log (v1.17). */
+  selfCorrectedCount: number;
   /**
    * True when the attempt was too unclear to trust per-word colours.
    * Phase 1 (mic upgrade): fires ONLY when genuinely nothing was heard
@@ -291,6 +668,25 @@ export interface SessionResult {
    * recording — see ReanalysisReport.skippedReason).
    */
   reanalysis?: ReanalysisReport;
+  /** v1.29 Studio: mode this take ran in. Follow takes never count as mastery. */
+  coachMode?: CoachMode;
+  followOnly?: boolean;
+  /** v1.29 pronunciation beta notes — separate, never word status. */
+  pronunciationNotes?: PronunciationNote[];
+  /** v1.29 live lag samples (delivered-audio ms minus event ms). */
+  lagMs?: number[];
+  diagnostics?: {p50:number|null;p95:number|null;peakDb:number|null;startKey:string|null;n:number};
+  repeats?: number;
+  /** One mic only: always 'original' when present (kept in the
+   * result shape so saved/diagnostic records stay readable). */
+  micVariant?: MicVariant;
+  /** Final classification failed and the pre-classification rules
+   * were used for this result (safe internal fallback). */
+  gradingFallback?: boolean;
+  /** WS4 stop timing: first live result / final, ms from stop(). */
+  stopTiming?: { ackMs: number | null; firstResultMs: number | null; finalMs: number | null };
+  /** WS7 capture-loss word keys (never missed). */
+  captureLossKeys?: string[];
 }
 
 /**
@@ -416,27 +812,28 @@ export const SHORT_AYAH_AMBIGUOUS_MAX_COST = 0.05;
  * audio kept from the tap, ms. A cold tap pays ~7 s engine load +
  * ~7 s first-session construction before listen() starts, and the
  * reciter's opening words play into nothing in that window — the
- * buffer covers it. 15 s bounds the queued backlog. Sliding window
- * since mic round 2 (2026-12-02): the buffer keeps the LAST 15 s,
- * so a start longer than 15 s loses the oldest audio, never the
- * audio just before listen().
+ * buffer covers it. Sliding window since mic round 2 (2026-12-02):
+ * the buffer keeps the LAST window, so a start longer than the
+ * window loses the oldest audio, never the audio just before
+ * listen(). Window raised 15 s -> 30 s in v1.16: the engine now
+ * lazy-loads on the first mic tap, so that tap is always cold
+ * (measured 14-16 s tap-to-recording in QA, first word dropped by
+ * the 15 s window). Correctness over drain lag.
  */
-export const TAP_BUFFER_MAX_MS = 15000;
+export const TAP_BUFFER_MAX_MS = 30000;
 /**
- * Shortest buffer worth draining, ms: a warm tap's buffer is ~100–
- * 300 ms of audio, which the first lock's span already recovers — so
- * a sub-500 ms buffer is discarded outright instead of paying the
- * stop + decode round trip (which would cost live audio of its own).
+ * Shortest buffer worth draining, ms. The old 500 ms discard dropped
+ * the opening of a warm take when the reciter starts speaking at the
+ * tap (listen() starts ~100–300 ms later) — a clipped first word is
+ * one manufactured mistake. The snapshot is in-memory and the push
+ * is fire-and-forget queued before live audio, so feeding a short
+ * buffer costs no round trip; 60 ms still ignores an empty/
+ * degenerate snapshot.
  */
-export const TAP_BUFFER_MIN_MS = 500;
-/**
- * Longest take the worklet tap records, ms (Phase 2, mic upgrade):
- * 5 minutes of 16 kHz 16-bit PCM is ~9.6 MB — a bound on the
- * in-memory recording, not on the recitation (a single-ayah take
- * never runs this long). Past it the tail is dropped and
- * `truncated` is set; the engine feed is unaffected.
- */
-export const TAKE_RECORD_MAX_MS = 300000;
+export const TAP_BUFFER_MIN_MS = 60;
+/** Longest take the worklet tap records, ms (past it the tail is
+ * dropped and `truncated` is set; the engine feed is unaffected). */
+export const TAKE_RECORD_MAX_MS = 1800000; // v1.29: up to 30 min per recording (Int16 chunks)
 /** Shortest recording worth returning, ms: shorter than this the tap
  * captured nothing usable (a tap that died on permission, or a take
  * stopped at once). */
@@ -478,16 +875,35 @@ export const REANALYSIS_MIN_CONFIDENCE = ANCHOR_MIN_CONFIDENCE;
 /** Longest take audio fed to the re-analysis pass, ms (head words are at the start; a prefix is enough to fix them). */
 export const REANALYSIS_MAX_MS = 60000;
 /** Re-analysis audio is fed to the engine in chunks of this many samples (1 s at 16 kHz). */
-export const REANALYSIS_CHUNK_SAMPLES = 16000;
+export const REANALYSIS_CHUNK_SAMPLES = 48000; // v1.32: 3s chunks, fewer main-thread yields
 /** Wall-clock budget for the whole re-analysis pass, ms — after this the live result stands as-is. */
 export const REANALYSIS_TIMEOUT_MS = 45000;
+
+/**
+ * Re-anchor orphans, page lifetime (C7, v1.7): each endSegment()
+ * leaves one Tilawa `tilawa-tap` worklet posting into the ended
+ * session — the SDK's Microphone exposes only stop(), which closes
+ * the shared AudioContext, so the adapter cannot detach the old
+ * tap without killing the continuing take. endSegment() disposes
+ * the old Tilawa session (clearing its subscribers/taps) and the
+ * final stop()/dispose() closes the context, ending every orphaned
+ * tap — so the leak is bounded to the take, counted here, and
+ * visible in Diagnostics. A true per-segment detach needs an SDK
+ * change (a detach/stop that does not close the context).
+ */
+let reanchorOrphanedTaps = 0;
+
+/** How many re-anchor orphaned worklets this page has produced. */
+export function getReanchorOrphanCount(): number {
+  return reanchorOrphanedTaps;
+}
 
 /** Outcome of the post-stop re-analysis pass for one take (see REANALYSIS_* above). */
 export interface ReanalysisReport {
   /** True when the re-analysis pass ran to completion (even when it recovered nothing). */
   ran: boolean;
   /** Why it did not run, when ran=false. */
-  skippedReason?: 'no-recording' | 'already-complete' | 'too-short' | 'failed' | 'timed-out';
+  skippedReason?: 'no-recording' | 'already-complete' | 'too-short' | 'failed' | 'timed-out' | 'cancelled' | 'disabled' | 'tail-not-recited';
   /** "surah:ayah:word" keys the re-analysis credited that the live pass had not. */
   upgradedKeys: string[];
   /** Words the re-analysis session itself marked correct. */
@@ -498,6 +914,16 @@ export interface ReanalysisReport {
   durationMs: number;
   /** Error message when skippedReason is 'failed'. */
   error?: string;
+  /**
+   * Honest coverage (v1.7, D-01): the pass feeds at most the first
+   * REANALYSIS_MAX_MS of audio. totalMs is the whole take;
+   * coverageMs is what was actually re-checked. When totalMs >
+   * coverageMs the UI must say "first minute", never imply the
+   * whole take was re-verified.
+   */
+  coverageMs?: number;
+  /** Full take length in ms (the take recording's duration). */
+  totalMs?: number;
 }
 
 /**
@@ -580,6 +1006,36 @@ export interface StartSessionOptions {
    * Job 2). Fires even when the word was already observed.
    */
   onLockedPosition?: (key: string, timeMs: number) => void;
+  /** v1.29 Studio mode. Default memory. Pronunciation = beta notes only. */
+  coachMode?: CoachMode;
+  /** v1.29 hint-assisted word keys (mutated live while paused). */
+  helpKeys?: Set<string>;
+  /** v1.29 second verification after Stop (default on). */
+  verifySecond?: boolean;
+  /** v1.45 precise tracking: skipped/repeated-word guard. Default on. */
+  positionGuard?: boolean;
+  /** Internal: this session IS the second pass. */
+  secondPass?: boolean;
+  /** Legacy, ignored: one mic only. Accepted so older callers /
+   * harness scripts passing a variant name keep working; grading
+   * is always the single best-logic path below. */
+  micVariant?: string;
+}
+
+/** Options for RecitationSession.stop() (v1.7, D-01/D-03). */
+export interface StopOptions {
+  /** Cancels the post-stop re-analysis (never the live drain — the
+   *  live result is still returned, with skippedReason 'cancelled'). */
+  signal?: AbortSignal;
+  /** Reports the stop phase so the UI can label it and offer Cancel
+   *  during the re-analysis. */
+  onStage?: (stage: StopStage) => void;
+  /** v1.34 fast results: the LIVE result, delivered the moment it is
+   *  built — before the second-verification pass. The UI shows it
+   *  immediately (labelled checking) and the refined result replaces
+   *  it; refinement is additive-only, so a shown correct word is
+   *  never demoted and no false green is introduced. */
+  onLiveResult?: (live: SessionResult) => void;
 }
 
 export interface RecitationSession {
@@ -599,8 +1055,16 @@ export interface RecitationSession {
   /**
    * Stop (mic or file), drain the engine and decide every open mistake.
    * Returns the full per-word result. Idempotent.
+   *
+   * v1.7 (D-01/D-03): `opts.signal` cancels the post-stop
+   * re-analysis — the stop still returns the live result, marked
+   * `reanalysis.skippedReason: 'cancelled'`, and the in-flight
+   * re-analysis session is disposed instead of racing on in the
+   * background. `opts.onStage` reports the two stop phases
+   * ('flushing' = draining live inference, 'refining' = re-analysis)
+   * so the UI can label and cancel them separately.
    */
-  stop(): Promise<SessionResult>;
+  stop(opts?: StopOptions): Promise<SessionResult>;
   /**
    * Pause the take: suspend the prepared AudioContext so no audio
    * reaches the tracker (Tilawa itself has no pause API — the session
@@ -644,8 +1108,41 @@ export interface RecitationSession {
   dispose(): void;
 }
 
+export interface FreeSearchCandidate {
+  surah: number;
+  ayah: number;
+  word: number;
+  startSurah: number;
+  startAyah: number;
+  confidence: number;
+  state: string;
+}
+
+export interface FreeSearchSession {
+  onCandidates(cb: (c: FreeSearchCandidate[]) => void): void;
+  startMic(prepared?: PreparedMicCapture): Promise<void>;
+  stop(): Promise<FreeSearchCandidate[]>;
+  dispose(): void;
+}
+
 export interface RecitationEngine {
   readonly tier: string;
+  /**
+   * The tier actually serving (B-5): the requested tier, unless the
+   * load fell back to the bundled lite tier — then `'lite'` and
+   * `downgraded` is true. `tier` and `effectiveTier` agree except
+   * after a fallback, where `tier` is also the real (lite) tier.
+   */
+  readonly effectiveTier: EngineTier;
+  /** True when the requested tier failed and the bundled lite tier is serving instead. */
+  readonly downgraded: boolean;
+  /**
+   * True when the Cache API was unavailable or threw during this load
+   * and the model lives only in memory for this page (B-3/B-11): the
+   * coach works, but the model re-downloads on the next launch and
+   * never works offline.
+   */
+  readonly storageDegraded: boolean;
   readonly modelId: string;
   readonly modelVersion: string | null;
   /** ONNX backend actually running, e.g. 'onnxruntime-web/wasm' (mic round 2, Job 0 — previously never surfaced). */
@@ -662,15 +1159,21 @@ export interface RecitationEngine {
    */
   prepareMicrophone(): PreparedMicCapture;
   startSession(opts: StartSessionOptions): RecitationSession;
+  /** v1.11 voice search: free recitation (no declared passage) —
+   *  the tracker reports where in the Quran the recitation is. */
+  startFreeSearch(): FreeSearchSession;
   /** Release the ONNX session. The model stays in the Cache API. */
   unload(): Promise<void>;
 }
 
-const TIER_LABELS: Record<EngineTier, string> = {
-  auto: 'about 68 MB (25 MB lite on low-memory phones)',
-  full: 'about 68 MB',
-  lite: 'about 25 MB',
+export const TIER_LABEL_KEYS: Record<EngineTier, string> = {
+  auto: 'tilawa.tierAuto',
+  full: 'tilawa.tierFull',
+  lite: 'tilawa.tierLite',
 };
+export function tierLabel(tier: EngineTier): string {
+  return translate(TIER_LABEL_KEYS[tier]);
+}
 
 /**
  * Honest human label for an engine load stage (mic round 2, Job 1):
@@ -681,11 +1184,13 @@ const TIER_LABELS: Record<EngineTier, string> = {
 export function stageLabel(stage: string): string {
   switch (stage) {
     case 'model':
-      return 'Loading model';
+      return translate('tilawa.loadingModel');
     case 'reference':
-      return 'Loading Quran reference';
+      return translate('tilawa.loadingReference');
     case 'warmup':
-      return 'Preparing recognition engine';
+      return translate('tilawa.preparingEngine');
+    case 'done':
+      return translate('tilawa.ready');
     default:
       return stage;
   }
@@ -696,13 +1201,19 @@ export function stageLabel(stage: string): string {
  * the coach cannot run the engine on this device/browser, so the UI can fall
  * back to listen + self-mark instead of failing silently.
  */
-export function engineSupport(): { supported: boolean; reason?: string } {
+export function engineSupport(): { supported: boolean; reason?: string; cacheUnavailable?: boolean } {
   if (typeof window === 'undefined') return { supported: false, reason: 'server' };
   if (!window.isSecureContext) {
     return { supported: false, reason: 'insecure-context' };
   }
   if (!('caches' in window)) {
-    return { supported: false, reason: 'no-cache-api' };
+    // B-11 (v1.7): no Cache API is NOT a refusal any more. The SDK
+    // runs on in-memory storage without it — the coach works, it
+    // just re-downloads the model on every launch and never works
+    // offline. The load is allowed and the engine reports
+    // `storageDegraded`, so the UI can say that honestly instead of
+    // falling back to listen-only. Deliberate policy, recorded here.
+    return { supported: true, cacheUnavailable: true };
   }
   if (typeof WebAssembly !== 'object') {
     return { supported: false, reason: 'no-webassembly' };
@@ -710,14 +1221,45 @@ export function engineSupport(): { supported: boolean; reason?: string } {
   return { supported: true };
 }
 
+/**
+ * Probe the recognition cache before a download starts (B-3): open
+ * the `tilawa-models` cache and prove a test put + delete round-trips.
+ * A present-but-broken Cache API (quota, SecurityError) is named here
+ * instead of failing mid-download as a generic "check your
+ * connection". A failed probe does NOT block the load — loadEngine
+ * falls back to in-memory storage and reports `storageDegraded`.
+ */
+export async function probeRecognitionStorage(): Promise<{ ok: boolean; reason?: string }> {
+  if (typeof caches === 'undefined') return { ok: false, reason: 'no-cache-api' };
+  try {
+    const cache = await caches.open(TILAWA_CACHE_NAME);
+    const probeKey = 'https://tilawa.models/__tilawa-probe__';
+    await cache.put(probeKey, new Response('probe'));
+    await cache.delete(probeKey);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? `${err.name}: ${err.message}` : String(err) };
+  }
+}
+
+/** Delete the whole recognition cache (`tilawa-models`) — the B-4 recovery action (Diagnostics). Next mic use re-downloads. */
+export async function clearRecognitionCache(): Promise<boolean> {
+  if (typeof caches === 'undefined') return false;
+  try {
+    return await caches.delete(TILAWA_CACHE_NAME);
+  } catch {
+    return false;
+  }
+}
+
 /** Rough device-memory hint used only to label which tier `auto` will pick. */
 export function autoTierLabel(): string {
-  if (typeof navigator === 'undefined') return TIER_LABELS.auto;
+  if (typeof navigator === 'undefined') return tierLabel('auto');
   const mem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
   const mobile = /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
-  if (mem !== undefined && mem < 4) return TIER_LABELS.lite;
-  if (mobile && !('gpu' in navigator)) return TIER_LABELS.lite;
-  return TIER_LABELS.full;
+  if (mem !== undefined && mem < 4) return tierLabel('lite');
+  if (mobile && !('gpu' in navigator)) return tierLabel('lite');
+  return tierLabel('full');
 }
 
 /**
@@ -849,8 +1391,12 @@ const tapBuffers = new WeakMap<PreparedMicCapture, TapBufferController>();
 /** The tap worklet: same shape as @tilawa/core's own `tilawa-tap` —
  * copy each 128-frame input block to the main thread. Kept separate
  * (own processor name) so the live take's worklet is untouched. */
+// v1.29: batch ~10ms per message (was one message per 128-frame
+// render quantum, ~2.7ms) — ~4x fewer main-thread messages while
+// highlighting, same audio, no added evidence delay beyond 10ms.
 const TAP_WORKLET = `registerProcessor("tilawa-tap-buffer", class extends AudioWorkletProcessor {
-  process(inputs) { const c = inputs[0] && inputs[0][0]; if (c) this.port.postMessage(c.slice(0)); return true; }
+  constructor(){super();this.size=Math.max(128,Math.round(sampleRate/100));this.buf=new Float32Array(this.size);this.used=0;}
+  process(inputs){const c=inputs[0]&&inputs[0][0];if(c){for(let j=0;j<c.length;){const n=Math.min(c.length-j,this.size-this.used);this.buf.set(c.subarray(j,j+n),this.used);this.used+=n;j+=n;if(this.used===this.size){this.port.postMessage(this.buf);this.buf=new Float32Array(this.size);this.used=0;}}}return true;}
 });`;
 
 /** One module load per context: addModule is async, and the tap must
@@ -867,6 +1413,10 @@ function startTapBuffer(handle: PreparedMicrophone, context: AudioContext): TapB
   let startedAt: number | null = null;
   let node: AudioWorkletNode | null = null;
   let source: MediaStreamAudioSourceNode | null = null;
+  /** C13 (v1.7): the mute gain is owned here so disconnect() can
+   *  release it with the tap — one silent node per take used to stay
+   *  connected to the destination until the context closed. */
+  let mute: GainNode | null = null;
   const maxSamples = Math.floor((TAP_BUFFER_MAX_MS / 1000) * context.sampleRate);
   /**
    * TAKE RECORDER (Phase 2, mic upgrade): the same tap blocks, also
@@ -896,8 +1446,11 @@ function startTapBuffer(handle: PreparedMicrophone, context: AudioContext): TapB
       try { node.disconnect(); } catch { /* ignore */ }
     }
     try { source?.disconnect(); } catch { /* ignore */ }
+    // C13 (v1.7): disconnect the mute gain too (see above).
+    try { mute?.disconnect(); } catch { /* ignore */ }
     node = null;
     source = null;
+    mute = null;
   };
   handle.stream.then((stream) => {
     if (stopped) return;
@@ -973,7 +1526,7 @@ function startTapBuffer(handle: PreparedMicrophone, context: AudioContext): TapB
         };
         // Some browsers only pull a worklet that reaches the
         // destination; a muted gain keeps it silent.
-        const mute = context.createGain();
+        mute = context.createGain();
         mute.gain.value = 0;
         source.connect(node);
         node.connect(mute);
@@ -1051,52 +1604,14 @@ export function subscribeTakePcm16(
 }
 
 /**
- * MICROPHONE SELECTION (mic round 2, capture job).
- *
- * The operating system's default microphone is used unless the user
- * picked one: Tilawa's `prepareMicrophone()` takes no device argument
- * and its constraints carry no deviceId, so the OS default is what a
- * plain prepare gets (a connected headset the user selected in the OS
- * is the default — verified by grep: no deviceId is hardcoded
- * anywhere in app code or in Tilawa's CONSTRAINTS). A user-picked
- * device is prepared here instead, with the SAME constraints
- * (mono, no echo cancellation / noise suppression / AGC) and the
- * same sync-in-tap shape (AudioContext created + getUserMedia
- * started synchronously; the promise resolves after the grant) —
- * so the AudioWorklet pipeline and the 16 kHz conversion are
- * untouched. The selection is module-level so `engine.prepareMicrophone()`
- * (which delegates here) respects it too; screens set it from the
- * stored setting on mount and when the user picks (see
- * components/MicDevicePicker).
+ * MICROPHONE ROUTING (v1.8, item 3): there is no microphone picker.
+ * Capture always goes through Tilawa's `prepareMicrophone()`, whose
+ * constraints carry no deviceId, so the operating system routes it —
+ * the phone microphone, or a connected handsfree/headset when one is
+ * attached. A device picked in v1.7 is ignored and cleared on load
+ * (progress.ts loadSettings); nothing here can pin a device or
+ * surface picker UI.
  */
-let selectedMicDeviceId: string | null = null;
-
-/** The deviceId the next tap will prepare with, or null for the OS default. */
-export function getSelectedMicDeviceId(): string | null {
-  return selectedMicDeviceId;
-}
-
-/** Set the device the next tap prepares with (null = OS default). Never throws. */
-export function setSelectedMicDeviceId(deviceId: string | null): void {
-  selectedMicDeviceId = deviceId;
-  console.log('[tilawa] mic-device-selected:', JSON.stringify({ deviceId: deviceId ? `${deviceId.slice(0, 8)}…` : null }));
-}
-
-/**
- * List audio-input devices (enumerateDevices, audioinput only).
- * Never throws; [] when the API is absent. Labels are empty until
- * microphone permission has been granted once — callers must not
- * show a picker they cannot label (see MicDevicePicker).
- */
-export async function listMicrophones(): Promise<MediaDeviceInfo[]> {
-  try {
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.enumerateDevices) return [];
-    const devices = await navigator.mediaDevices.enumerateDevices();
-    return devices.filter((d) => d.kind === 'audioinput');
-  } catch {
-    return [];
-  }
-}
 
 /**
  * Prepare the microphone synchronously inside the user's tap, WITHOUT
@@ -1122,48 +1637,7 @@ export function prepareMicrophoneStandalone(): PreparedMicCapture {
   // first-lock latency splits (see SessionResult.latency).
   const tapWallMs = Math.round(performance.now());
   console.log('[tilawa] tap:', JSON.stringify({ wallMs: tapWallMs }));
-  // A user-picked device (capture job): prepare it here with
-  // Tilawa's exact constraints + deviceId — Tilawa's own
-  // prepareMicrophone() takes no device argument. A device that was
-  // unplugged since it was picked fails the stream promise with
-  // OverconstrainedError/NotFoundError; listen() then surfaces it
-  // as 'not-found' (with its next step) instead of silently falling
-  // back to another mic the user did not choose.
-  let handle: PreparedMicrophone;
-  const deviceId = selectedMicDeviceId;
-  if (deviceId && typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
-    try {
-      const context = new AudioContext();
-      void context.resume().catch(() => undefined);
-      const stream = navigator.mediaDevices.getUserMedia({
-        audio: {
-          channelCount: 1,
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: false,
-          deviceId: { exact: deviceId },
-        },
-      });
-      stream.catch(() => undefined);
-      let released = false;
-      handle = {
-        context,
-        stream,
-        release() {
-          if (released) return;
-          released = true;
-          void stream.then((s) => s.getTracks().forEach((t) => t.stop()), () => undefined);
-          void context.close().catch(() => undefined);
-        },
-      };
-      console.log('[tilawa] tap-device:', JSON.stringify({ deviceId: `${deviceId.slice(0, 8)}…` }));
-    } catch (err) {
-      console.log('[tilawa] tap-device-failed:', JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
-      handle = webModule.prepareMicrophone();
-    }
-  } else {
-    handle = webModule.prepareMicrophone();
-  }
+  const handle: PreparedMicrophone = webModule.prepareMicrophone();
   const capture: PreparedMicCapture = {
     handle,
     stream: handle.stream,
@@ -1177,7 +1651,24 @@ export function prepareMicrophoneStandalone(): PreparedMicCapture {
   // Job 0: stream-grant time — the gap tap → grant is the permission
   // prompt + getUserMedia, before any audio can be captured.
   handle.stream.then(
-    () => {
+    (stream) => {
+      // v1.30 audio interruption detect + opt-in phone processing (default raw/off).
+      try {
+        for (const track of stream.getAudioTracks()) {
+          track.addEventListener?.('mute', () => console.log('[tilawa] capture-muted'));
+          track.addEventListener?.('ended', () => console.log('[tilawa] capture-ended'));
+        }
+        handle.context.addEventListener?.('statechange', () => {
+          if ((handle.context.state as string)==='interrupted'||handle.context.state==='suspended') console.log('[tilawa] context-interrupted', handle.context.state);
+        });
+        let phone=false;
+        try{ phone=JSON.parse(localStorage.getItem('ili_hifz_settings_v1')??'{}')?.mic31?.phoneProcessing===true; }catch{}
+        if (phone) {
+          for (const track of stream.getAudioTracks()) {
+            void track.applyConstraints?.({echoCancellation:true,noiseSuppression:true,autoGainControl:true} as MediaTrackConstraints).catch(()=>undefined);
+          }
+        }
+      } catch {}
       console.log('[tilawa] tap-stream-granted:', JSON.stringify({ wallMs: Math.round(performance.now()), msSinceTap: Math.round(performance.now()) - tapWallMs }));
     },
     () => {
@@ -1187,6 +1678,176 @@ export function prepareMicrophoneStandalone(): PreparedMicCapture {
   const buffer = startTapBuffer(handle, handle.context);
   if (buffer) tapBuffers.set(capture, buffer);
   return capture;
+}
+
+/**
+ * RECOGNITION STORAGE (B-3 / B-4, v1.7): the Cache API store the SDK
+ * loads through, owned by the adapter so the app can fix what the SDK
+ * cannot — the SDK uses memory storage only when `caches` is
+ * undefined, never when a Cache API call throws, and it trusts cache
+ * hits on byte length alone.
+ *
+ *  - SHA-VERIFY ON CACHE HIT: every cached model/reference byte is
+ *    checked against the registry SHA-256 (and length) when read. A
+ *    corrupt hit — right length, bad bytes — is deleted and reported
+ *    as a miss, so the SDK re-downloads it (and re-verifies on the
+ *    download path) instead of bricking both tiers forever on a
+ *    `JSON.parse` / ORT-parse failure. Keys are the SDK's own:
+ *    `<model-id>@<version>/model.onnx` and `reference/ref-v3.json`.
+ *    When WebCrypto is unavailable the check degrades to length-only.
+ *  - MEMORY FALLBACK: any Cache API throw (quota, SecurityError,
+ *    `caches.open` failure) switches this instance permanently to an
+ *    in-memory store and marks it degraded — the load proceeds
+ *    (download still happens, engine still runs) instead of aborting
+ *    after the download was already paid for. Nothing is cached to
+ *    disk in that case, so the next launch re-downloads.
+ *
+ * One instance is created per `loadEngine()` call and passed to both
+ * the full attempt and the lite retry, so the retry reuses whatever
+ * the first attempt already stored (notably the shared reference).
+ */
+const KNOWN_RECOGNITION_ASSETS: Record<string, { bytes: number; sha256: string }> = {
+  'tilawa-v3-lite-c16-l256-int8@1/model.onnx': {
+    bytes: 24869045,
+    sha256: '532f6195f75e4801ce4f99797de891debc5dc6bde27d9cfc4d9a8ab87409533a',
+  },
+  'tilawa-v3-full-c16-l256-int8@1/model.onnx': {
+    bytes: 68114094,
+    sha256: '411d8e8b2767953c456bb0fe1daa937b7de8631f8e88e8fbed647c3b09c4f6b0',
+  },
+  'reference/ref-v3.json': {
+    bytes: 8517268,
+    sha256: '9e9cdfa8e6cf394306b0980d9a0db33040aa187fbb1ad2c797271eaf555ed077',
+  },
+};
+
+export interface RecognitionStorage extends ModelStorage {
+  /** True once a Cache API operation has thrown and this store fell back to memory. */
+  isDegraded(): boolean;
+  /** 'cache' while the Cache API is serving, 'memory' after fallback (or when there is no Cache API). */
+  storageKind(): 'cache' | 'memory';
+}
+
+async function sha256Hex(bytes: Uint8Array): Promise<string | null> {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) return null;
+  // Copy to a fresh ArrayBuffer: the caller's view may sit on a
+  // SharedArrayBuffer, which WebCrypto's BufferSource rejects.
+  const digest = await subtle.digest('SHA-256', Uint8Array.from(bytes).buffer);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export function createRecognitionStorage(): RecognitionStorage {
+  const mem = new Map<string, Uint8Array>();
+  let degraded = false;
+  let cacheFailed = false;
+  const cacheUrl = (key: string): string => `https://tilawa.models/${key}`;
+
+  async function openCache(): Promise<Cache | null> {
+    if (cacheFailed || typeof caches === 'undefined') return null;
+    try {
+      return await caches.open(TILAWA_CACHE_NAME);
+    } catch {
+      degraded = true;
+      cacheFailed = true;
+      return null;
+    }
+  }
+
+  async function deleteEverywhere(key: string): Promise<void> {
+    mem.delete(key);
+    const cache = await openCache();
+    if (cache) {
+      try {
+        await cache.delete(cacheUrl(key));
+      } catch {
+        degraded = true;
+        cacheFailed = true;
+      }
+    }
+  }
+
+  /** Length + SHA-256 check on a cache hit; corrupt bytes are deleted and reported as a miss. */
+  async function verify(key: string, bytes: Uint8Array | null): Promise<Uint8Array | null> {
+    const known = KNOWN_RECOGNITION_ASSETS[key];
+    if (!bytes || !known) return bytes;
+    if (bytes.length !== known.bytes) {
+      console.warn('[tilawa] cached asset has wrong length, re-downloading:', key);
+      await deleteEverywhere(key);
+      return null;
+    }
+    let digest: string | null = null;
+    try {
+      digest = await sha256Hex(bytes);
+    } catch {
+      digest = null;
+    }
+    if (digest !== null && digest !== known.sha256) {
+      console.warn('[tilawa] cached asset failed SHA-256, re-downloading:', key);
+      await deleteEverywhere(key);
+      return null;
+    }
+    return bytes;
+  }
+
+  return {
+    isDegraded(): boolean {
+      return degraded;
+    },
+    storageKind(): 'cache' | 'memory' {
+      return degraded || cacheFailed || typeof caches === 'undefined' ? 'memory' : 'cache';
+    },
+    async get(key: string): Promise<Uint8Array | null> {
+      const cache = await openCache();
+      let bytes: Uint8Array | null = null;
+      if (cache) {
+        try {
+          const res = await cache.match(cacheUrl(key));
+          bytes = res ? new Uint8Array(await res.arrayBuffer()) : null;
+        } catch {
+          degraded = true;
+          cacheFailed = true;
+          bytes = mem.get(key) ?? null;
+        }
+      } else {
+        bytes = mem.get(key) ?? null;
+      }
+      return verify(key, bytes);
+    },
+    async put(key: string, bytes: Uint8Array): Promise<void> {
+      const cache = await openCache();
+      if (cache) {
+        try {
+          await cache.put(
+            cacheUrl(key),
+            new Response(Uint8Array.from(bytes), { headers: { 'content-length': String(bytes.length) } }),
+          );
+          return;
+        } catch {
+          degraded = true;
+          cacheFailed = true;
+        }
+      }
+      mem.set(key, bytes);
+    },
+    async delete(key: string): Promise<void> {
+      await deleteEverywhere(key);
+    },
+    async keys(): Promise<string[]> {
+      const seen = new Set<string>(mem.keys());
+      const cache = await openCache();
+      if (cache) {
+        try {
+          const requests = await cache.keys();
+          for (const req of requests) seen.add(new URL(req.url).pathname.slice(1));
+        } catch {
+          degraded = true;
+          cacheFailed = true;
+        }
+      }
+      return [...seen];
+    },
+  };
 }
 
 /**
@@ -1206,6 +1867,69 @@ export function prepareMicrophoneStandalone(): PreparedMicCapture {
  * theirs; now the leak is shared, counted, and documented).
  */
 const sharedEnginePromises = new Map<EngineTier, Promise<RecitationEngine>>();
+
+/** Bookkeeping for one shared load: every caller (the first and any
+ * joiner of the cached promise) registers its progress listener and
+ * its interest here. A joiner therefore still gets progress (the
+ * last event is replayed at once, then live events follow) and its
+ * AbortSignal still works — aborting rejects that caller's wait
+ * immediately, and the underlying download is cancelled only when
+ * the last interested caller walks away, so one screen cancelling
+ * never kills a load another screen is still waiting on. */
+interface SharedLoad {
+  listeners: Set<(p: EngineLoadProgress) => void>;
+  lastProgress: EngineLoadProgress | null;
+  interested: number;
+  internal: AbortController;
+  settled: boolean;
+}
+const sharedLoads = new Map<Promise<RecitationEngine>, SharedLoad>();
+
+function engineAbortError(): Error {
+  return typeof DOMException !== 'undefined'
+    ? new DOMException('The engine load was cancelled', 'AbortError')
+    : Object.assign(new Error('The engine load was cancelled'), { name: 'AbortError' });
+}
+
+function joinSharedLoad(
+  p: Promise<RecitationEngine>,
+  opts: LoadEngineOptions,
+): Promise<RecitationEngine> {
+  const shared = sharedLoads.get(p);
+  if (!shared) return p;
+  shared.interested++;
+  const listener = opts.onProgress;
+  if (listener) {
+    shared.listeners.add(listener);
+    if (shared.lastProgress) {
+      try { listener(shared.lastProgress); } catch { /* listener's problem */ }
+    }
+  }
+  return new Promise<RecitationEngine>((resolve, reject) => {
+    let done = false;
+    const cleanup = () => {
+      if (listener) shared.listeners.delete(listener);
+      shared.interested--;
+      opts.signal?.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      if (done) return;
+      done = true;
+      cleanup();
+      if (!shared.settled && shared.interested <= 0) shared.internal.abort();
+      reject(engineAbortError());
+    };
+    if (opts.signal?.aborted) {
+      onAbort();
+      return;
+    }
+    opts.signal?.addEventListener('abort', onAbort, { once: true });
+    p.then(
+      (eng) => { if (!done) { done = true; cleanup(); resolve(eng); } },
+      (err: unknown) => { if (!done) { done = true; cleanup(); reject(err); } },
+    );
+  });
+}
 let sharedEngineRefCount = 0;
 /** 'idle' | 'warming' (a throwaway session is constructing) | 'warmed' | 'failed'. */
 let sharedWarmupState: 'idle' | 'warming' | 'warmed' | 'failed' = 'idle';
@@ -1231,6 +1955,7 @@ if (typeof window !== 'undefined') {
   window.addEventListener('pagehide', () => {
     const engines = [...sharedEnginePromises.values()];
     sharedEnginePromises.clear();
+    sharedLoads.clear();
     sharedEngineRefCount = 0;
     sharedWarmupState = 'idle';
     for (const p of engines) {
@@ -1257,13 +1982,37 @@ if (typeof window !== 'undefined') {
  * construction, so the status line actually paints.
  */
 export async function loadEngine(opts: LoadEngineOptions = {}): Promise<RecitationEngine> {
-  const tier: EngineTier = opts.tier ?? 'auto';
+  const tier: EngineTier = opts.tier ?? readEngineTierChoice();
   const cached = sharedEnginePromises.get(tier);
   if (cached) {
     sharedEngineRefCount++;
-    return cached;
+    // Joining a load another caller started: progress + cancel for
+    // this caller too, not the first caller's alone.
+    return joinSharedLoad(cached, opts);
+  }
+  // Provider-retry reload (see providerLoadFailedInPage): a
+  // provider-kind failure poisons ORT for this page, so retrying
+  // in-page — Try again, a mic tap, another screen's warm — can
+  // only re-throw the cached abort. The retry therefore reloads
+  // the page for a fresh runtime instead of attempting a doomed
+  // load. The first failure never reaches here (the flag is set as
+  // it is thrown), so nothing reloads without a subsequent load
+  // attempt; a caller that already cancelled does not reload.
+  if (providerLoadFailedInPage && !opts.signal?.aborted && typeof window !== 'undefined') {
+    console.warn('[tilawa] provider failure is sticky in this page; reloading for a fresh ORT runtime');
+    window.location.reload();
+    // The page is unloading; never settle, so callers do not flash
+    // a second error or prepare a mic into the dying page.
+    return new Promise<RecitationEngine>(() => undefined);
   }
   sharedEngineRefCount++;
+  const shared: SharedLoad = {
+    listeners: new Set(),
+    lastProgress: null,
+    interested: 0,
+    internal: new AbortController(),
+    settled: false,
+  };
   const p = (async (): Promise<RecitationEngine> => {
     // Dynamic import — the only place the engine enters the bundle.
     const web = await import('@tilawa/core/web');
@@ -1285,22 +2034,213 @@ export async function loadEngine(opts: LoadEngineOptions = {}): Promise<Recitati
         console.warn('[tilawa] v1 cache clear failed, will retry next load:', err);
       }
     }
+    // One-time v2 → v3 cache migration (same pattern as the v1 → v2
+    // migration above): the SDK downloads v3 model files into the same
+    // `tilawa-models` Cache API cache but never deletes the cached v2
+    // files, so clear it once per device before the first v3 download.
+    // Not strictly required — the v3 model key differs from the v2 key
+    // and the cached reference self-heals via its byte-length check —
+    // but it frees the dead ~25 MB v2 lite model. A failure here must
+    // never break the load — log it and retry on the next load.
+    if (typeof localStorage !== 'undefined' && !localStorage.getItem('ili_tilawa_v3_migrated')) {
+      try {
+        if (typeof caches !== 'undefined') {
+          await caches.delete('tilawa-models');
+        }
+        localStorage.setItem('ili_tilawa_v3_migrated', '1');
+      } catch (err) {
+        console.warn('[tilawa] v2 cache clear failed, will retry next load:', err);
+      }
+    }
     const { createTilawa } = web;
-    const tilawa: Tilawa = await createTilawa({
-      tier,
-      signal: opts.signal,
-      onProgress: opts.onProgress
-        ? (p) =>
-            opts.onProgress!({
-              stage: p.stage,
-              fraction: p.fraction,
-              loaded: p.loaded,
-              total: p.total,
-              fromCache: p.fromCache,
-              tierLabel: TIER_LABELS[tier],
-            })
-        : undefined,
-    });
+    // B-3: name a broken Cache API BEFORE the download starts — the
+    // probe opens the cache and round-trips a test put/delete. A
+    // failed probe does not block the load: the storage below falls
+    // back to memory and the engine reports `storageDegraded`.
+    const storageProbe = await probeRecognitionStorage();
+    if (!storageProbe.ok) {
+      console.warn('[tilawa] recognition storage probe failed, load will use in-memory storage:', storageProbe.reason);
+    }
+    // One storage instance for the whole load (both attempts): the
+    // SDK's Cache API store, SHA-verified on cache hits, with an
+    // in-memory fallback when the Cache API throws (B-3/B-4).
+    const storage = createRecognitionStorage();
+    // Per-stage progress (B-7): the SDK loads model + reference
+    // concurrently and reports each stage separately, so the overall
+    // fraction is byte-weighted (model + reference = 0..0.9, warmup =
+    // 0.9..1.0) and clamped so it NEVER decreases — including across
+    // a lite-fallback retry, which resets the per-stage fractions.
+    const MODEL_BYTES: Record<'full' | 'lite', number> = { full: 68114094, lite: 24869045 };
+    const REFERENCE_BYTES = 8517268;
+    type ProgressStage = 'model' | 'reference' | 'warmup';
+    const stageFractions: Record<ProgressStage, number> = { model: 0, reference: 0, warmup: 0 };
+    let lastOverall = 0;
+    let currentLoadTier: EngineTier = tier;
+    let downgradedFlag = false;
+    const emitProgress = (
+      stage: ProgressStage,
+      stageFraction: number,
+      fromCache: boolean,
+      loaded: number,
+      total: number,
+    ): void => {
+      stageFractions[stage] = Math.max(0, Math.min(1, stageFraction));
+      const modelBytes = MODEL_BYTES[currentLoadTier === 'full' ? 'full' : 'lite'];
+      const modelWeight = (modelBytes / (modelBytes + REFERENCE_BYTES)) * 0.9;
+      const refWeight = 0.9 - modelWeight;
+      let overall =
+        stageFractions.model * modelWeight + stageFractions.reference * refWeight + stageFractions.warmup * 0.1;
+      if (overall < lastOverall) overall = lastOverall;
+      else lastOverall = overall;
+      const progress: EngineLoadProgress = {
+        stage,
+        fraction: stageFractions[stage],
+        stageFraction: stageFractions[stage],
+        overallFraction: overall,
+        loaded,
+        total,
+        fromCache,
+        tier: currentLoadTier,
+        tierLabel: tierLabel(currentLoadTier),
+        ...(downgradedFlag ? { downgraded: true } : {}),
+      };
+      shared.lastProgress = progress;
+      for (const listener of [...shared.listeners]) {
+        try { listener(progress); } catch { /* listener's problem */ }
+      }
+    };
+    // Load one tier through the SDK. Extracted so a failed full-tier
+    // load can retry with the bundled lite tier (see below).
+    const loadTier = (loadTier: EngineTier): Promise<Tilawa> => {
+      currentLoadTier = loadTier;
+      return createTilawa({
+        tier: loadTier,
+        // v3 models, pinned explicitly (2.4.0 defaults to "v3"; the pin
+        // survives any future default change).
+        models: 'v3',
+        // TELEMETRY OFF, always (2.3.0+): Tilawa sends anonymous usage
+        // counts + error stacks to tilawa.dev BY DEFAULT from 2.3.0.
+        // Our privacy promise (and the Play data-safety declaration)
+        // is that usage stays on the phone, so this must never be
+        // removed. `false` returns a no-op before any store/fetch is
+        // touched (dist/telemetry.js createTelemetry). Guarded by
+        // tests/tilawa-engine-guard.test.mjs + the asset gate.
+        telemetry: false,
+        // B-1: the asset base is resolved lazily per tier (see
+        // resolveTilawaAssetBase): full always from the Tilawa CDN
+        // (68 MB, not bundled), lite from the bundled
+        // https://localhost/tilawa/v2/ copy in the Capacitor app.
+        assetBase: resolveTilawaAssetBase(loadTier),
+        // Provider-load fix: pin the ORT WASM pair to the bundled
+        // copy in-app for BOTH tiers (see resolveTilawaWasmPaths).
+        // Without this the SDK derives wasmPaths from assetBase,
+        // so the full tier fetched its runtime from tilawa.dev and
+        // a CDN/offline failure aborted ORT stickily, taking the
+        // lite fallback down with it. Undefined on the website:
+        // the SDK's assetBase-derived default stands there.
+        wasmPaths: resolveTilawaWasmPaths(loadTier),
+        // B-3/B-4: the SHA-verifying, memory-fallback store (above).
+        storage,
+        signal: shared.internal.signal,
+        // Always report, even when the first caller asked for no
+        // progress: a later joiner may be listening (shared.listeners).
+        onProgress: (p) => {
+              // The SDK's 'warmup' events inside a tier load are ORT
+              // session construction — part of the model stage, not
+              // the app-level warmup below, which owns the 'warmup'
+              // label. Map them onto 'model' (fraction is 1 by then:
+              // the model bytes have already arrived).
+              if (p.stage === 'warmup') {
+                emitProgress('model', 1, p.fromCache, p.loaded, p.total);
+              } else if (p.stage === 'model' || p.stage === 'reference') {
+                emitProgress(p.stage, p.fraction, p.fromCache, p.loaded, p.total);
+              }
+            },
+      });
+    };
+
+    const loadCompatTier = async (): Promise<Tilawa> => {
+      const w = window as unknown as { IliRecovery142?: (o: unknown) => Promise<Tilawa> };
+      if (!w.IliRecovery142) {
+        await new Promise<void>((resolve, reject) => {
+          const el = document.createElement('script');
+          el.src = '/tilawa/compat/cpu.js';
+          const timer = setTimeout(() => reject(new Error('Cannot initialise bundled CPU recovery')), 15000);
+          el.onload = () => { clearTimeout(timer); resolve(); };
+          el.onerror = () => { clearTimeout(timer); reject(new Error('Cannot initialise bundled CPU recovery')); };
+          document.head.appendChild(el);
+        });
+      }
+      if (!w.IliRecovery142) throw new Error('Cannot initialise bundled CPU recovery');
+      currentLoadTier = 'lite';
+      return w.IliRecovery142({
+        tier: 'lite', models: 'v3', telemetry: false,
+        assetBase: resolveTilawaAssetBase('lite'),
+        storage, signal: shared.internal.signal,
+        onProgress: (p: { stage: string; fraction: number; fromCache: boolean; loaded: number; total: number }) => {
+          if (p.stage === 'warmup') emitProgress('model', 1, p.fromCache, p.loaded, p.total);
+          else if (p.stage === 'model' || p.stage === 'reference') emitProgress(p.stage, p.fraction, p.fromCache, p.loaded, p.total);
+        },
+      });
+    };
+    let tilawa: Tilawa;
+    let effectiveTier: EngineTier = tier;
+    try {
+      tilawa = await loadTier(tier);
+    } catch (err) {
+      // LITE FALLBACK: full is only ever requested when the user
+      // explicitly chose it in Settings (lite is the default since
+      // 2026-12-14). If its 68 MB download fails (no network, CDN
+      // error), fall back to the lite model bundled in the app —
+      // same scores (v3 A/B) — so the mic is never bricked by a
+      // failed optional download. The failure is logged loudly and
+      // the engine reports its real tier + downgraded flag, so the
+      // fallback is observable, never silent; the downgrade notice
+      // therefore only ever shows to a user who chose full. No
+      // retry on abort: a cancelled load stays cancelled.
+      // Note: the lite retry loads everything from the bundled
+      // localhost assetBase, so it does not need the CDN — but if the
+      // retry itself fails (e.g. a damaged bundle), the load rejects
+      // as before.
+      const aborted = shared.internal.signal.aborted || isEngineAbortError(err);
+      if (aborted) throw err;
+      const classified = classifyLoadError(err, 'model');
+      // Provider failures are sticky in-page (ORT caches the
+      // backend abort): the lite fallback would only re-throw the
+      // same cached error and mask the real one, so do not attempt
+      // it. Record the poison; the next load attempt reloads the
+      // page for a fresh runtime (see loadEngine head).
+      if (classified.kind === 'provider') {
+        // v1.45 CPU compatibility runtime (checker-load fix): the
+        // bundled ORT 1.22 wasm-only bundle recovers devices where
+        // the primary provider cannot run the model. Same lite
+        // model, telemetry off, checksum-pinned inside cpu.js.
+        try {
+          console.warn('[tilawa] Primary backend unavailable. Retrying with local CPU runtime.');
+          tilawa = await loadCompatTier();
+          effectiveTier = 'lite';
+          downgradedFlag = tier !== 'lite';
+        } catch (compatErr) {
+          console.error('[tilawa] CPU compatibility runtime failed:', compatErr);
+          throw noteFinalLoadFailure(classified);
+        }
+      } else if (tier !== 'full') throw noteFinalLoadFailure(classified);
+      console.error('[tilawa] full-tier load failed, falling back to bundled lite tier:', err);
+      effectiveTier = 'lite';
+      downgradedFlag = true;
+      // The retry starts its own stage fractions; the overall
+      // fraction stays clamped at its high-water mark (see above).
+      stageFractions.model = 0;
+      stageFractions.reference = 0;
+      stageFractions.warmup = 0;
+      try {
+        tilawa = await loadTier('lite');
+      } catch (retryErr) {
+        if (shared.internal.signal.aborted || isEngineAbortError(retryErr)) throw retryErr;
+        throw noteFinalLoadFailure(classifyLoadError(retryErr, 'model'));
+      }
+      console.warn('[tilawa] lite fallback active: engine tier is lite, not full');
+    }
     // Permanent diagnostic: the adapter never reads backend/fallbacks —
     // log them once per load so live verification can report the actual
     // backend selected and any failed backend fallbacks. Console only.
@@ -1313,7 +2253,10 @@ export async function loadEngine(opts: LoadEngineOptions = {}): Promise<Recitati
     }));
 
     const engine: RecitationEngine = {
-      tier: tilawa.model.tier ?? tier,
+      tier: tilawa.model.tier ?? effectiveTier,
+      effectiveTier,
+      downgraded: effectiveTier !== tier,
+      storageDegraded: storage.isDegraded(),
       modelId: tilawa.model.id,
       modelVersion: tilawa.model.version,
       backend: tilawa.model.backend,
@@ -1324,6 +2267,49 @@ export async function loadEngine(opts: LoadEngineOptions = {}): Promise<Recitati
       startSession(sessionOpts: StartSessionOptions): RecitationSession {
         return createSession(tilawa, sessionOpts);
       },
+      startFreeSearch(): FreeSearchSession {
+        const session = tilawa.startFreeRecitation();
+        let mic: Microphone | null = null;
+        let latest: FreeSearchCandidate[] = [];
+        let cb: ((c: FreeSearchCandidate[]) => void) | null = null;
+        const unsub = session.subscribe((ev) => {
+          if (ev.type !== 'position') return;
+          const pos = ev as PositionEvent;
+          const list = (pos.observed ?? []).map((o) => ({
+            surah: o.word.surah,
+            ayah: o.word.ayah,
+            word: o.word.word,
+            startSurah: o.span.start.surah,
+            startAyah: o.span.start.ayah,
+            confidence: o.confidence,
+            state: pos.state,
+          }));
+          if (list.length > 0) {
+            latest = list;
+            cb?.(list);
+          }
+        });
+        return {
+          onCandidates(fn) { cb = fn; },
+          async startMic(prepared?: PreparedMicCapture) {
+            mic = await tilawa.listen(session, {
+              vad: false,
+              ...(prepared ? { prepared: prepared.handle } : {}),
+            });
+          },
+          async stop() {
+            try { await mic?.stop(); } catch { /* already stopped */ }
+            mic = null;
+            try { await session.end(); } catch { /* ended */ }
+            unsub();
+            return latest;
+          },
+          dispose() {
+            unsub();
+            try { session.dispose(); } catch { /* disposed */ }
+          },
+        };
+      },
       async unload() {
         await tilawa.dispose();
       },
@@ -1333,36 +2319,67 @@ export async function loadEngine(opts: LoadEngineOptions = {}): Promise<Recitati
     // A paint yield first, so the "Preparing recognition engine…"
     // status the caller shows from the progress callback below
     // actually paints before the main thread blocks.
+    // B-9: a load cancelled while the model was downloading stays
+    // cancelled — do not pay the ~6 s warm-up for a caller that
+    // already walked away.
+    if (shared.internal.signal.aborted) {
+      throw engineAbortError();
+    }
     if (!warmedEngines.has(engine)) {
       sharedWarmupState = 'warming';
-      opts.onProgress?.({
-        stage: 'warmup',
-        fraction: 0,
-        loaded: 0,
-        total: 1,
-        fromCache: true,
-        tierLabel: TIER_LABELS[tier],
-      });
+      emitProgress('warmup', 0, true, 0, 1);
       await new Promise((r) => setTimeout(r, 0));
       warmupSession(engine);
-      opts.onProgress?.({
-        stage: 'warmup',
-        fraction: 1,
-        loaded: 1,
-        total: 1,
-        fromCache: true,
-        tierLabel: TIER_LABELS[tier],
-      });
+      emitProgress('warmup', 1, true, 1, 1);
+    }
+    // Terminal progress event: the load is done (warmed), overall 1.
+    const doneProgress: EngineLoadProgress = {
+      stage: 'done',
+      fraction: 1,
+      stageFraction: 1,
+      overallFraction: 1,
+      loaded: 1,
+      total: 1,
+      fromCache: true,
+      tier: effectiveTier,
+      tierLabel: tierLabel(effectiveTier),
+      ...(effectiveTier !== tier ? { downgraded: true } : {}),
+    };
+    shared.lastProgress = doneProgress;
+    for (const listener of [...shared.listeners]) {
+      try { listener(doneProgress); } catch { /* listener's problem */ }
     }
     return engine;
   })();
+  // B-5: cache the shared promise under the EFFECTIVE tier, not the
+  // requested one — a fallbacked lite engine must not be cached
+  // under 'full', or every later full request would silently get
+  // lite for the page lifetime without re-attempting full. The move
+  // is guarded: a concurrent explicit lite load that already owns
+  // the 'lite' key keeps it (two live engines is the rarer evil
+  // than evicting the newer load from the map).
+  p.then((engine) => {
+    if (engine.effectiveTier !== tier) {
+      if (sharedEnginePromises.get(tier) === p) sharedEnginePromises.delete(tier);
+      if (!sharedEnginePromises.has(engine.effectiveTier)) sharedEnginePromises.set(engine.effectiveTier, p);
+    }
+    // The derived promise must never reject unhandled: a failed load
+    // is already handled by the p.catch below.
+  }).catch(() => undefined);
   // A failed load must not poison the cache: drop it so a retry
   // re-runs the download instead of re-throwing the same rejection.
   sharedEnginePromises.set(tier, p);
+  sharedLoads.set(p, shared);
+  // Registered before any joiner handler, so `settled` is already
+  // true when a joiner's cleanup runs.
+  p.then(
+    () => { shared.settled = true; },
+    () => { shared.settled = true; sharedLoads.delete(p); },
+  );
   p.catch(() => {
     if (sharedEnginePromises.get(tier) === p) sharedEnginePromises.delete(tier);
   });
-  return p;
+  return joinSharedLoad(p, opts);
 }
 
 /**
@@ -1434,10 +2451,26 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
   // warm-up state at creation says which ran first — the throwaway
   // warm-up session or this real one.
   console.log('[tilawa] session-created:', JSON.stringify({ wallMs: Math.round(performance.now()), warmup: sharedWarmupState, warmupBeatFirstSession }));
+  const coachMode: CoachMode = opts.coachMode ?? 'memory';
+  // ONE MIC ONLY: the web Tilawa mic, always graded with the best
+  // logic (evidence ledger, deferred live green, omission spans,
+  // final classification, selective second pass). Any legacy
+  // opts.micVariant value is ignored — there is no variant to pick.
+  const micVariant: MicVariant = 'original';
   const session: TilawaSession = tilawa.startMemorization(
     { surah: opts.surah, fromAyah: opts.fromAyah, toAyah: opts.toAyah },
-    { confirm: { after: 'next-word' } },
+    {
+      confirm: { after: 'next-word' },
+      // Pronunciation beta: ONLY on explicit Pronunciation mode,
+      // never on the second pass. Notes stay separate (below).
+      ...(coachMode === 'pronunciation' && !opts.secondPass ? { pronunciation: true } : {}),
+    } as Parameters<Tilawa['startMemorization']>[1],
   );
+  const pronunciationNotes = new Map<string, PronunciationNote>();
+  const lagSamples: number[] = [];
+  let deliveredMs = 0;
+  let lastLockedIndex = -1;
+  let repeatCount = 0;
   // Diagnostic (mic-lag investigation): the gap between
   // session-created and session-ready is the tracker/checker
   // construction + JIT on the first session of the page; later
@@ -1491,6 +2524,16 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
     if (!ayahFirstWord.has(ak)) ayahFirstWord.set(ak, k);
     ayahLastWord.set(ak, k);
   }
+  /* Alias horizons (whole-Quran harness): normalised sequence +
+   * ayah key per passage index, and the precomputed hazards a
+   * pending green must clear (2:68/69/70 share a 7-word head
+   * prefix — a lock on the skipped ayah's prefix is really the
+   * next ayah being recited). Pure precompute, passage-bounded. */
+  const normalisedWords = orderedKeys.map(
+    (k) => expectedByKey.get(k)!.refWord.normalised,
+  );
+  const ayahKeyByIndex = orderedKeys.map((k) => k.split(':').slice(0, 2).join(':'));
+  const aliasHorizons = computeAliasHorizons(normalisedWords, ayahKeyByIndex);
 
   // Live state, updated from position + checker events.
   // H2 (2026-11-27): ONLY locked observations count as "reached".
@@ -1503,6 +2546,163 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
   // fallback) — the only two places ambiguous evidence is trusted,
   // and only as a run.
   const observed = new Map<string, { confidence: number; timeMs: number; state: string }>();
+  /* v1.35 evidence ledger (improved variant; recorded in both so a
+   * result always says WHY a word is green, but only improved
+   * classification/merge act on it): direct = tracker locked on
+   * this exact word conf>=0.5; directWeak = locked conf<0.5;
+   * spanEvidence = span/cover membership only (weak), upgraded to
+   * 'span-clean' only under the near-zero absolute error budget. */
+  const directLocks = new Map<string, { confidence: number; timeMs: number }[]>();
+  const spanEvidence = new Map<string, 'span' | 'span-clean'>();
+  const resolvedPending = new Map<string, {
+    ev: CheckerEvent; suspectedTimeMs: number | null;
+  }>();
+  /** Words already lit live green by flushPendingGreen: a later
+   * lock/resolution must never downgrade them to blue tracking. */
+  const liveGreenKeys = new Set<string>();
+  const resolvedCredited = new Set<string>();
+  /* WS7 capture-loss: words due while level callbacks stopped
+   * flowing (>2.5s gap while recording) — never missed. */
+  const captureLossKeys = new Set<string>();
+  /* WS1/WS3 live-green deferral + whole-Quran harness contiguity:
+   * a direct lock (or a span-clean word, below) lights BLUE
+   * immediately; green waits for pendingGreenGate — a supporting
+   * direct lock within idx+1..idx+4, frontier within idx+8, the
+   * 1.6 s checker-suspicion window elapsed, anchor landed, no
+   * unresolved suspected omission covering it, no live alias
+   * hazard. The old gate (any lock >=2 later, flushed only from
+   * lock events, no timer) both greened skipped-ayah aliases and
+   * stranded genuine tail/boundary words blue forever. A timer
+   * now re-attempts the flush when the only blocker was time, so
+   * a word whose support already landed greens even if no further
+   * lock event arrives; it never emits after stop/dispose, and
+   * the final classification still decides every word at stop. */
+  const pendingGreen = new Map<string, {
+    idx: number; confidence: number; timeMs: number;
+    kind: 'direct' | 'span-clean';
+  }>();
+  const suspectedById = new Map<string, string>();
+  /** Audio time each checker id was first suspected (resolved
+   * omission credit must postdate it — see resolvedCreditLock). */
+  const suspectedTimeById = new Map<string, number>();
+  const suspectedKeys = new Set<string>();
+  /** Unresolved suspected omissions by checker id -> passage idx. */
+  const suspectedOmissionById = new Map<string, number>();
+  /** Latest session-audio clock seen on any engine event. */
+  let lastEventTimeMs = 0;
+  /** Max passage index with a direct (conf>=0.5) lock, or -1. */
+  let directFrontierIdx = -1;
+  let pendingGreenTimer: ReturnType<typeof setTimeout> | null = null;
+  const directIndicesSet = (): Set<number> => {
+    const out = new Set<number>();
+    for (const [k, locks] of directLocks) {
+      if (!locks.some((l) => l.confidence >= ANCHOR_MIN_CONFIDENCE)) continue;
+      const ki = orderedIndex.get(k);
+      if (ki !== undefined) out.add(ki);
+    }
+    return out;
+  };
+  const addPendingGreen = (
+    key: string, idx: number, confidence: number, timeMs: number,
+    kind: 'direct' | 'span-clean',
+  ) => {
+    const prev = pendingGreen.get(key);
+    pendingGreen.set(key, {
+      idx,
+      confidence: Math.max(confidence, prev?.confidence ?? 0),
+      // Earliest evidence time stands: a later direct lock on a
+      // span-clean word must not restart the suspicion window.
+      timeMs: Math.min(timeMs, prev?.timeMs ?? Number.POSITIVE_INFINITY),
+      kind: prev?.kind === 'direct' ? 'direct' : kind,
+    });
+  };
+  const flushPendingGreen = (uptoIdx: number, nowMs = lastEventTimeMs) => {
+    if (!pendingGreen.size || stopped) return;
+    const frontierIdx = Math.max(uptoIdx, directFrontierIdx);
+    const directIndices = directIndicesSet();
+    const suspectedOmissions = [...suspectedOmissionById.values()];
+    let earliestTimeHoldMs = Number.POSITIVE_INFINITY;
+    for (const [k, pg] of [...pendingGreen]) {
+      if (flagged.has(k) || uncertainFlags.has(k) || suspectedKeys.has(k)) {
+        pendingGreen.delete(k);
+        continue;
+      }
+      const decision = pendingGreenGate({
+        idx: pg.idx, timeMs: pg.timeMs, nowMs, frontierIdx,
+        directIndices, anchorIndex, scoringFloorIndex,
+        aliasHazards: aliasHorizons.get(pg.idx),
+        suspectedOmissionIndices: suspectedOmissions,
+      });
+      if (decision === 'drop') { pendingGreen.delete(k); continue; }
+      if (decision === 'hold') {
+        // Only a pure time hold gets a timer: alias/suspected/
+        // support holds are released by the next engine event,
+        // and a timer must not spin against them.
+        const timeOnly = pendingGreenGate({
+          idx: pg.idx, timeMs: pg.timeMs,
+          nowMs: Number.POSITIVE_INFINITY, frontierIdx,
+          directIndices, anchorIndex, scoringFloorIndex,
+          aliasHazards: aliasHorizons.get(pg.idx),
+          suspectedOmissionIndices: suspectedOmissions,
+        }) === 'flush';
+        if (timeOnly) {
+          earliestTimeHoldMs = Math.min(
+            earliestTimeHoldMs, pg.timeMs + PENDING_GREEN_MIN_DELAY_MS,
+          );
+        }
+        continue;
+      }
+      pendingGreen.delete(k);
+      liveGreenKeys.add(k);
+      const [ss, aa, ww] = k.split(':').map(Number);
+      emitWord({ surah: ss, ayah: aa, word: ww },
+        selfCorrected.has(k) ? 'self-corrected' : 'correct', pg.confidence);
+    }
+    if (Number.isFinite(earliestTimeHoldMs) && !stopped
+      && pendingGreenTimer === null) {
+      // Wall delay approximates the remaining audio-time window
+      // (realtime mic). The callback re-runs the full gate with
+      // the latest known session clock — in a faster-than-realtime
+      // harness that clock has advanced past the window by then,
+      // and after stop it emits nothing at all.
+      // +500 ms grace for engine drain lag: the checker suspicion
+      // this window waits for is timestamped in audio time and
+      // must have had wall time to be emitted.
+      const delayMs = Math.max(50, earliestTimeHoldMs - nowMs) + 500;
+      pendingGreenTimer = setTimeout(() => {
+        pendingGreenTimer = null;
+        if (stopped) return;
+        if (paused) {
+          // No audio is flowing; wait for resume + its events.
+          pendingGreenTimer = setTimeout(() => {
+            pendingGreenTimer = null;
+            if (!stopped && !paused) {
+              flushPendingGreen(directFrontierIdx, lastEventTimeMs);
+            }
+          }, 500);
+          (pendingGreenTimer as { unref?: () => void }).unref?.();
+          return;
+        }
+        // The wall window has elapsed with no checker suspicion
+        // arriving on the audio already delivered.
+        flushPendingGreen(
+          directFrontierIdx,
+          Math.max(lastEventTimeMs, earliestTimeHoldMs),
+        );
+      }, delayMs);
+      (pendingGreenTimer as { unref?: () => void }).unref?.();
+    }
+  };
+  let lastLevelWallMs = 0;
+  const evidenceFor = (key: string): WordEvidence => {
+    if (resolvedCredited.has(key)) return 'resolved';
+    const locks = directLocks.get(key);
+    if (locks?.some((l) => l.confidence >= ANCHOR_MIN_CONFIDENCE)) return 'direct';
+    if (spanEvidence.has(key)) return spanEvidence.get(key)!;
+    if (locks?.length) return 'direct-weak';
+    if (flagged.has(key)) return 'checker';
+    return 'none';
+  };
   const flagged = new Map<string, CheckerEvent>();
   /**
    * Words the checker flagged and then doubted (`resolved` /
@@ -1513,6 +2713,38 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
    * promotes it back to `flagged` (definite beats uncertain).
    */
   const uncertainFlags = new Map<string, CheckerEvent>();
+  /* Improved: every checker 'uncertain' verdict is remembered as
+   * evidence against weak-lock credit, even on observed words
+   * (husary/sudais 79:3: wrong_word uncertain on the omitted word
+   * was previously discarded as checker noise). */
+  const checkerUncertainKeys = new Set<string>();
+  /**
+   * Words the checker flagged and the reciter then corrected
+   * (`resolved`, v1.17): genuinely recited right — counts as correct,
+   * never uncertain, never outstanding. A later CONFIRMED flag for the
+   * same word (a repeat gone wrong) still beats it in buildResult.
+   */
+  const selfCorrected = new Map<string, CheckerEvent>();
+  /**
+   * Live `due` suspected omissions (v1.17): provisional "still owed"
+   * flags, keyed by word. Taken down when the same checker id ends
+   * resolved/uncertain/confirmed. Never in the final result.
+   */
+  const provisionalFlags = new Map<string, CheckerEvent>();
+  const withdrawnKeys = new Set<string>(); // v1.30 check-gap excludes withdrawn
+  /**
+   * Last live status emitted per word (v1.17 latency/churn): the
+   * tracker re-emits a locked word on every position event, and each
+   * emit used to drive a React setState in both screens. Identical
+   * repeats are suppressed here; any status CHANGE still emits, so
+   * live lights can never go stale.
+   */
+  const lastEmittedStatus = new Map<string, CoachWordStatus>();
+  /** Final checker state per mistake id (v1.17): the mistake log
+   *  keeps only ids whose FINAL state is confirmed — an id that
+   *  ended resolved/uncertain is never logged, whatever
+   *  session.mistakes() returns. */
+  const checkerFinalState = new Map<string, string>();
   const orderOfKey = new Map<string, number>();
   let order = 0;
   let trackerState = 'acquiring';
@@ -1534,11 +2766,30 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
    * anchor fix — while a genuine start one ayah early still can.
    */
   let anchorFloorIndex = 0;
+  /* v1.35 improved: scoring floor = first word of the explicit
+   * start ayah. Words before it are not-reached, never missed —
+   * even when the declared passage carries one slack ayah before
+   * it for acquisition context. Original: floor is that slack
+   * ayah's first word (one ayah of slack), as before. */
+  let scoringFloorIndex = 0;
+  /** True only when an explicit start ayah was given AND found in
+   * the passage (provisional-anchor gate). */
+  let explicitStart = false;
   if (opts.startAyah) {
     const startAyahKey = `${opts.startAyah.surah}:${opts.startAyah.ayah}`;
     const startPos = ayahKeys.indexOf(startAyahKey);
-    if (startPos > 0) {
-      anchorFloorIndex = orderedIndex.get(ayahFirstWord.get(ayahKeys[startPos - 1])!) ?? 0;
+    if (startPos < 0) {
+      // v1.35: never silently fall back to the whole passage — the
+      // caller must rebuild the range around the start ayah. Log
+      // loudly; scoring proceeds from the passage head only because
+      // no better declaration exists in this session.
+      console.log('[tilawa] start-ayah-not-in-passage:', JSON.stringify({
+        startAyah: startAyahKey, passage: `${ayahKeys[0]}..${ayahKeys[ayahKeys.length - 1]}`,
+      }));
+    } else {
+      scoringFloorIndex = orderedIndex.get(ayahFirstWord.get(startAyahKey)!) ?? 0;
+      anchorFloorIndex = scoringFloorIndex;
+      explicitStart = true;
     }
   }
   /**
@@ -1592,7 +2843,7 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
    * anchor index is logged when it lands (and returned in
    * SessionResult), so the next phone test can prove where it landed.
    */
-  const anchorTracker = new AnchorTracker({ floorIndex: anchorFloorIndex });
+  const anchorTracker = new AnchorTracker({ floorIndex: anchorFloorIndex, mode: 'weighted' });
   /** Passage index of the anchor once known live, else null. */
   let anchorIndex: number | null = null;
   /** Checker events received before the anchor was known. */
@@ -1672,6 +2923,16 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
    * lock ever sets it.
    */
   let firstLockSpanStartIndex: number | null = null;
+  /** First-lock span end + per/cost, clean or dirty (round 2):
+   * the muqattaat head-certification span leg judges the span's
+   * start/end/dirtiness as positive evidence — see
+   * headCertFirstLockSpanDecision in recitation-anchor.ts. */
+  let firstLockSpanEndIndex: number | null = null;
+  let firstLockSpanPer: number | null = null;
+  let firstLockSpanCost: number | null = null;
+  /** Last head-certification evaluation (either leg), for the
+   * stop-time diagnostics log: which gate fired or refused. */
+  let headCertDiag: Record<string, unknown> | null = null;
   /**
    * First-lock span when it FAILS the clean gate (2026-11-27): a
    * dirty span is trusted for no word — but its dirt is itself
@@ -1723,6 +2984,18 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
   });
   /** Record one onLevel sample, then forward it to the UI meter. */
   const recordLevel = (db: number) => {
+    const nowWall = performance.now();
+    if (lastLevelWallMs > 0 && nowWall - lastLevelWallMs > 2500 && !paused) {
+      // Capture interrupted: the word the tracker was on (and the
+      // next few due) cannot be judged missed.
+      if (lastLockedIndex >= 0) {
+        for (let k = lastLockedIndex; k <= Math.min(orderedKeys.length - 1, lastLockedIndex + 3); k++) {
+          captureLossKeys.add(orderedKeys[k]);
+        }
+      }
+      console.log('[tilawa] capture-loss:', JSON.stringify({ gapMs: Math.round(nowWall - lastLevelWallMs) }));
+    }
+    lastLevelWallMs = nowWall;
     levelCallbacks++;
     if (!firstLevelLogged) {
       firstLevelLogged = true;
@@ -1757,7 +3030,7 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
   let segmentEnded = false;
   let endSegmentPromise: Promise<SessionResult> | null = null;
 
-  const emitWord = (ref: WordRef, status: CoachWordStatus, confidence?: number) => {
+  const emitWord = (ref: WordRef, status: CoachWordStatus, confidence?: number, feedbackGroup?: string) => {
     const entry = expectedByKey.get(wordKey(ref));
     if (!entry) {
       // A missed lookup for a word INSIDE the declared passage is a
@@ -1770,6 +3043,9 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
       return;
     }
     if (!opts.onWord) return;
+    const key = wordKey(ref);
+    if (lastEmittedStatus.get(key) === status) return;
+    lastEmittedStatus.set(key, status);
     opts.onWord({
       // REF 0-based rank (refWord.index is the spoken rank now that
       // expectedByKey is built from splitSpokenWords), Uthmani
@@ -1782,6 +3058,8 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
       confidence,
       display: entry.refWord.display,
       displayIndex: displayIndexFor(ref.surah, ref.ayah, ref.word),
+      provisional: true,
+      feedbackGroup,
     });
   };
 
@@ -1795,31 +3073,58 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
    * key, so the range's end word being re-emitted by the handler's own
    * live-light below is a no-op.
    */
-  const markRangeObserved = (startIdx: number, endIdx: number, confidence: number, timeMs: number) => {
+  const markRangeObserved = (
+    startIdx: number, endIdx: number, confidence: number, timeMs: number,
+    spanPer?: number,
+    opts2?: { forceClean?: boolean; emitLive?: boolean },
+  ) => {
+    // Span membership is WEAK evidence, recorded as such
+    // (span-clean only under the near-zero absolute error budget,
+    // or forceClean from head-certification v2's own gates) and
+    // lights BLUE tracking live. Span-clean words now also enter
+    // pendingGreen (span-live): they may light green live under
+    // exactly the same gate as a direct lock — support lock,
+    // frontier, suspicion window, alias, anchor — instead of
+    // staying blue until stop while the final result calls them
+    // correct (page-603-604: final green after the boundary, no
+    // live green at all). Weak span words never enter pending.
+    const clean = opts2?.forceClean === true
+      || (spanPer !== undefined && spanIsClean(spanPer, endIdx - startIdx + 1));
     for (let i = startIdx; i <= endIdx; i++) {
       const k = orderedKeys[i];
+      // Record span evidence even when a WEAK direct lock exists
+      // (round 2, 36:1: the head itself locked weak at conf 0.12,
+      // so the old directLocks guard suppressed the head-cert
+      // span-clean credit and the word graded direct-weak /
+      // not-reached despite live green). evidenceFor() still
+      // prefers a strong direct lock over span evidence.
+      const prevEv = spanEvidence.get(k);
+      if (prevEv !== 'span-clean') spanEvidence.set(k, clean ? 'span-clean' : 'span');
+      if (clean && confidence >= ANCHOR_MIN_CONFIDENCE
+        && !flagged.has(k) && !uncertainFlags.has(k) && !suspectedKeys.has(k)) {
+        addPendingGreen(k, i, confidence, timeMs, 'span-clean');
+      }
+      // A resolved-credited word in the range greens live only
+      // through the same pending gate (support/frontier/alias/
+      // re-suspicion) — checker resolutions can flip-flop, so no
+      // live green bypasses the gate (jump2 6:18:1 shape).
+      if (resolvedCredited.has(k)
+        && !flagged.has(k) && !uncertainFlags.has(k) && !suspectedKeys.has(k)) {
+        addPendingGreen(k, i, confidence, timeMs, 'direct');
+      }
       if (observed.has(k)) continue;
-      observed.set(k, { confidence, timeMs, state: 'locked' });
+      observed.set(k, { confidence, timeMs, state: 'span' });
       orderOfKey.set(k, order++);
       // Phase 1: an uncertain word (checker flagged, then doubted)
       // never lights green — like a flagged word, it stays amber.
-      if (!flagged.has(k) && !uncertainFlags.has(k) && opts.onWord) {
-        const entry = expectedByKey.get(k);
-        if (entry) {
-          const [s, a, w] = k.split(':').map(Number);
-          opts.onWord({
-            wordIndex: entry.refWord.index,
-            surah: s,
-            ayah: a,
-            word: w,
-            status: 'correct',
-            confidence,
-            display: entry.refWord.display,
-            displayIndex: displayIndexFor(s, a, w),
-          });
-        }
+      // Blue tracking now; green only via flushPendingGreen below.
+      if (opts2?.emitLive !== false && !flagged.has(k) && !uncertainFlags.has(k)
+        && !liveGreenKeys.has(k)) {
+        const [s, a, w] = k.split(':').map(Number);
+        emitWord({ surah: s, ayah: a, word: w }, 'tracking', confidence);
       }
     }
+    if (opts2?.emitLive !== false) flushPendingGreen(directFrontierIdx, timeMs);
   };
 
   /**
@@ -1844,15 +3149,22 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
     maxPer: number = HEAD_AMBIGUOUS_MAX_PER,
     maxCost: number = HEAD_AMBIGUOUS_MAX_COST,
     minWords: number = 2,
-  ): { startIndex: number; endIndex: number } | null => {
+    // Head-certification v2 only: a muqattaat head may produce a
+    // single ambiguous event. Every other caller keeps >= 2.
+    minEvents: number = 2,
+  ): {
+    startIndex: number; endIndex: number; maxPer: number;
+    rawStartIndex: number; events: number;
+  } | null => {
     const qualifying = preLockAmbiguous.filter(
       (a) =>
         a.confidence >= ANCHOR_MIN_CONFIDENCE &&
         a.per <= maxPer &&
         a.cost <= maxCost,
     );
-    if (qualifying.length < 2) return null;
-    const start = Math.max(Math.min(...qualifying.map((a) => a.spanStartIdx)), anchorFloorIndex);
+    if (qualifying.length < minEvents) return null;
+    const rawStartIndex = Math.min(...qualifying.map((a) => a.spanStartIdx));
+    const start = Math.max(rawStartIndex, anchorFloorIndex);
     const covered = new Set<number>();
     for (const a of qualifying) {
       for (let i = Math.max(a.spanStartIdx, start); i <= a.spanEndIdx; i++) covered.add(i);
@@ -1860,7 +3172,11 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
     let end = start - 1;
     while (covered.has(end + 1)) end++;
     if (end - start + 1 < minWords) return null;
-    return { startIndex: start, endIndex: end };
+    return {
+      startIndex: start, endIndex: end,
+      maxPer: Math.max(...qualifying.map((a) => a.per)),
+      rawStartIndex, events: qualifying.length,
+    };
   };
 
   /**
@@ -1886,6 +3202,9 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
    * WHICH word was wrong).
    */
   const preAnchorFlagStands = (ev: CheckerEvent, idx: number): boolean => {
+    // v1.35 improved: nothing before the explicit start ayah is
+    // ever missed — those words were not attempted in this take.
+    if (idx < scoringFloorIndex) return false;
     if (ev.state !== 'confirmed') return false;
     if (ev.errorClass !== 'omitted_word' && ev.errorClass !== 'skipped_passage') return false;
     if (
@@ -1903,28 +3222,82 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
   /**
    * Apply one checker event.
    *
-   * Phase 1 (mic upgrade) — confidence-gated feedback: a word is a
-   * definite error ONLY on a confirmed flag that applies (at/after the
-   * anchor, or a standing pre-anchor skip). Anything the checker
-   * doubted becomes "uncertain" instead of silently clearing:
-   *  - `resolved` / `uncertain` after a confirmed flag: the flag is
-   *    removed from `flagged` and the word moves to `uncertainFlags`
-   *    (live: amber, not green — the checker first said something was
-   *    wrong, then doubted it, so the word is not definitely right).
-   *  - `confirmed` for a word BEFORE the anchor that does not stand
-   *    (see preAnchorFlagStands): the alignment there is too weak to
-   *    say WHICH word was wrong, but the event is real evidence — it
-   *    is kept in `uncertainFlags`, never dropped, never red.
-   * A flag for a word BEFORE the anchor that DOES stand is a definite
-   * skip and is applied as before. `emitLive` false records the flag
-   * for buildResult() without re-emitting it (stop-time flush — the UI
-   * is already showing the final result by then).
+   * Checker lifecycle (Tilawa SDK): a mistake is `suspected` first,
+   * then ends in exactly one final state — `confirmed`, `resolved`
+   * (the reader corrected themselves, or a skip was recovered) or
+   * `uncertain` (too unclear to judge). A suspected omission read
+   * past may be re-sent with `due: true` (provisional, "still owed").
+   *
+   * v1.17 state model — the states are mutually exclusive per word:
+   *  - `due` suspected: provisional live flag only; never counted,
+   *    never saved, taken down by its final state.
+   *  - `confirmed` at/after the anchor (or a standing pre-anchor
+   *    skip): definite mistake (wrong/missed/extra).
+   *  - `confirmed` before the anchor that does not stand: weak
+   *    alignment evidence — uncertain, never definite.
+   *  - `resolved`: self-corrected. The word was genuinely said
+   *    right, so it counts as correct and is no longer outstanding —
+   *    it must NEVER fall back to uncertain (the v1.16 defect: both
+   *    states were funnelled into uncertainFlags, and only when a
+   *    confirmed flag with the same id existed, which the SDK's
+   *    final-state rule makes unreachable in the normal
+   *    suspected -> resolved path, so corrections were lost).
+   *  - `uncertain`: too unclear to judge — amber, never a definite
+   *    error, never in the mistake log. It does not override a word
+   *    the tracker locked and no flag ever confirmed unless the
+   *    uncertain event is the final state of a flag we applied
+   *    (confirmed/provisional with the same id) or the word was
+   *    never observed: a suspected-then-uncertain blip on a cleanly
+   *    locked word is checker noise, not evidence against the word.
+   * `emitLive` false records state for buildResult() without
+   * re-emitting (stop-time flush).
    */
   const applyCheckerEvent = (ev: CheckerEvent, emitLive = true) => {
+    lastEventTimeMs = Math.max(lastEventTimeMs, ev.timeMs ?? 0);
+    let suspectedTimeMs: number | null = null;
+    if (ev.state !== 'suspected') {
+      checkerFinalState.set(ev.id, ev.state);
+      const sk = suspectedById.get(ev.id);
+      if (sk) { suspectedById.delete(ev.id); suspectedKeys.delete(sk); }
+      suspectedTimeMs = suspectedTimeById.get(ev.id) ?? null;
+      suspectedTimeById.delete(ev.id);
+      suspectedOmissionById.delete(ev.id);
+    }
     const key = wordKey(ev.location);
     const idx = orderedIndex.get(key);
     const beforeAnchor = idx !== undefined && anchorIndex !== null && idx < anchorIndex;
+    if (ev.state === 'suspected') {
+      suspectedById.set(ev.id, key);
+      if (!suspectedTimeById.has(ev.id)) suspectedTimeById.set(ev.id, ev.timeMs);
+      suspectedKeys.add(key);
+      pendingGreen.delete(key);
+      if (idx !== undefined
+        && (ev.errorClass === 'omitted_word' || ev.errorClass === 'skipped_passage')) {
+        // Suspected omission: pending greens the tracker claimed
+        // between the suspected word and the frontier lock that
+        // resumed tracking are deleted (stay blue), and the gate
+        // holds every later pending green the suspicion covers
+        // until this checker id finalises.
+        suspectedOmissionById.set(ev.id, idx);
+        const doomed = new Set(suspectedPendingDeletion(
+          idx,
+          [...pendingGreen.values()].map((pg) => pg.idx),
+          directIndicesSet(),
+        ));
+        for (const [pk, pg] of [...pendingGreen]) {
+          if (doomed.has(pg.idx)) pendingGreen.delete(pk);
+        }
+      }
+      // Not for display — except `due` omissions, shown provisionally
+      // as a word still owed and taken down at their final state.
+      if (ev.due && !beforeAnchor && idx !== undefined && !flagged.has(key)) {
+        provisionalFlags.set(key, ev);
+        if (emitLive) emitWord(ev.location, 'provisional', ev.confidence);
+      }
+      return;
+    }
     if (ev.state === 'confirmed') {
+      provisionalFlags.delete(key);
       // A confirmed skip the tracker demonstrably passed over stands
       // even before the anchor; every other pre-anchor confirmed flag
       // is weak-alignment evidence — uncertain, never definite.
@@ -1936,26 +3309,162 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
       }
       flagged.set(key, ev);
       uncertainFlags.delete(key);
-      if (emitLive) {
+      // v1.30 omission span per-word (only when engine supplies endLocation;
+      // our SDK CheckerEvent has none, so this is guarded/no-op otherwise).
+      const endLoc = (ev as unknown as {endLocation?: WordRef}).endLocation;
+      // WS2 improved: expand omission to each missing word once,
+      // bounded by the next direct lock (cursor gap), phonetic
+      // plausibility checked in omissionSpanWords.
+      const nextDirect = idx === undefined ? undefined
+        : [...directLocks.keys()].map((k) => orderedIndex.get(k) ?? -1)
+            .filter((i) => i > idx).sort((a, b) => a - b)[0];
+      const spanKeys = (ev.errorClass==='omitted_word'||ev.errorClass==='skipped_passage')
+        ? omissionSpanWords({
+            orderedKeys, startKey: key,
+            endKey: endLoc ? wordKey(endLoc) : null,
+            nextDirectIndex: nextDirect,
+            normLens: orderedKeys.map((k) => expectedByKey.get(k)!.refWord.normalised.length),
+          })
+        : [key];
+      for (const sk of spanKeys) {
+        liveGreenKeys.delete(sk);
+        pendingGreen.delete(sk);
+        if (sk!==key) { flagged.set(sk, ev); uncertainFlags.delete(sk); }
+        if (emitLive) {
+          const [ss,aa,ww]=sk.split(':').map(Number);
+          emitWord({surah:ss,ayah:aa,word:ww},
+            ev.errorClass === 'wrong_word' ? 'wrong' : ev.errorClass === 'added_word' ? 'extra' : 'missed',
+            ev.confidence, spanKeys.length>1?ev.id:undefined);
+        }
+      }
+      return;
+    }
+    if (ev.state === 'resolved') {
+      // Self-correction / recovered skip: genuinely correct now.
+      const wasProvisional = provisionalFlags.get(key)?.id === ev.id;
+      provisionalFlags.delete(key);
+      // Only the SAME checker id can retire a confirmed/uncertain
+      // flag; a different id is a different occurrence (a repeat),
+      // whose confirmed flag still stands.
+      if (flagged.get(key)?.id === ev.id) flagged.delete(key);
+      if (uncertainFlags.get(key)?.id === ev.id) uncertainFlags.delete(key);
+      // Before the anchor and never observed: the word was not
+      // attempted in this take — a resolution there proves nothing
+      // about this take and must not credit it.
+      if (beforeAnchor && !observed.has(key)) return;
+      {
+        // v1.35: resolved alone never credits. Credit needs a
+        // locked observation of this word (already seen, or
+        // arriving later — see position handler); for an omission
+        // resolution that lock must postdate the suspicion, never
+        // be the disputed pre-suspicion lock itself
+        // (resolvedCreditLock — jump2 6:18:1 live false green).
+        const locks = directLocks.get(key) ?? [];
+        const credited = resolvedCreditLock({
+          errorClass: ev.errorClass,
+          suspectedTimeMs,
+          resolvedTimeMs: ev.timeMs,
+          directLockTimesMs: locks.map((l) => l.timeMs),
+        });
+        if (!credited) {
+          resolvedPending.set(key, { ev, suspectedTimeMs });
+          const strong = locks.filter(
+            (l) => l.confidence >= ANCHOR_MIN_CONFIDENCE,
+          );
+          if (strong.length && idx !== undefined) {
+            // Checker noise on a directly locked word (or the
+            // disputed false lock): no resolved credit and no
+            // uncertain demotion — the direct lock greens live
+            // only through the pending gate (support/frontier/
+            // alias/re-suspicion), which the suspected handler
+            // had cleared. A later lock can still credit the
+            // resolution via resolvedPending above.
+            if (emitLive && !flagged.has(key) && !uncertainFlags.has(key)
+              && !suspectedKeys.has(key)) {
+              addPendingGreen(
+                key, idx,
+                Math.max(...strong.map((l) => l.confidence)),
+                Math.min(...strong.map((l) => l.timeMs)),
+                'direct',
+              );
+            }
+          } else {
+            uncertainFlags.set(key, ev);
+          }
+          if (emitLive && !flagged.has(key)) {
+            if (liveGreenKeys.has(key)) {
+              // Already green; a due provisional may have
+              // overridden the light — restore it (deduped if not).
+              emitWord(ev.location,
+                selfCorrected.has(key) ? 'self-corrected' : 'correct',
+                ev.confidence);
+            } else {
+              emitWord(ev.location, 'tracking', ev.confidence);
+            }
+          }
+          return;
+        }
+        resolvedCredited.add(key);
+      }
+      selfCorrected.set(key, ev);
+      // The correction is itself evidence the word was recited.
+      if (!observed.has(key)) {
+        observed.set(key, { confidence: ev.confidence, timeMs: ev.timeMs, state: 'locked' });
+        orderOfKey.set(key, order++);
+      }
+      if (emitLive && !flagged.has(key)) {
+        // Live green only through the pending gate, like every
+        // other word: checker resolutions flip-flop (suspected ->
+        // resolved -> re-suspected 40 ms later in the jump2
+        // trace), so an instant self-corrected light can green a
+        // jumped-over word. Evidence time is the suspicion: the
+        // checker has already spoken, and support/frontier/alias/
+        // re-suspicion gates still decide at flush. Final
+        // classification credits the correction regardless.
+        if (liveGreenKeys.has(key)) {
+          emitWord(ev.location, 'self-corrected', ev.confidence);
+        } else if (idx !== undefined) {
+          addPendingGreen(
+            key, idx, ev.confidence,
+            suspectedTimeMs ?? ev.timeMs, 'direct',
+          );
+          emitWord(ev.location, 'tracking', ev.confidence);
+        }
+      } else if (emitLive && wasProvisional) {
+        // Provisional taken down, confirmed flag (other occurrence)
+        // still stands — re-emit it so the live light stays honest.
+        const flag = flagged.get(key)!;
+        lastEmittedStatus.delete(key);
         emitWord(
           ev.location,
-          ev.errorClass === 'wrong_word' ? 'wrong' : 'missed',
-          ev.confidence,
+          flag.errorClass === 'wrong_word' ? 'wrong' : flag.errorClass === 'added_word' ? 'extra' : 'missed',
+          flag.confidence,
         );
       }
       return;
     }
-    if (ev.state === 'resolved' || ev.state === 'uncertain') {
-      // Self-correction or doubt after a flag: the word is uncertain,
-      // never silently cleared back to 'correct'. No applied flag for
-      // this event id means nothing to convert — a pre-anchor
-      // confirmed flag already sits in uncertainFlags (see above) and
-      // a resolved event leaves it uncertain.
+    if (ev.state === 'uncertain') {
+      checkerUncertainKeys.add(key);
+      const wasProvisional = provisionalFlags.get(key)?.id === ev.id;
+      provisionalFlags.delete(key);
       if (flagged.get(key)?.id === ev.id) {
+        // A flag we applied as definite, now doubted: uncertain.
         flagged.delete(key);
         uncertainFlags.set(key, ev);
         if (emitLive) emitWord(ev.location, 'uncertain', ev.confidence);
+        return;
       }
+      if (selfCorrected.has(key) || flagged.has(key)) return;
+      if (wasProvisional || !observed.has(key)) {
+        // A due omission that ends unclear, or a word never observed:
+        // honestly uncertain (amber), never a definite mistake.
+        if (!beforeAnchor) {
+          uncertainFlags.set(key, ev);
+          if (emitLive) emitWord(ev.location, 'uncertain', ev.confidence);
+        }
+      }
+      // Observed + locked with no applied flag: checker noise on a
+      // clean word — the green stands, final stays correct.
     }
   };
 
@@ -1966,10 +3475,166 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
     for (const ev of pending) applyCheckerEvent(ev, emitLive);
   };
 
+  /**
+   * Land the anchor (3-run, provisional span, or stop fallback
+   * shapes share this): release buffered checker events first —
+   * suspected omissions delete/hold pending greens — then queue
+   * already-directly-locked words and attempt the live flush.
+   * Span-clean pending words queued earlier flush under the same
+   * gate; nothing greens on anchor landing alone.
+   */
+  const landAnchor = (index: number, nowMs: number) => {
+    if (anchorIndex !== null) return;
+    anchorIndex = index;
+    console.log('[tilawa] anchor:', {
+      wallMs: Math.round(performance.now()),
+      anchorIndex,
+      anchorKey: orderedKeys[anchorIndex],
+      floorIndex: anchorFloorIndex,
+      firstLockedIndex,
+      firstObservedIndex,
+      firstLockSpan:
+        firstLockSpan !== null
+          ? `${orderedKeys[firstLockSpan.startIndex]}..${orderedKeys[firstLockSpan.endIndex]}`
+          : null,
+      firstLockSpanDirty:
+        firstLockSpanDirty !== null
+          ? `${orderedKeys[firstLockSpanDirty.startIndex]}..${orderedKeys[firstLockSpanDirty.endIndex]}`
+          : null,
+      headCertified,
+      headCertifiedRange:
+        headCertifiedRange !== null
+          ? `${orderedKeys[headCertifiedRange.startIndex]}..${orderedKeys[headCertifiedRange.endIndex]}`
+          : null,
+      acquisitionGap:
+        acquisitionGap !== null
+          ? `${orderedKeys[acquisitionGap.startIndex]}..${orderedKeys[acquisitionGap.endIndex]}`
+          : null,
+    });
+    flushPendingCheckerEvents();
+    for (const [k, locks] of directLocks) {
+      const ki = orderedIndex.get(k);
+      if (ki === undefined || ki < anchorIndex) continue;
+      const strong = locks.filter((l) => l.confidence >= ANCHOR_MIN_CONFIDENCE);
+      if (!strong.length) continue;
+      if (flagged.has(k) || uncertainFlags.has(k)) continue;
+      addPendingGreen(
+        k, ki,
+        Math.max(...strong.map((l) => l.confidence)),
+        Math.min(...strong.map((l) => l.timeMs)),
+        'direct',
+      );
+    }
+    flushPendingGreen(directFrontierIdx, nowMs);
+  };
+
+  /* Head certification v2 (muqattaat): evaluated at the first
+   * lock, on later locks (the confirming direct lock may arrive
+   * after the first), and at stop. Two legs, either credits:
+   *  (i) relaxed ambiguous cover (headCertV2Decision) — the
+   *      relaxed cover is computed once, pre-lock ambiguous
+   *      evidence is frozen after the first lock;
+   *  (ii) first-lock-span start (headCertFirstLockSpanDecision,
+   *      round 2) — measured lite: clean muqattaat starts emit
+   *      zero ambiguous events, but the first lock's span starts
+   *      exactly at the head word; skip-head / basmala-then-skip /
+   *      wrong-muqattaat controls start the span at :2:1.
+   * No leg firing = no credit. Every evaluation records its
+   * reason in headCertDiag for the stop-time diagnostics log, so
+   * a harness run proves which gate fired or refused. */
+  let headCertV2Cover: ReturnType<typeof ambiguousPrefixCover> | undefined;
+  const tryHeadCertV2 = (confidence: number, timeMs: number, emitLive = true): boolean => {
+    if (headCertified) return false;
+    if (headCertV2Cover === undefined) {
+      headCertV2Cover = ambiguousPrefixCover(
+        SHORT_AYAH_AMBIGUOUS_MAX_PER, SHORT_AYAH_AMBIGUOUS_MAX_COST, 1, 1,
+      );
+    }
+    const cover = headCertV2Cover;
+    const headAyahEndIndex = orderedIndex.get(
+      ayahLastWord.get(ayahKeyByIndex[anchorFloorIndex]) ?? '',
+    ) ?? anchorFloorIndex;
+    // Buffered checker events judged by final state per id: a
+    // suspected-then-resolved blip on the head is clean; a
+    // confirmed/uncertain/unresolved one is not.
+    const checkerCleanRange = (startIdx: number, endIdx: number): boolean => {
+      const pendingFinalState = new Map<string, string>();
+      for (const ev of pendingCheckerEvents) pendingFinalState.set(ev.id, ev.state);
+      return orderedKeys.slice(startIdx, endIdx + 1).every((k) => !flagged.has(k)
+        && !uncertainFlags.has(k) && !suspectedKeys.has(k))
+        && !pendingCheckerEvents.some((ev) => {
+          const ki = orderedIndex.get(wordKey(ev.location));
+          return ki !== undefined
+            && ki >= startIdx && ki <= endIdx
+            && pendingFinalState.get(ev.id) !== 'resolved';
+        });
+    };
+    const directIndices = directIndicesSet();
+    const coverDecision = headCertV2Decision({
+      cover, floorIndex: anchorFloorIndex,
+      spanStartIndex: firstLockSpanStartIndex,
+      checkerClean: cover !== null
+        && checkerCleanRange(cover.startIndex, cover.endIndex),
+      directIndices, headAyahEndIndex,
+    });
+    const spanDecision = coverDecision.credit
+      ? null
+      : headCertFirstLockSpanDecision({
+        floorIndex: anchorFloorIndex, headAyahEndIndex,
+        spanStartIndex: firstLockSpanStartIndex,
+        spanEndIndex: firstLockSpanEndIndex,
+        spanPer: firstLockSpanPer, spanCost: firstLockSpanCost,
+        checkerClean: checkerCleanRange(anchorFloorIndex, anchorFloorIndex),
+        directIndices,
+      });
+    const decision = coverDecision.credit ? coverDecision : spanDecision!;
+    headCertDiag = {
+      cover: cover === null ? null
+        : `${orderedKeys[cover.startIndex]}..${orderedKeys[cover.endIndex]}`,
+      coverEvents: cover?.events ?? 0,
+      coverReason: coverDecision.reason,
+      span: firstLockSpanStartIndex !== null && firstLockSpanEndIndex !== null
+        ? `${orderedKeys[firstLockSpanStartIndex]}..${orderedKeys[firstLockSpanEndIndex]}`
+        : null,
+      spanPer: firstLockSpanPer,
+      spanCost: firstLockSpanCost,
+      spanReason: spanDecision?.reason ?? null,
+      credited: decision.credit
+        ? `${orderedKeys[anchorFloorIndex]}..${orderedKeys[decision.creditEndIndex]}`
+        : null,
+      reason: decision.reason,
+    };
+    if (!decision.credit) return false;
+    headCertified = true;
+    headCertifiedRange = {
+      startIndex: anchorFloorIndex, endIndex: decision.creditEndIndex,
+    };
+    if (firstLockSpanStartIndex !== null
+      && firstLockSpanStartIndex > decision.creditEndIndex + 1
+      && acquisitionGap === null) {
+      acquisitionGap = {
+        startIndex: decision.creditEndIndex + 1,
+        endIndex: firstLockSpanStartIndex - 1,
+      };
+    }
+    if (anchorIndex !== null && anchorIndex > anchorFloorIndex) {
+      anchorIndex = anchorFloorIndex;
+    }
+    console.log('[tilawa] head-cert-v2:', JSON.stringify(headCertDiag));
+    markRangeObserved(
+      anchorFloorIndex, decision.creditEndIndex,
+      Math.max(confidence, ANCHOR_MIN_CONFIDENCE), timeMs,
+      coverDecision.credit ? cover?.maxPer : (firstLockSpanPer ?? undefined),
+      { forceClean: true, emitLive },
+    );
+    return true;
+  };
+
   session.subscribe((event: EngineEvent) => {
     if (event.type === 'position') {
       const ev = event as PositionEvent;
       positionEvents++;
+      lastEventTimeMs = Math.max(lastEventTimeMs, ev.timeMs ?? 0);
       // Tracker lag (mic perfection, 2026-11-27): how far behind real
       // time the tracker is running. The session clock counts audio
       // delivered, including any tap buffer fed before listen(), so
@@ -1977,6 +3642,7 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
       if (listenStartWallMs !== null) {
         const lag = Math.round(performance.now() - listenStartWallMs + preListenAudioMsRef - ev.timeMs);
         if (firstLockLagMs === null && ev.state === 'locked') firstLockLagMs = lag;
+        if (ev.state === 'locked') { lagSamples.push(Math.max(0, lag)); if (lagSamples.length > 512) lagSamples.shift(); }
         lastLagMs = lag;
         if (lag > maxLagMs) maxLagMs = lag;
       }
@@ -2012,6 +3678,30 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
           opts.onTrackerState?.(ev.state);
         }
       }
+      // WITHDRAWN (v1.17): the tracker took back words it had shown
+      // (the take's start moved to the ayah actually recited). Those
+      // words were said as another place — un-observe them so the
+      // final result cannot credit them, and tell the UI to un-light
+      // them live. A later locked event covering one re-observes it
+      // through the normal path below.
+      if (ev.withdrawn && ev.withdrawn.length > 0) {
+        for (const ref of ev.withdrawn) {
+          const wk = wordKey(ref);
+          if (!orderedIndex.has(wk)) continue;
+          withdrawnKeys.add(wk);
+          directLocks.delete(wk);
+          pendingGreen.delete(wk);
+          liveGreenKeys.delete(wk);
+          spanEvidence.delete(wk);
+          resolvedCredited.delete(wk);
+          const wasObserved = observed.delete(wk);
+          if (wasObserved || lastEmittedStatus.get(wk) === 'correct' || lastEmittedStatus.get(wk) === 'self-corrected') {
+            emitWord(ref, 'withdrawn', undefined);
+          }
+        }
+        directFrontierIdx = Math.max(-1, ...directIndicesSet());
+        console.log('[tilawa] tracker-withdrawn:', JSON.stringify({ wallMs: Math.round(performance.now()), timeMs: ev.timeMs, keys: ev.withdrawn.map(wordKey) }));
+      }
       if (ev.relocated) {
         console.log('[tilawa] tracker-relocated:', JSON.stringify({ wallMs: Math.round(performance.now()), timeMs: ev.timeMs, from: wordKey(ev.relocated.from), to: wordKey(ev.relocated.to) }));
       }
@@ -2046,6 +3736,20 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
           preLockAmbiguous.push({ spanStartIdx, spanEndIdx, confidence: best.confidence, per: best.per, cost: best.cost });
         }
       }
+
+      // v1.30 blue tracking pending: sub-anchor/ambiguous evidence shows
+      // blue only. It never enters observed, never counts correct/mastery,
+      // and green still requires locked >=0.5 (below).
+      if (idx !== undefined && shouldShowTracking({state: ev.state, confidence: best.confidence, observed: observed.has(key), flagged: flagged.has(key), uncertain: uncertainFlags.has(key), idx, floorIdx: anchorFloorIndex, anchorIdx: anchorIndex})) {
+        emitWord(best.word, 'tracking', best.confidence);
+      } else if (
+        idx !== undefined && ev.state === 'locked' &&
+        anchorIndex === null && idx >= anchorFloorIndex &&
+        !flagged.has(key) && !uncertainFlags.has(key)
+      ) {
+        // Direct lock before the anchor lands: blue, not green.
+        emitWord(best.word, 'tracking', best.confidence);
+      }
       // Feed the start anchor: locked observations only — an `ambiguous`
       // observation never starts or breaks the run (see
       // lib/recitation-anchor.ts). The moment the anchor is known,
@@ -2061,37 +3765,14 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
         // first lock's clean span start (the match's own start —
         // always at/before the run's first end-word), else the run's
         // start as before.
-        anchorIndex = headCertified && headCertifiedRange !== null
-          ? headCertifiedRange.startIndex
-          : firstLockSpan !== null
-            ? Math.max(firstLockSpan.startIndex, anchorFloorIndex)
-            : anchorTracker.anchor;
-        console.log('[tilawa] anchor:', {
-          wallMs: Math.round(performance.now()),
-          anchorIndex,
-          anchorKey: orderedKeys[anchorIndex],
-          floorIndex: anchorFloorIndex,
-          firstLockedIndex,
-          firstObservedIndex,
-          firstLockSpan:
-            firstLockSpan !== null
-              ? `${orderedKeys[firstLockSpan.startIndex]}..${orderedKeys[firstLockSpan.endIndex]}`
-              : null,
-          firstLockSpanDirty:
-            firstLockSpanDirty !== null
-              ? `${orderedKeys[firstLockSpanDirty.startIndex]}..${orderedKeys[firstLockSpanDirty.endIndex]}`
-              : null,
-          headCertified,
-          headCertifiedRange:
-            headCertifiedRange !== null
-              ? `${orderedKeys[headCertifiedRange.startIndex]}..${orderedKeys[headCertifiedRange.endIndex]}`
-              : null,
-          acquisitionGap:
-            acquisitionGap !== null
-              ? `${orderedKeys[acquisitionGap.startIndex]}..${orderedKeys[acquisitionGap.endIndex]}`
-              : null,
-        });
-        flushPendingCheckerEvents();
+        landAnchor(
+          headCertified && headCertifiedRange !== null
+            ? headCertifiedRange.startIndex
+            : firstLockSpan !== null
+              ? Math.max(firstLockSpan.startIndex, anchorFloorIndex)
+              : anchorTracker.anchor,
+          ev.timeMs,
+        );
       }
       if (ev.state === 'locked') {
         // ON-PASSAGE locks only (2026-12-01): a wrong-passage lock
@@ -2145,11 +3826,14 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
             best.confidence >= ANCHOR_MIN_CONFIDENCE && best.per <= FIRST_LOCK_SPAN_MAX_PER;
           if (spanStartIdx !== undefined && spanEndIdx !== undefined) {
             firstLockSpanStartIndex = spanStartIdx;
+            firstLockSpanEndIndex = spanEndIdx;
+            firstLockSpanPer = best.per ?? null;
+            firstLockSpanCost = best.cost ?? null;
             if (spanClean) {
               const start = Math.max(spanStartIdx, anchorFloorIndex);
               if (start <= spanEndIdx) {
                 firstLockSpan = { startIndex: start, endIndex: spanEndIdx };
-                markRangeObserved(start, spanEndIdx, best.confidence, ev.timeMs);
+                markRangeObserved(start, spanEndIdx, best.confidence, ev.timeMs, best.per);
               }
             } else {
               firstLockSpanDirty = { startIndex: spanStartIdx, endIndex: spanEndIdx };
@@ -2176,11 +3860,31 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
           if (cover !== null && cover.startIndex === anchorFloorIndex) {
             headCertified = true;
             headCertifiedRange = cover;
-            markRangeObserved(cover.startIndex, cover.endIndex, best.confidence, ev.timeMs);
+            markRangeObserved(cover.startIndex, cover.endIndex, best.confidence, ev.timeMs, cover.maxPer);
             if (firstLockSpanStartIndex !== null && firstLockSpanStartIndex > cover.endIndex + 1) {
               acquisitionGap = { startIndex: cover.endIndex + 1, endIndex: firstLockSpanStartIndex - 1 };
             }
+          } else {
+            // Head-certification v2 (muqattaat): relaxed/single-
+            // event cover, every other gate strict. The direct
+            // lock it needs may not be recorded yet — later locks
+            // and stop re-evaluate.
+            tryHeadCertV2(best.confidence, ev.timeMs);
           }
+          // Provisional anchor (span-live): explicit start + clean
+          // first-lock span starting exactly at the scoring floor
+          // anchors now, instead of waiting for 3 direct locks a
+          // short ayah may never produce. Green still needs the
+          // full pending gate.
+          const provisional = provisionalAnchorIndex({
+            explicitStart, scoringFloorIndex,
+            spanStartIndex: spanStartIdx ?? null,
+            spanPer: best.per,
+            spanWords: spanStartIdx !== undefined && spanEndIdx !== undefined
+              ? spanEndIdx - spanStartIdx + 1 : 0,
+            spanConfidence: best.confidence,
+          });
+          if (provisional !== null) landAnchor(provisional, ev.timeMs);
         }
         // H1/H3: the stop-time fallback anchor is the first lock at or
         // after the floor — a lock onto the passage head never counts.
@@ -2193,9 +3897,73 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
       // guess is recorded nowhere here — it cannot advance the reached
       // frontier or turn an unobserved word into a definite result
       // (Phase 1: no unconfirmed inference ever makes a word `missed`).
-      if (ev.state === 'locked' && !observed.has(key)) {
+      if (ev.state === 'locked' && idx !== undefined) {
+        if (lastLockedIndex >= 0 && Math.abs(idx - lastLockedIndex) > 3) {
+          // WS3 multi-hypothesis recovery: locked != correct; the
+          // explanation must win by margin or words stay uncertain
+          // via classification (gap rules), never auto-green.
+          const hyps = rankRecoveryHypotheses({
+            lastDirectIndex: lastLockedIndex, candidateIndex: idx,
+            candidateConfidence: best.confidence,
+            checkerOmissionBetween: [...flagged.keys()].some((k) => {
+              const fi = orderedIndex.get(k) ?? -1;
+              return fi > Math.min(lastLockedIndex, idx) && fi < Math.max(lastLockedIndex, idx);
+            }),
+            gapMs: ev.timeMs,
+          });
+          console.log('[tilawa] recovery:', JSON.stringify({
+            from: orderedKeys[lastLockedIndex], to: key,
+            winner: recoveryWinner(hyps)?.kind ?? 'none',
+            hyps: hyps.map((h) => `${h.kind}:${h.score.toFixed(2)}`),
+          }));
+        }
+        if (idx < lastLockedIndex) repeatCount++;
+        if (idx > lastLockedIndex) lastLockedIndex = idx;
+      }
+      if (ev.state === 'locked' && idx !== undefined) {
+        // v1.35 evidence ledger: a lock ON this exact word.
+        const locks = directLocks.get(key) ?? [];
+        locks.push({ confidence: best.confidence, timeMs: ev.timeMs });
+        directLocks.set(key, locks);
+        if (best.confidence >= ANCHOR_MIN_CONFIDENCE && idx > directFrontierIdx) {
+          directFrontierIdx = idx;
+        }
+        // Head-cert v2 may only become provable once this direct
+        // lock (within 2 after the cover) is recorded.
+        if (!headCertified && firstLockSpanStartIndex !== null) {
+          tryHeadCertV2(best.confidence, ev.timeMs);
+        }
+        // A pending checker resolution credits now that the word
+        // itself has been locked on (improved rule; an omission
+        // resolution still needs the lock to postdate its
+        // suspicion — resolvedCreditLock).
+        const pending = resolvedPending.get(key);
+        if (pending && resolvedCreditLock({
+          errorClass: pending.ev.errorClass,
+          suspectedTimeMs: pending.suspectedTimeMs,
+          resolvedTimeMs: pending.ev.timeMs,
+          directLockTimesMs: [ev.timeMs],
+        })) {
+          resolvedPending.delete(key);
+          resolvedCredited.add(key);
+          selfCorrected.set(key, pending.ev);
+          if (uncertainFlags.get(key)?.id === pending.ev.id) uncertainFlags.delete(key);
+          // Seed the pending green at the suspicion time (the
+          // checker already spoke); the gate's support/frontier/
+          // alias/re-suspicion legs still decide the live light.
+          if (idx !== undefined && !flagged.has(key)
+            && !uncertainFlags.has(key) && !suspectedKeys.has(key)) {
+            addPendingGreen(
+              key, idx, best.confidence,
+              pending.suspectedTimeMs ?? pending.ev.timeMs, 'direct',
+            );
+          }
+        }
+      }
+      if (ev.state === 'locked' && (!observed.has(key) || observed.get(key)?.state === 'span')) {
+        withdrawnKeys.delete(key);
+        if (!observed.has(key)) orderOfKey.set(key, order++);
         observed.set(key, { confidence: best.confidence, timeMs: ev.timeMs, state: ev.state });
-        orderOfKey.set(key, order++);
       }
       // A word the tracker is locked on, with no checker flag, is correct
       // so far. Live highlight only; the final result is decided at stop().
@@ -2218,12 +3986,51 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
         ev.state === 'locked' &&
         best.confidence >= ANCHOR_MIN_CONFIDENCE &&
         (idx === undefined || idx >= anchorFloorIndex) &&
-        (anchorIndex === null || idx === undefined || idx >= anchorIndex)
+        // v1.35 improved: live green only after the anchor has
+        // landed AND this word is directly locked at/after it.
+        // Before that, evidence shows as blue tracking (above).
+        (anchorIndex !== null && idx !== undefined && idx >= anchorIndex)
       ) {
-        emitWord(best.word, 'correct', best.confidence);
+        // A locked word is no longer merely "still owed".
+        provisionalFlags.delete(key);
+        // Self-corrected words take the same pending gate as
+        // direct locks — no instant-green bypass (a flip-flopping
+        // resolution on a jumped-over word lit live green that
+        // way). flushPendingGreen labels the flush
+        // 'self-corrected' when selfCorrected has the word. A
+        // word already live green is never downgraded to blue.
+        if (liveGreenKeys.has(key)) {
+          emitWord(best.word,
+            selfCorrected.has(key) ? 'self-corrected' : 'correct',
+            best.confidence);
+        } else {
+          addPendingGreen(key, idx, best.confidence, ev.timeMs, 'direct');
+          emitWord(best.word, 'tracking', best.confidence);
+        }
       }
+      // Every position event re-attempts the flush: a non-lock
+      // event still advances the session clock past the suspicion
+      // window for words whose support already landed (tail /
+      // boundary words with no later lock).
+      flushPendingGreen(directFrontierIdx, ev.timeMs);
     } else if (event.type === 'checker') {
       const ev = event as CheckerEvent;
+      // v1.29 routing: Follow never marks word mistakes;
+      // pronunciation classes become separate beta notes only.
+      const route = routeCheckerEvent(coachMode, ev);
+      if (route === 'drop') return;
+      if (route === 'pronunciation') {
+        if (ev.state === 'confirmed' && ev.location) {
+          pronunciationNotes.set(ev.id, {
+            id: ev.id, errorClass: ev.errorClass,
+            location: { surah: ev.location.surah, ayah: ev.location.ayah, word: ev.location.word },
+            timeMs: ev.timeMs,
+          });
+        } else {
+          pronunciationNotes.delete(ev.id);
+        }
+        return;
+      }
       if (anchorIndex === null) {
         // Anchor not known yet — buffer. A flag fired now may be about
         // words the reciter never attempted (the tracker is still
@@ -2233,6 +4040,8 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
         return;
       }
       applyCheckerEvent(ev);
+      // A checker final state releases suspected-omission holds.
+      flushPendingGreen(directFrontierIdx, ev.timeMs);
     }
   });
 
@@ -2245,6 +4054,12 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
     // cover exists, the anchor stays null, no buffered flag is ever
     // applied, and the take reports `unclear` instead of being
     // anchored on an acquisition guess.
+    // Head-certification v2 gets its last evaluation with every
+    // direct lock known (silent: no live emit at stop). No cover
+    // or any gate failing = no credit, as live.
+    if (!headCertified && everLocked) {
+      tryHeadCertV2(ANCHOR_MIN_CONFIDENCE, lastEventTimeMs, false);
+    }
     if (anchorIndex === null) {
       // No 3-run by stop: the anchor is the first lock's clean span
       // start when there is one (a committed match — the lock itself
@@ -2291,12 +4106,26 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
         anchorIndex = cover.startIndex;
         for (let i = cover.startIndex; i <= cover.endIndex; i++) {
           const k = orderedKeys[i];
+          // v1.35: ambiguous cover is span evidence; green at stop
+          // only under the near-zero budget (clean short ayah
+          // measured per 0; the relaxed fallback ceiling per 0.1
+          // alone is not enough to credit in the improved variant).
+          if (!directLocks.has(k) && spanEvidence.get(k) !== 'span-clean') {
+            spanEvidence.set(k, spanIsClean(cover.maxPer, cover.endIndex - cover.startIndex + 1) ? 'span-clean' : 'span');
+          }
           if (!observed.has(k)) {
             observed.set(k, { confidence: ANCHOR_MIN_CONFIDENCE, timeMs: 0, state: 'ambiguous' });
             orderOfKey.set(k, order++);
           }
         }
       }
+    }
+    // A certified head (strict or v2) is where the take began:
+    // a later anchor must not strand its span-clean words before
+    // the anchor as not-reached.
+    if (headCertified && headCertifiedRange !== null
+      && anchorIndex !== null && anchorIndex > headCertifiedRange.startIndex) {
+      anchorIndex = headCertifiedRange.startIndex;
     }
     flushPendingCheckerEvents(false);
     // Words the reciter reached, in passage order — counting ONLY expected
@@ -2415,10 +4244,13 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
     }
 
     const words: SessionWordResult[] = [];
+    let prevClipMs = 0;
     let correctCount = 0;
     let missedCount = 0;
+    let extraCount = 0;
     let reachedCount = 0;
     let uncertainCount = 0;
+    let selfCorrectedCount = 0;
 
     for (const key of orderedKeys) {
       const entry = expectedByKey.get(key)!;
@@ -2445,19 +4277,25 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
       if (flag && flagApplies) {
         // A definite, confirmed error beats everything — including a
         // green light the word had live.
-        status = flag.errorClass === 'wrong_word' ? 'wrong' : 'missed';
+        status = flag.errorClass === 'wrong_word' ? 'wrong' : flag.errorClass === 'added_word' ? 'extra' : 'missed';
       } else if (beforeAnchor) {
         // Never attempted — the anchor grace BEATS a checker flag — with
         // two Phase 1 exceptions: a trusted lock observed before the
         // anchor counts (see preAnchorObserved above), and a flag the
         // checker doubted is reported as uncertain, never dropped.
-        if (preAnchorObserved) status = 'correct';
+        if (preAnchorObserved && selfCorrected.has(key)) status = 'self-corrected';
+        else if (preAnchorObserved) status = 'correct';
         else if (uncertainFlags.has(key)) status = 'uncertain';
         else status = 'not-reached';
+      } else if (selfCorrected.has(key)) {
+        // Flagged, then genuinely corrected/recovered (v1.17): counts
+        // as correct, never uncertain, no longer outstanding. A
+        // confirmed flag (handled above) still beats it.
+        status = 'self-corrected';
       } else if (uncertainFlags.has(key)) {
         // The checker flagged this word and then doubted it
-        // (`resolved` / `uncertain`), or flagged it where the alignment
-        // is too weak to trust: neutral, never a definite error.
+        // (`uncertain`), or flagged it where the alignment is too
+        // weak to trust: neutral, never a definite error.
         status = 'uncertain';
       } else if (seen) {
         status = 'correct';
@@ -2475,10 +4313,20 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
         status = 'not-reached';
       }
       if (status !== 'not-reached') reachedCount++;
-      if (status === 'correct') correctCount++;
+      if (status === 'correct' || status === 'self-corrected') correctCount++;
+      if (status === 'self-corrected') selfCorrectedCount++;
       if (status === 'missed') missedCount++;
+      if (status === 'extra') extraCount++;
       if (status === 'uncertain') uncertainCount++;
+      const markMs = observed.get(key)?.timeMs;
+      const clip = Number.isFinite(markMs) && status !== 'missed'
+        ? { clipStartMs: Math.max(0, (prevClipMs < markMs! ? Math.max(prevClipMs, markMs! - 1800) : Math.max(0, markMs! - 650)) - 220), clipEndMs: markMs! + 240 }
+        : {};
+      if (Number.isFinite(markMs)) prevClipMs = markMs!;
       words.push({
+        ...clip,
+        evidence: evidenceFor(key),
+        helped: opts.helpKeys?.has(key) ?? false,
         wordIndex: entry.refWord.index,
         surah,
         ayah,
@@ -2506,6 +4354,82 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
     // (`trackedElsewhere`). A partial take, a take with confirmed
     // mistakes, and a take with uncertain words are all reported
     // per-word instead: the live lights and the final result agree.
+    // v1.30 interior gap honesty: bounded not-reached between correct
+    // neighbours (excluding graced blind spots) -> uncertain+checkGap.
+    // Never correct/missed by inference; reanalysis cannot upgrade it.
+    {
+      const exclude=new Set<number>();
+      orderedKeys.forEach((k,ix)=>{ if(graced.has(k)||flagged.has(k)||uncertainFlags.has(k)||withdrawnKeys.has(k)) exclude.add(ix); if(anchorIndex!==null&&ix<anchorIndex) exclude.add(ix); });
+      for(const ix of checkGapIndices(words.map(w=>w.status),exclude)){
+        words[ix]={...words[ix],status:'uncertain',checkGap:true};
+        uncertainCount++; reachedCount++;
+      }
+    }
+    let gradingFallback = false;
+    {
+     try {
+      // v1.35 final classification: no false green, whole-run
+      // missed on cursor-gap + checker evidence, single particle/
+      // boundary uncertain, pre-anchor/tail not-reached. Counts
+      // recomputed from the classified words.
+      const directIndices = new Set<number>();
+      const directLockTimesMs = new Map<number, number[]>();
+      for (const [k, locks] of directLocks) {
+        const ki = orderedIndex.get(k);
+        if (ki === undefined) continue;
+        const strong = locks.filter((l) => l.confidence >= ANCHOR_MIN_CONFIDENCE);
+        if (!strong.length) continue;
+        directIndices.add(ki);
+        directLockTimesMs.set(ki, strong.map((l) => l.timeMs));
+      }
+      const resolvedIndices = new Set<number>();
+      for (const k of resolvedCredited) {
+        const ki = orderedIndex.get(k);
+        if (ki !== undefined) resolvedIndices.add(ki);
+      }
+      const classified = classifyImproved(
+        words.map((w, i) => {
+          const k = orderedKeys[i];
+          const ak = k.split(':').slice(0, 2).join(':');
+          return {
+            status: w.status,
+            evidence: evidenceFor(k),
+            normLen: expectedByKey.get(k)!.refWord.normalised.length,
+            boundary: ayahFirstWord.get(ak) === k || ayahLastWord.get(ak) === k,
+            checkerClass: flagged.get(k)?.errorClass,
+            checkerUncertain: uncertainFlags.has(k) || checkerUncertainKeys.has(k),
+            confidence: Math.max(0, ...(directLocks.get(k) ?? []).map((l) => l.confidence)),
+            captureLost: captureLossKeys.has(k),
+          };
+        }),
+        {
+          anchorIndex, scoringFloorIndex, directIndices,
+          directLockTimesMs, resolvedIndices,
+          aliasNormalised: normalisedWords, aliasAyahKeys: ayahKeyByIndex,
+        },
+      );
+      correctCount = 0; missedCount = 0; extraCount = 0;
+      reachedCount = 0; uncertainCount = 0; selfCorrectedCount = 0;
+      words.forEach((w, i) => {
+        w.status = classified[i] as CoachWordStatus;
+        w.evidence = evidenceFor(orderedKeys[i]);
+        // Gap-uncertain words stay upgradeable by a direct second
+        // pass under mergeDecisionImproved; checkGap would block it.
+        if (w.checkGap) delete w.checkGap;
+        if (w.status !== 'not-reached') reachedCount++;
+        if (w.status === 'correct' || w.status === 'self-corrected') correctCount++;
+        if (w.status === 'self-corrected') selfCorrectedCount++;
+        if (w.status === 'missed') missedCount++;
+        if (w.status === 'extra') extraCount++;
+        if (w.status === 'uncertain') uncertainCount++;
+      });
+     } catch (err) {
+      // Safe fallback: Original classification stands for this
+      // take; never lose a result to an Improved failure.
+      gradingFallback = true;
+      console.log('[tilawa] grading-fallback:', JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
+     }
+    }
     const unclear = noSpeech || trackedElsewhere;
     const audioHealth = getAudioHealth();
 
@@ -2517,10 +4441,22 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
     const cover = ambiguousPrefixCover();
     console.log('[tilawa] ambiguous-summary:', JSON.stringify({
       preLockAmbiguous: preLockAmbiguous.length,
+      // Bounded event dump (round 2): the actual ambiguous
+      // evidence behind head decisions, so "no evidence" is a
+      // measured fact in the log, not an inference.
+      preLockAmbiguousEvents: preLockAmbiguous.slice(0, 16).map((a) => ({
+        span: `${orderedKeys[a.spanStartIdx]}..${orderedKeys[a.spanEndIdx]}`,
+        conf: +a.confidence.toFixed(3),
+        per: +a.per.toFixed(3),
+        cost: +a.cost.toFixed(3),
+      })),
       cover: cover !== null
         ? `${orderedKeys[cover.startIndex]}..${orderedKeys[cover.endIndex]}`
         : null,
       headCertified,
+      // Last head-certification evaluation: cover/span evidence
+      // and the exact gate that fired or refused.
+      headCert: headCertDiag,
       acquisitionGap: acquisitionGap !== null
         ? `${orderedKeys[acquisitionGap.startIndex]}..${orderedKeys[acquisitionGap.endIndex]}`
         : null,
@@ -2528,6 +4464,11 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
         ? `${orderedKeys[firstLockSpanDirty.startIndex]}..${orderedKeys[firstLockSpanDirty.endIndex]}`
         : null,
       ambiguousFallback,
+      // Bounded checker-flag dump: where omissions were actually
+      // flagged (alias/omission-island diagnosis).
+      checkerFlagCount: flagged.size,
+      checkerFlags: [...flagged.entries()].slice(0, 32)
+        .map(([k, ev]) => `${k}:${ev.errorClass}`),
     }));
     console.log('[tilawa] tracker-lag:', JSON.stringify({
       firstLockLagMs,
@@ -2568,7 +4509,9 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
       correctCount,
       reachedCount,
       missedCount,
+      extraCount,
       uncertainCount,
+      selfCorrectedCount,
       unclear,
       anchorIndex,
       anchorKey: anchorIndex !== null ? orderedKeys[anchorIndex] : null,
@@ -2582,14 +4525,36 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
       // demonstrably passed over (see preAnchorFlagStands()). Off-passage
       // locations have no passage index and are kept — the anchor
       // cannot judge them.
-      mistakes: session.mistakes().filter((m) => {
+      mistakes: coachMode === 'follow' ? [] : session.mistakes().filter((m) => {
+        if (routeCheckerEvent(coachMode, m) !== 'word') return false;
+        // v1.17: only CONFIRMED mistakes are ever logged — a resolved
+        // (self-corrected) or uncertain event is not outstanding,
+        // whatever the engine's mistakes() policy returns.
+        if (m.state !== 'confirmed') return false;
+        const finalState = checkerFinalState.get(m.id);
+        if (finalState !== undefined && finalState !== 'confirmed') return false;
         const idx = orderedIndex.get(wordKey(m.location));
+        if (idx !== undefined) {
+          // Log only what the classified result actually calls a
+          // mistake (pre-anchor/tail omissions are not-reached).
+          const st = words[idx]?.status;
+          return st === 'missed' || st === 'wrong' || st === 'extra';
+        }
         return idx === undefined || anchorIndex === null || idx >= anchorIndex || (idx !== undefined && preAnchorFlagStands(m, idx));
       }),
       durationMs: session.now(),
       takeRecording,
       firstLock: firstLockDetail,
       latency,
+      coachMode,
+      followOnly: coachMode === 'follow',
+      pronunciationNotes: [...pronunciationNotes.values()],
+      lagMs: lagSamples.slice(),
+      diagnostics: lagDiagnostics(lagSamples, getAudioHealth().maxLevelDb, anchorIndex!==null?orderedKeys[anchorIndex]:null),
+      repeats: repeatCount,
+      micVariant,
+      gradingFallback,
+      captureLossKeys: [...captureLossKeys],
     };
   };
 
@@ -2605,36 +4570,211 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
    * stop(): endSegment() is mid-take, and its recording is not
    * drained until the final stop().
    */
-  const applyPostStopReanalysis = async (live: SessionResult): Promise<SessionResult> => {
+  const applyPostStopReanalysis = async (
+    live: SessionResult,
+    stopOpts?: StopOptions,
+  ): Promise<SessionResult> => {
     const report: ReanalysisReport = {
       ran: false,
       upgradedKeys: [],
       reanalysisCorrectCount: 0,
       reanalysisUnclear: false,
       durationMs: 0,
+      // D-01 (v1.7): honest coverage — the pass feeds at most the
+      // first 60 s; see the ReanalysisReport note.
+      totalMs: takeRecording?.durationMs ?? 0,
+      coverageMs: takeRecording ? Math.min(takeRecording.durationMs, REANALYSIS_MAX_MS) : 0, // updated for segmented >60s below
     };
     const withReport = (r: SessionResult): SessionResult => ({ ...r, reanalysis: report });
+    /* v1.35: a windowed second pass redeclares the ayah range its
+     * audio covers (window start ayah as startAyah), instead of
+     * redeclaring the passage head for a mid-passage window — the
+     * old declaration made the checker expect head words the window
+     * never contained. Full-take feeds keep the original opts. */
+    const windowOpts = (startMs: number, endMs: number): StartSessionOptions => {
+      const wordAyahs = orderedKeys.map((k) => Number(k.split(':')[1]));
+      let firstIdx = -1; let lastIdx = -1;
+      live.words.forEach((w, i) => {
+        const t = w.clipStartMs ?? w.clipEndMs;
+        if (t !== undefined && t >= startMs - 2000 && t <= endMs + 2000) {
+          if (firstIdx < 0) firstIdx = i;
+          lastIdx = i;
+        }
+      });
+      if (firstIdx < 0) {
+        // No timed words in the window: estimate by proportion.
+        const total = Math.max(1, takeRecording?.durationMs ?? endMs);
+        firstIdx = Math.floor((startMs / total) * Math.max(0, wordAyahs.length - 1));
+        lastIdx = Math.ceil((endMs / total) * Math.max(0, wordAyahs.length - 1));
+      }
+      const range = reanalysisWindowRange(wordAyahs, firstIdx, lastIdx);
+      if (!range) return { ...opts, secondPass: true };
+      const expected = opts.expected.filter((a) => a.ayah >= range.fromAyah && a.ayah <= range.toAyah);
+      if (!expected.length) return { ...opts, secondPass: true };
+      console.log('[tilawa] reanalysis-window-declared:', JSON.stringify({
+        startMs, endMs, fromAyah: range.fromAyah, toAyah: range.toAyah, startAyah: range.startAyah,
+      }));
+      return {
+        ...opts, secondPass: true, expected,
+        fromAyah: range.fromAyah, toAyah: range.toAyah,
+        startAyah: { surah: opts.surah, ayah: range.startAyah },
+      };
+    };
     if (!takeRecording || takeRecording.samples.length === 0) {
       report.skippedReason = 'no-recording';
       console.log('[tilawa] reanalysis-skipped:', JSON.stringify({ reason: 'no-recording' }));
       return withReport(live);
     }
-    const upgradable = live.words.some((w) => w.status === 'not-reached' || w.status === 'uncertain');
+    if (opts.verifySecond === false || opts.secondPass || live.followOnly) {
+      report.skippedReason = 'disabled';
+      return withReport(live);
+    }
+    // v1.34: check-gap words are never upgraded, so a take whose only
+    // uncertain words are check-gap has nothing to refine — skip
+    // without flashing the refining stage.
+    {
+      const sel = needsSecondPass({
+        uncertainCount: live.uncertainCount,
+        weakCount: live.words.filter((w) => (w.evidence === 'span' || w.evidence === 'direct-weak') && w.status !== 'correct').length,
+        correctCount: live.correctCount, totalWords: live.words.length,
+        captureLost: (live.captureLossKeys?.length ?? 0) > 0, unclear: live.unclear,
+      });
+      console.log('[tilawa] second-pass-selective:', JSON.stringify(sel));
+      if (!sel.run) {
+        report.skippedReason = 'already-complete';
+        return withReport(live);
+      }
+    }
+    const upgradable = live.words.some((w) => !w.checkGap && (w.status === 'not-reached' || w.status === 'uncertain'));
     if (!upgradable) {
       report.skippedReason = 'already-complete';
       console.log('[tilawa] reanalysis-skipped:', JSON.stringify({ reason: 'already-complete', correct: live.correctCount, total: live.words.length }));
       return withReport(live);
     }
+    // D-01/D-03 (v1.7): the pass is cancellable and its loser dies.
+    // The old code raced a 45 s Promise.race whose loser kept
+    // inferring in the background with no AbortSignal and no Cancel
+    // UI. Now one AbortSignal drives the feed loop (checked per
+    // chunk in runPostStopReanalysis): the user's Cancel and the
+    // 45 s budget both abort it, the re-session is disposed in the
+    // finally, and the live result stands.
+    if (stopOpts?.signal?.aborted) {
+      report.skippedReason = 'cancelled';
+      console.log('[tilawa] reanalysis-skipped:', JSON.stringify({ reason: 'cancelled' }));
+      return withReport(live);
+    }
+    stopOpts?.onStage?.('refining');
     const startedMs = Math.round(performance.now());
+    const timeoutCtrl = new AbortController();
+    const timeoutId = setTimeout(() => timeoutCtrl.abort(), REANALYSIS_TIMEOUT_MS);
+    const signals = [stopOpts?.signal, timeoutCtrl.signal].filter(
+      (s): s is AbortSignal => s !== undefined,
+    );
+    const signal =
+      signals.length > 1 && typeof AbortSignal.any === 'function'
+        ? AbortSignal.any(signals)
+        : signals[0] ?? timeoutCtrl.signal;
     try {
-      const re = await withTimeout(
-        runPostStopReanalysis(tilawa, opts, takeRecording.samples, takeRecording.sampleRate),
-        REANALYSIS_TIMEOUT_MS,
-      );
+      // v1.29 segmented second verification: takes over 60s are
+      // re-checked in 45s windows around uncertain/not-reached words
+      // inside the reached range (never one huge pass, never tail
+      // words the reciter did not reach). Upgrades stay additive-only
+      // via mergeReanalysisResult, confidence-gated as before.
+      let re: SessionResult | null = null;
+      const totalSec = takeRecording.samples.length / takeRecording.sampleRate;
+      if (totalSec > 60) {
+        const windows = planLongReviewWindows({
+          totalSec,
+          anchorIndex: live.anchorIndex ?? 0,
+          words: live.words.map((w) => ({
+            status: w.status as never,
+            markMs: w.clipEndMs !== undefined ? w.clipEndMs - 240 : undefined,
+          })),
+        });
+        report.coverageMs = Math.round(windowsCoverage(windows) * 1000);
+        let merged = live;
+        let anyRan = false;
+        for (const win of windows) {
+          if (signal.aborted) break;
+          const slice = takeRecording.samples.subarray(
+            Math.floor(win.startSec * takeRecording.sampleRate),
+            Math.ceil(win.endSec * takeRecording.sampleRate),
+          );
+          const pass = await runPostStopReanalysis(tilawa, windowOpts(win.startSec * 1000, win.endSec * 1000), slice, takeRecording.sampleRate, signal);
+          if (!pass || pass.unclear || pass.trackedElsewhere) continue;
+          anyRan = true;
+          const m = mergeReanalysisResult(merged, pass);
+          merged = m.result;
+          report.upgradedKeys.push(...m.upgradedKeys);
+        }
+        if (anyRan) {
+          report.ran = true;
+          report.durationMs = Math.round(performance.now()) - startedMs;
+          report.reanalysisCorrectCount = merged.correctCount;
+          return { ...merged, reanalysis: report };
+        }
+        re = null;
+      } else {
+        // v1.32: feed only the bounded window around upgradable
+        // words when safe; skip a tail that was never recited.
+        const plan = planReanalysisFeed({
+          totalMs: takeRecording.durationMs,
+          words: live.words.map((w) => ({ status: w.status, checkGap: w.checkGap, clipStartMs: w.clipStartMs, clipEndMs: w.clipEndMs })),
+        });
+        console.log('[tilawa] reanalysis-plan:', JSON.stringify(plan));
+        if (plan.action === 'skip') {
+          report.skippedReason = plan.reason === 'tail-not-recited' ? 'tail-not-recited' : 'already-complete';
+          report.durationMs = Math.round(performance.now()) - startedMs;
+          return withReport(live);
+        }
+        if (plan.action === 'windows' && plan.windows?.length) {
+          // v1.34: bounded windows around few upgradable words;
+          // same additive merge as the long-take branch.
+          let merged = live; let anyRan = false;
+          report.coverageMs = plan.windows.reduce((s, w) => s + (w.endMs - w.startMs), 0);
+          for (const win of plan.windows) {
+            if (signal.aborted) break;
+            const slice = takeRecording.samples.subarray(
+              Math.floor((win.startMs / 1000) * takeRecording.sampleRate),
+              Math.ceil((win.endMs / 1000) * takeRecording.sampleRate),
+            );
+            const pass = await runPostStopReanalysis(tilawa, windowOpts(win.startMs, win.endMs), slice, takeRecording.sampleRate, signal);
+            if (!pass || pass.unclear || pass.trackedElsewhere) continue;
+            anyRan = true;
+            const m = mergeReanalysisResult(merged, pass);
+            merged = m.result;
+            report.upgradedKeys.push(...m.upgradedKeys);
+          }
+          report.durationMs = Math.round(performance.now()) - startedMs;
+          if (anyRan) {
+            report.ran = true;
+            report.reanalysisCorrectCount = merged.correctCount;
+            console.log('[tilawa] reanalysis:', JSON.stringify({ liveCorrect: live.correctCount, upgraded: report.upgradedKeys, ms: report.durationMs, windows: plan.windows.length }));
+            return { ...merged, reanalysis: report };
+          }
+          report.skippedReason = signal.aborted ? 'cancelled' : 'failed';
+          return withReport(live);
+        }
+        const feed = plan.action === 'window'
+          ? takeRecording.samples.subarray(
+              Math.floor((plan.startMs / 1000) * takeRecording.sampleRate),
+              Math.ceil((plan.endMs / 1000) * takeRecording.sampleRate),
+            )
+          : takeRecording.samples;
+        report.coverageMs = Math.round((feed.length / takeRecording.sampleRate) * 1000);
+        re = await runPostStopReanalysis(
+          tilawa,
+          plan.action === 'window' ? windowOpts(plan.startMs, plan.endMs) : { ...opts, secondPass: true },
+          feed,
+          takeRecording.sampleRate,
+          signal,
+        );
+      }
       report.durationMs = Math.round(performance.now()) - startedMs;
       if (!re) {
-        report.skippedReason = 'timed-out';
-        console.log('[tilawa] reanalysis-skipped:', JSON.stringify({ reason: 'timed-out', ms: report.durationMs }));
+        // Aborted by the user (Cancel) vs the wall-clock budget.
+        report.skippedReason = stopOpts?.signal?.aborted ? 'cancelled' : 'timed-out';
+        console.log('[tilawa] reanalysis-skipped:', JSON.stringify({ reason: report.skippedReason, ms: report.durationMs }));
         return withReport(live);
       }
       report.reanalysisCorrectCount = re.correctCount;
@@ -2658,6 +4798,8 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
       report.error = err instanceof Error ? err.message : String(err);
       console.log('[tilawa] reanalysis-failed:', JSON.stringify({ error: report.error, ms: report.durationMs }));
       return withReport(live);
+    } finally {
+      clearTimeout(timeoutId);
     }
   };
 
@@ -2803,6 +4945,17 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
         // mistakes; pushes after it reject (SessionEndedError).
         await session.end().catch(() => undefined);
         const result = buildResult();
+        // C7/C24 (v1.7): dispose the ended Tilawa session now that
+        // its result is built — its subscribers/taps are released
+        // instead of lingering until the take ends. The SDK worklet
+        // itself cannot be detached from here (see the module note
+        // above); the count makes the residual visible.
+        try {
+          session.dispose();
+        } catch {
+          /* already disposed */
+        }
+        reanchorOrphanedTaps++;
         // stop() must return this same segment result if called.
         stopPromise = Promise.resolve(result);
         console.log('[tilawa] segment-ended:', JSON.stringify({
@@ -2816,10 +4969,14 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
       })();
       return endSegmentPromise;
     },
-    stop(): Promise<SessionResult> {
+    stop(stopOpts?: StopOptions): Promise<SessionResult> {
       if (stopPromise) return stopPromise;
       stopped = true;
+      const stopStartWall = performance.now();
       stopPromise = (async () => {
+        // D-03 (v1.7): the live drain is the 'flushing' stage — the
+        // UI labels it separately from the re-analysis ('refining').
+        stopOpts?.onStage?.('flushing');
         // A paused take must be resumed first so mic.stop() can drain
         // the session cleanly.
         if (paused) {
@@ -2836,14 +4993,53 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
           takeRecording = takeTap.stopTakeRecording();
           takeTap = null;
         }
-        if (mic) {
-          await mic.stop();
-          mic = null;
-        } else {
-          await session.end();
+        // D-03 (v1.7): the live drain used to have no timeout at all
+        // — a hung ctx.close() or pending pushAudio hung Stop
+        // forever. Bound it: on timeout the live result is built
+        // from what the session already holds, and the drain keeps
+        // running in the background (its session.end() still lands).
+        const drain = (async () => {
+          if (mic) {
+            await mic.stop();
+            mic = null;
+          } else {
+            await session.end();
+          }
+        })();
+        const drained = await withTimeout(drain, LIVE_DRAIN_TIMEOUT_MS);
+        if (drained === null) {
+          console.log('[tilawa] stop-drain-timed-out:', JSON.stringify({ ms: LIVE_DRAIN_TIMEOUT_MS }));
+          void drain.catch(() => undefined);
         }
         const liveResult = buildResult();
-        return applyPostStopReanalysis(liveResult);
+        liveResult.stopTiming = {
+          ackMs: null,
+          firstResultMs: Math.round(performance.now() - stopStartWall),
+          finalMs: null,
+        };
+        // v1.34: surface the live result now; refining continues
+        // behind it instead of blocking the results screen.
+        try { stopOpts?.onLiveResult?.(liveResult); } catch { /* UI only */ }
+        try {
+          const final = await applyPostStopReanalysis(liveResult, stopOpts);
+          final.stopTiming = {
+            ackMs: null,
+            firstResultMs: liveResult.stopTiming.firstResultMs,
+            finalMs: Math.round(performance.now() - stopStartWall),
+          };
+          console.log('[tilawa] stop-timing:', JSON.stringify(final.stopTiming));
+          return final;
+        } finally {
+          // C24 (v1.7): release the per-take Tilawa session once its
+          // result is built — stop() used to never dispose it. The
+          // take recording and the result are already materialised,
+          // so nothing downstream reads the session after this.
+          try {
+            session.dispose();
+          } catch {
+            /* already disposed */
+          }
+        }
       })();
       return stopPromise;
     },
@@ -2892,7 +5088,14 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
         }
         if (mic) void mic.stop().catch(() => undefined);
       }
-      session.dispose();
+      // C24 (v1.7): dispose is called from several teardown paths
+      // (stop's finally, endSegment, unmount) — a second dispose
+      // must be a no-op, never a throw.
+      try {
+        session.dispose();
+      } catch {
+        /* already disposed */
+      }
     },
   };
 }
@@ -2917,6 +5120,7 @@ export async function runPostStopReanalysis(
   opts: StartSessionOptions,
   audio: Int16Array,
   sampleRate: number,
+  signal?: AbortSignal,
 ): Promise<SessionResult | null> {
   const feedSamples = Math.min(
     audio.length,
@@ -2926,19 +5130,37 @@ export async function runPostStopReanalysis(
   // Silent session: same passage, no live callbacks — nothing in this
   // pass may light a word or move the UI; it only produces a result.
   const quietOpts: StartSessionOptions = {
+    secondPass: true,
+    coachMode: 'memory',
     surah: opts.surah,
     fromAyah: opts.fromAyah,
     toAyah: opts.toAyah,
     expected: opts.expected,
     startAyah: opts.startAyah,
+    micVariant: opts.micVariant,
   };
   const reSession = createSession(tilawa, quietOpts);
   try {
     const float = new Float32Array(feedSamples);
     for (let i = 0; i < feedSamples; i++) float[i] = audio[i] / 32768;
+    // D-01 (v1.7): per-chunk abort check — the feed loop used to run
+    // every chunk with no way to stop it. On abort the caller keeps
+    // the live result and this session is disposed in the finally.
+    // D-01/D-03 (v1.7 repair): yield to the event loop between
+    // chunks. Each pushAudio awaits only microtasks, so without a
+    // macrotask yield the whole feed is ONE ~13 s main-thread block
+    // (measured: rAF/setTimeout gap 13,116/13,141 ms on 2:282) — the
+    // Cancel button renders at +334 ms but no tap can be processed
+    // until refining ends, when the button is already gone. A
+    // setTimeout(0) turn lets pending input (the Cancel tap), rAF
+    // and timers run, so the abort check below can actually fire
+    // mid-pass. Cost is ~1 ms per chunk (25 chunks for 25 s audio).
     for (let i = 0; i < feedSamples; i += REANALYSIS_CHUNK_SAMPLES) {
+      if (signal?.aborted) return null;
       await reSession.pushAudio(float.subarray(i, i + REANALYSIS_CHUNK_SAMPLES), sampleRate);
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
     }
+    if (signal?.aborted) return null;
     return await reSession.stop();
   } catch (err) {
     console.log('[tilawa] reanalysis-error:', JSON.stringify({ error: err instanceof Error ? err.message : String(err) }));
@@ -2976,25 +5198,45 @@ export async function runPostStopReanalysis(
 export function mergeReanalysisResult(
   live: SessionResult,
   re: SessionResult,
-): { result: SessionResult; upgradedKeys: string[] } {
+): { result: SessionResult; upgradedKeys: string[]; demotedKeys: string[] } {
   const reByKey = new Map(re.words.map((w) => [`${w.surah}:${w.ayah}:${w.word}`, w]));
   const upgradedKeys: string[] = [];
+  const demotedKeys: string[] = [];
   const words = live.words.map((w) => {
-    if (w.status !== 'not-reached' && w.status !== 'uncertain') return w;
     const rw = reByKey.get(`${w.surah}:${w.ayah}:${w.word}`);
-    if (!rw || rw.status !== 'correct') return w;
-    if ((rw.confidence ?? 0) < REANALYSIS_MIN_CONFIDENCE) return w;
-    upgradedKeys.push(`${w.surah}:${w.ayah}:${w.word}`);
-    return { ...w, status: 'correct' as const, confidence: rw.confidence };
+    {
+      // One mic: never upgrade a skipped word; upgrade only on
+      // direct second-pass lock or span-clean agreement; demote
+      // span-credit green when the second pass confirms a skip;
+      // never demote direct/resolved green.
+      const decision = mergeDecisionImproved({
+        liveStatus: w.status, liveEvidence: w.evidence,
+        reStatus: rw?.status, reEvidence: rw?.evidence,
+        reConfidence: rw?.confidence, checkGap: w.checkGap,
+      });
+      if (decision === 'demote') {
+        demotedKeys.push(`${w.surah}:${w.ayah}:${w.word}`);
+        return { ...w, status: 'missed' as const, evidence: 'checker' as const };
+      }
+      if (decision === 'upgrade' && rw) {
+        upgradedKeys.push(`${w.surah}:${w.ayah}:${w.word}`);
+        return { ...w, status: rw.status, confidence: rw.confidence, evidence: rw.evidence };
+      }
+      return w;
+    }
   });
   let correctCount = 0;
   let reachedCount = 0;
   let missedCount = 0;
+  let extraCount = 0;
   let uncertainCount = 0;
+  let selfCorrectedCount = 0;
   for (const w of words) {
-    if (w.status !== 'not-reached') reachedCount++;
-    if (w.status === 'correct') correctCount++;
+    if (w.status !== 'not-reached' && w.status !== 'withdrawn' && w.status !== 'provisional') reachedCount++;
+    if (w.status === 'correct' || w.status === 'self-corrected') correctCount++;
+    if (w.status === 'self-corrected') selfCorrectedCount++;
     if (w.status === 'missed') missedCount++;
+    if (w.status === 'extra') extraCount++;
     if (w.status === 'uncertain') uncertainCount++;
   }
   // The live anchor stands — EXCEPT when the re-analysis proves it
@@ -3018,7 +5260,9 @@ export function mergeReanalysisResult(
       correctCount,
       reachedCount,
       missedCount,
+      extraCount,
       uncertainCount,
+      selfCorrectedCount,
       unclear: live.unclear && re.unclear,
       noSpeech: live.noSpeech && re.noSpeech,
       trackedElsewhere: live.trackedElsewhere && re.trackedElsewhere,
@@ -3026,11 +5270,15 @@ export function mergeReanalysisResult(
       anchorKey: adoptReAnchor ? re.anchorKey : live.anchorKey,
     },
     upgradedKeys,
+    demotedKeys,
   };
 }
 
 /** Race a promise against a wall-clock budget; null on timeout. The
- * loser keeps running — the caller logs it and keeps the live result. */
+ * loser keeps running — the caller logs it and keeps the live result.
+ * Kept for the live-drain timeout in stop(): the drain is bounded
+ * the same way, and a timed-out drain is abandoned in favour of the
+ * live result instead of hanging Stop forever (D-03). */
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<null>((resolve) => {
@@ -3044,6 +5292,11 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
     timeout,
   ]);
 }
+
+/** Wall-clock budget for the live drain inside stop() (D-03, v1.7):
+ *  a hung mic.stop() / ctx.close() used to hang Stop indefinitely —
+ *  the re-analysis had a 45 s race but the drain had none. */
+export const LIVE_DRAIN_TIMEOUT_MS = 10000;
 
 /**
  * Merge per-segment results from one take (mic round 2, Job 2) into a
@@ -3065,9 +5318,17 @@ export function mergeSessionResults(segments: SessionResult[]): SessionResult {
   const rank: Record<CoachWordStatus, number> = {
     wrong: 4,
     missed: 4,
+    extra: 4,
+    // Self-corrected ranks with correct (v1.17): a word corrected in
+    // one segment is not erased by another segment not reaching it,
+    // and a definite mistake in any segment still beats it.
+    'self-corrected': 3,
     correct: 3,
     uncertain: 2,
+    provisional: 1,
+    withdrawn: 1,
     'not-reached': 1,
+    tracking: 0,
   };
   const byKey = new Map<string, SessionWordResult>();
   const order: string[] = [];
@@ -3078,6 +5339,19 @@ export function mergeSessionResults(segments: SessionResult[]): SessionResult {
       if (!prev) {
         byKey.set(key, { ...w });
         order.push(key);
+      } else if (
+        (prev.status === 'correct' || prev.status === 'self-corrected') &&
+        (prev.evidence === 'direct' || prev.evidence === 'resolved') &&
+        (w.status === 'missed' || w.status === 'wrong')
+      ) {
+        // v1.35: a direct-lock green is never demoted by another
+        // segment's omission flag.
+      } else if (
+        (prev.status === 'missed' || prev.status === 'wrong') &&
+        (w.status === 'correct' || w.status === 'self-corrected') &&
+        (w.evidence === 'direct' || w.evidence === 'resolved')
+      ) {
+        byKey.set(key, { ...w, confidence: w.confidence ?? prev.confidence });
       } else if (rank[w.status] > rank[prev.status]) {
         byKey.set(key, { ...w, confidence: w.confidence ?? prev.confidence });
       }
@@ -3087,11 +5361,15 @@ export function mergeSessionResults(segments: SessionResult[]): SessionResult {
   let correctCount = 0;
   let reachedCount = 0;
   let missedCount = 0;
+  let extraCount = 0;
   let uncertainCount = 0;
+  let selfCorrectedCount = 0;
   for (const w of words) {
-    if (w.status !== 'not-reached') reachedCount++;
-    if (w.status === 'correct') correctCount++;
+    if (w.status !== 'not-reached' && w.status !== 'withdrawn' && w.status !== 'provisional') reachedCount++;
+    if (w.status === 'correct' || w.status === 'self-corrected') correctCount++;
+    if (w.status === 'self-corrected') selfCorrectedCount++;
     if (w.status === 'missed') missedCount++;
+    if (w.status === 'extra') extraCount++;
     if (w.status === 'uncertain') uncertainCount++;
   }
   const mistakeIds = new Set<string>();
@@ -3144,7 +5422,9 @@ export function mergeSessionResults(segments: SessionResult[]): SessionResult {
     correctCount,
     reachedCount,
     missedCount,
+    extraCount,
     uncertainCount,
+    selfCorrectedCount,
     unclear: segments.every((s) => s.unclear),
     anchorIndex: first.anchorIndex,
     anchorKey: first.anchorKey,
@@ -3158,5 +5438,11 @@ export function mergeSessionResults(segments: SessionResult[]): SessionResult {
     firstLock: first.firstLock ?? last.firstLock,
     latency: first.latency ?? last.latency,
     reanalysis: mergedReanalysis,
+    coachMode: last.coachMode,
+    followOnly: segments.every((s) => s.followOnly),
+    pronunciationNotes: segments.flatMap((s) => s.pronunciationNotes ?? []),
+    lagMs: segments.flatMap((s) => s.lagMs ?? []),
+    repeats: segments.reduce((n, s) => n + (s.repeats ?? 0), 0),
+    micVariant: first.micVariant,
   };
 }

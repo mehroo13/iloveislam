@@ -21,7 +21,7 @@ import {
 
 const TITLE = 'How to Memorize the Quran — Step by Step';
 const DESCRIPTION =
-  'Learn how to memorize the Quran step by step: choose a starting point, listen first, recite aloud to the AI coach, and revise every day. Free, no sign-up — all 114 surahs and 30 juz.';
+  'Learn how to memorize the Quran step by step: choose a starting point, listen first, recite aloud to the AI coach, and revise every day. All 114 surahs and 30 juz.';
 
 export const metadata: Metadata = {
   title: `${TITLE} | I Love Islam`,
@@ -60,8 +60,8 @@ const FAQS: Faq[] = [
     a: 'A teacher is still the best guide for learning the Quran properly, especially for tajweed — the rules of recitation. This site’s AI coach is a practice helper: it listens while you recite and checks which words you said correctly, word by word. It does not check tajweed and it is not a replacement for a qualified teacher.',
   },
   {
-    q: 'Can I memorize the Quran online for free?',
-    a: 'Yes. The whole Quran — all 114 surahs, all 30 juz, all 6,236 ayahs — is here for free, with the AI coach, hifz plans and Test Mode. There is nothing to pay for and no sign-up is needed.',
+    q: 'Can I memorize the Quran online here?',
+    a: 'Yes. The whole Quran — all 114 surahs, all 30 juz, all 6,236 ayahs — is here, with the AI coach, hifz plans and Test Mode.',
   },
   {
     q: 'What is the best surah to start memorizing?',
@@ -116,7 +116,7 @@ export default function HowToMemorizeQuranGuide() {
             listen, recite aloud, check your mistakes, and revise. You do not need a special
             talent to start, and you do not need to memorize a lot at once. What matters is a
             small daily portion, done every day, with your mistakes checked as you go. This
-            guide walks through the method step by step, using the free AI coach on this site.
+            guide walks through the method step by step, using the AI coach on this site.
           </p>
         </div>
 

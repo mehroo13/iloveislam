@@ -7,7 +7,7 @@ import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { MUSHAF_TOTAL_PAGES, surahsOnMushafPage } from '../../mushaf';
 import { getSurahById } from '../../surahs';
-import { fetchMushafPage, breadcrumbJsonLd, SITE_URL } from '../../lib/fetch';
+import { breadcrumbJsonLd, SITE_URL, type MushafVerse } from '../../lib/fetch';
 import MushafPageView from '../../components/MushafPageView';
 
 export async function generateStaticParams() {
@@ -32,8 +32,8 @@ export async function generateMetadata({
   const names = surahs.map((s) => `Surah ${s.name}`).join(' and ');
   const title = `Mushaf Page ${n} — ${names} | I Love Islam`;
   const description =
-    `Read Mushaf page ${n} of 604 like the printed Madani Quran — ${names}. ` +
-    `Indo-Pak or Uthmani script, ayah-end markers and juz markers. Free, no sign-up.`;
+    `Read Mushaf page ${n} like the printed Quran — ${names}. ` +
+    `Your chosen edition, ayah-end markers and juz markers.`;
   return {
     title,
     description,
@@ -62,7 +62,10 @@ export default async function MushafPage({
   const n = Number(page);
   if (!Number.isInteger(n) || n < 1 || n > MUSHAF_TOTAL_PAGES) notFound();
 
-  const verses = await fetchMushafPage(n);
+  // CAPACITOR (packaged app, static export): prerendered as a SHELL —
+  // no page words fetched at build time (604 pages x ~300KB). The
+  // client fetches the page on mount via fetchMushafPage (same call).
+  const verses: MushafVerse[] = [];
   const surahs = surahsOnMushafPage(n)
     .map(getSurahById)
     .filter((s): s is NonNullable<typeof s> => Boolean(s));
@@ -82,7 +85,7 @@ export default async function MushafPage({
   // bar sits flush at the top of the viewport, full-screen like the
   // reference.
   return (
-    <main className="mx-auto max-w-5xl px-4 pb-16">
+    <main className="safe-pb-16 safe-px-4 mx-auto max-w-5xl px-4">
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{

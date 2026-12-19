@@ -38,6 +38,7 @@ import {
 } from '../progress';
 import { mirrorKeyToIdb } from './store';
 import { ALL_SURAHS } from '../surahs';
+import { formatDate, formatNumber, formatTime, t, type UiLocale } from './i18n';
 
 export type { CoachSessionRecord };
 
@@ -55,6 +56,14 @@ export interface ReaderSessionInput {
   correct: number;
   reached: number;
   missed: number;
+  /**
+   * D-06 (v1.7): total words in the declared passage for this take
+   * (`result.words.length`). When supplied, the saved record carries
+   * reached/total + complete so a partial take is never presented as
+   * a clean 100% session; when absent (older callers) the record
+   * reads as before.
+   */
+  totalWords?: number;
   /** Display text of the missed/wrong words, in passage order. */
   mistakeWords: string[];
   /** True when the mic demonstrably heard sound during the take. */
@@ -69,6 +78,16 @@ export interface ReaderSessionInput {
   /** Mushaf page (1–604) the take was on — recorded so the Activity
    *  tab's Pages chart can count real pages per day. */
   page?: number;
+  /** Edition the page belongs to (v1.24 Phase 2). */
+  edition?: string;
+  /**
+   * The take's own session id (v1.7, D-04/D-10): when supplied, the
+   * saved record carries this id instead of a fresh one, so a
+   * double stop of one take dedupes in recordCoachSession instead
+   * of writing two records. The audio id is the same id when audio
+   * was saved.
+   */
+  id?: string;
   /**
    * Id of the stored recording in the `session-audio` store (Phase 2,
    * mic upgrade), when the take's audio was persisted. Rides on the
@@ -93,12 +112,17 @@ export function saveReaderSession(input: ReaderSessionInput): CoachSessionRecord
     if (!input.micHeardAudio) return null;
     if (!(input.durationMs >= MIN_READER_SESSION_MS)) return null;
     const name = surahName(input.surah);
+    // v1.24 Phase 2: the ref is surah:ayah — this read
+    // fromAyah:fromAyah, so a 67:1–5 take was saved/displayed as
+    // "Al-Mulk 1:1–5" in Recent Sessions and history.
     const range =
       input.fromAyah === input.toAyah
-        ? `${name} ${input.fromAyah}:${input.fromAyah}`
-        : `${name} ${input.fromAyah}:${input.fromAyah}–${input.toAyah}`;
+        ? `${name} ${input.surah}:${input.fromAyah}`
+        : `${name} ${input.surah}:${input.fromAyah}–${input.toAyah}`;
     const record: CoachSessionRecord = {
-      id: newCoachSessionId(),
+      // D-04/D-10 (v1.7): the take's own id when the caller passes
+      // one — a re-entered stop then dedupes instead of double-saving.
+      id: input.id ?? newCoachSessionId(),
       date: new Date().toISOString(),
       surah: name,
       range,
@@ -106,9 +130,21 @@ export function saveReaderSession(input: ReaderSessionInput): CoachSessionRecord
       // Same convention as the coach: 0 when the tracker reached no
       // word (nothing was confirmed correct).
       accuracy: input.reached > 0 ? (input.correct / input.reached) * 100 : 0,
+      // D-06 (v1.7): coverage — a take that reached 1 word of 7
+      // correctly is a partial take, never a clean 100% session.
+      // `accuracy` stays correct / reached by definition; these
+      // fields are what make the partial take visible as partial.
+      ...(typeof input.totalWords === 'number'
+        ? {
+            reachedWords: input.reached,
+            totalWords: input.totalWords,
+            complete: input.totalWords > 0 && input.reached === input.totalWords,
+          }
+        : {}),
       // The mushaf page the take was on (the Activity tab's Pages
       // chart counts distinct pages per day from this).
       ...(typeof input.page === 'number' ? { page: input.page } : {}),
+      ...(input.edition ? { edition: input.edition } : {}),
       // Peeks count as mistakes (Phase 6 decision), so they join the
       // count and the word list. Phase 5 (2026-12-01, live
       // verification): the count MUST be the wrong+missed words —
@@ -123,7 +159,11 @@ export function saveReaderSession(input: ReaderSessionInput): CoachSessionRecord
       mistakeWords: [...input.mistakeWords, ...(input.peekLabels ?? [])],
       ...(input.audioId ? { audioId: input.audioId } : {}),
     };
-    recordCoachSession(record);
+    // v1.24 Phase 2: a duplicate stop dedupes the record inside
+    // recordCoachSession, but the minutes feed below still ran —
+    // double-counting practice time. A take already saved is done.
+    if (listCoachSessions().some((x) => x.id === record.id)) return record;
+    if (!recordCoachSession(record)) return null;
     // Feed the shared progress store (minutes today), so the old hub
     // and sync see the reader activity. The progress streak still
     // follows its own daily-goal rule (see the header note).
@@ -233,21 +273,21 @@ export function streakFromSessions(
 /*  Display formatting for the Activity tab                            */
 /* ------------------------------------------------------------------ */
 
-/** "Today, 4:06 PM" / "Yesterday, 9:12 PM" / "Nov 22, 7:45 PM". */
-export function formatSessionWhen(iso: string, now: Date = new Date()): string {
+/** Locale-aware "Today, 4:06 PM" / "Yesterday, …" / "22 Nov, …" (v1.24). */
+export function formatSessionWhen(iso: string, locale: UiLocale = 'en', now: Date = new Date()): string {
   const d = new Date(iso);
-  const time = d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+  const time = formatTime(d, { hour: 'numeric', minute: '2-digit' }, locale);
   const dateStr = localDateString(d);
   const todayStr = localDateString(now);
   const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
-  if (dateStr === todayStr) return `Today, ${time}`;
-  if (dateStr === localDateString(yesterday)) return `Yesterday, ${time}`;
-  const date = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-  return `${date}, ${time}`;
+  if (dateStr === todayStr) return t('session.todayAt', locale).replace('{time}', time);
+  if (dateStr === localDateString(yesterday)) return t('session.yesterdayAt', locale).replace('{time}', time);
+  const date = formatDate(d, { month: 'short', day: 'numeric' }, locale);
+  return t('session.dateAt', locale).replace('{date}', date).replace('{time}', time);
 }
 
-/** "45 secs" under a minute, else "5 mins". */
-export function formatSessionDuration(durationSec: number): string {
-  if (durationSec < 60) return `${Math.max(0, Math.round(durationSec))} secs`;
-  return `${Math.round(durationSec / 60)} mins`;
+/** Locale-aware "45 secs" under a minute, else "5 mins" (v1.24). */
+export function formatSessionDuration(durationSec: number, locale: UiLocale = 'en'): string {
+  if (durationSec < 60) return t('session.secs', locale).replace('{n}', formatNumber(Math.max(0, Math.round(durationSec)), locale));
+  return t('session.mins', locale).replace('{n}', formatNumber(Math.round(durationSec / 60), locale));
 }

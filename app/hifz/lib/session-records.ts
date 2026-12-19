@@ -37,10 +37,33 @@ export interface CoachSessionRecord {
    *  pages per day from this. Absent on older sessions, which the
    *  chart honestly leaves out instead of guessing. */
   page?: number;
+  /** Mushaf edition the page number belongs to (v1.24 Phase 2): page
+   *  42 is different text in Madani vs Indo-Pak, so distinct-page
+   *  counts key on edition+page. Absent on older records. */
+  edition?: string;
   /** Session length in seconds (excludes any paused time). */
   durationSec: number;
   /** REAL measured accuracy, percent 0–100: correct / reached words. */
   accuracy: number;
+  /**
+   * D-06 coverage (v1.7): how many words of the declared passage the
+   * tracker reached, out of how many the passage holds. `accuracy`
+   * stays correct / reached by definition, so a 1-word-correct
+   * early stop still reads 100% on its own — these fields are what
+   * keep that honest: reachedWords 1 of totalWords 7 is a partial
+   * take, never a clean one. Absent on records written before v1.7.
+   */
+  reachedWords?: number;
+  /** Total words in the declared passage for this take (v1.7). */
+  totalWords?: number;
+  /**
+   * True when the take reached EVERY word of the passage
+   * (reachedWords === totalWords). A partial take records
+   * complete: false and must never count as clean, move the ayah's
+   * correct streak, clear mistakes, or mark the ayah memorised
+   * (D-06). Absent on pre-v1.7 records, which read as complete.
+   */
+  complete?: boolean;
   /** Number of missed/wrong words in the session. */
   mistakes: number;
   /** Display text of the missed/wrong words, in passage order — the
@@ -100,15 +123,22 @@ export function listCoachSessions(): CoachSessionRecord[] {
 }
 
 /** Append one finished session's record. No cap. Never throws — a
- * storage failure must never break the feedback screen. */
-export function recordCoachSession(record: CoachSessionRecord): void {
+ * storage failure must never break the feedback screen.
+ * D-04/D-10 (v1.7): dedupe by id — a second stop of the same take
+ * (double-tap, page change during "processing") must not write a
+ * second identical record. */
+export function recordCoachSession(record: CoachSessionRecord): boolean {
+  // v1.24: true only when newly persisted — a duplicate or a failed
+  // (quota) write must not earn practice minutes a second time.
   try {
-    if (typeof localStorage === 'undefined') return;
-    if (!isRecord(record)) return;
+    if (typeof localStorage === 'undefined') return false;
+    if (!isRecord(record)) return false;
     const sessions = listCoachSessions();
+    if (sessions.some((s) => s.id === record.id)) return false;
     sessions.push(record);
     localStorage.setItem(KEY, JSON.stringify(sessions));
+    return true;
   } catch {
-    /* storage failure is never fatal */
+    return false;
   }
 }

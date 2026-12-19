@@ -5,13 +5,14 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ALL_SURAHS, getSurahBySlug } from '../surahs';
-import { SURAH_FIRST_PAGE } from '../mushaf';
 import { getPlan } from '../plans';
-import { fetchSurahVerses, surahJsonLd, prevNextSurah, SITE_URL } from '../lib/fetch';
+import { surahJsonLd, prevNextSurah, SITE_URL } from '../lib/fetch';
 import SurahClient from '../components/SurahClient';
 import VirtuesBlock from '../components/VirtuesBlock';
 import PlanCard from '../components/PlanCard';
-import { Breadcrumb, Attribution, SurahHero, BackToReader } from '../components/HifzShared';
+import { Breadcrumb, SurahHero, BackToReader } from '../components/HifzShared';
+import MushafDeepLink from '../components/MushafDeepLink';
+import { T, TLink, TNamed, TNav } from '../components/LocalizedText';
 
 export async function generateStaticParams() {
   return ALL_SURAHS.map((s) => ({ slug: s.slug }));
@@ -38,10 +39,8 @@ function clampPage(
 
 export async function generateMetadata({
   params,
-  searchParams,
 }: {
   params: Promise<{ slug: string }>;
-  searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
 }): Promise<Metadata> {
   const { slug } = await params;
   const surah = getSurahBySlug(slug);
@@ -52,7 +51,9 @@ export async function generateMetadata({
   // canonical. Before this, every ?page=N canonicalised to the base
   // surah URL, telling Google every paginated URL *is* page 1. Page 1
   // (or an invalid ?page=) keeps the base canonical.
-  const page = clampPage(await searchParams, surah.ayahCount);
+  // CAPACITOR (static export): no searchParams at build — page 1 is
+  // prerendered; SurahClient reads ?page= on mount, so deep links still land.
+  const page = clampPage({}, surah.ayahCount);
   const pageUrl = page > 1 ? `${SITE_URL}/hifz/${surah.slug}?page=${page}` : `${SITE_URL}/hifz/${surah.slug}`;
   return {
     title,
@@ -86,16 +87,18 @@ export async function generateMetadata({
 
 export default async function SurahPage({
   params,
-  searchParams,
 }: {
   params: Promise<{ slug: string }>;
-  searchParams: Promise<{ [key: string]: string | string[] | undefined }>;
 }) {
   const { slug } = await params;
   const surah = getSurahBySlug(slug);
   if (!surah) notFound();
 
-  const verses = await fetchSurahVerses(surah.id);
+  // CAPACITOR (packaged app, static export): prerendered as a SHELL —
+  // no verses fetched at build time (the full surah text is ~665KB for
+  // Al-Baqarah alone). SurahClient fetches the verses on mount when
+  // initialVerses is empty, and shows its loading state meanwhile.
+  const verses: import('../../quran/lib').Verse[] = [];
   // 2026-12-03 (SEO audit NEW-1): ?page=N is read server-side now, so
   // the requested page of ayahs is in the served HTML instead of
   // byte-identical page-1 HTML. Reading searchParams makes this page
@@ -103,14 +106,14 @@ export default async function SurahPage({
   // static page could not serve ?page=N. SurahClient still owns the
   // in-place pagination after hydration; initialPage only sets the
   // first paint, and its mount effect reads the same ?page= value.
-  const initialPage = clampPage(await searchParams, verses.length || surah.ayahCount);
+  const initialPage = clampPage({}, verses.length || surah.ayahCount);
   const plan7 = getPlan(surah.slug, 7);
   const plan30 = getPlan(surah.slug, 30);
   const { prev, next } = prevNextSurah(ALL_SURAHS, surah.id);
   const description = `Memorise Surah ${surah.name} — ${surah.meaning} (${surah.id}): Arabic, translation, audio and a 30-day hifz plan. Recite aloud and get word-by-word feedback.`;
 
   return (
-    <main className="mx-auto max-w-3xl px-4 pb-16 pt-6 sm:pt-8">
+    <main className="mx-auto max-w-3xl safe-page-pt-6 safe-pb-16 safe-px-5 px-5">
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(surahJsonLd(surah, description)) }}
@@ -131,22 +134,13 @@ export default async function SurahPage({
 
       {/* Mushaf reading mode — the surah as it appears in the printed Quran */}
       <div className="mt-4 flex flex-wrap items-center gap-2">
-        <Link
-          href={`/hifz/mushaf/${SURAH_FIRST_PAGE[surah.id]}`}
-          className="inline-block rounded-full bg-[#102E26] px-5 py-2.5 text-sm font-bold text-white hover:bg-[#1FA36B]"
-        >
-          Read as Mushaf — like the printed Quran →
-        </Link>
-        <span className="text-sm text-[#5b6b62]">
-          Page {SURAH_FIRST_PAGE[surah.id]} of 604 · Madani mushaf layout
-        </span>
+        <MushafDeepLink
+          surah={surah.id}
+          labelKey="deep.readAsMushaf"
+          showPageMeta
+          className="inline-block rounded-full bg-[#102E26] px-5 py-2.5 text-sm font-bold text-white hover:bg-[#15803D]"
+        />
       </div>
-
-      {verses.length === 0 && (
-        <p role="alert" className="mt-6 rounded-2xl border border-red-200 bg-white px-5 py-4 text-sm text-red-700">
-          The Quran text could not be loaded right now. Check your connection and reload the page.
-        </p>
-      )}
 
       <SurahClient
         surah={surah}
@@ -158,62 +152,61 @@ export default async function SurahPage({
 
       {/* Memorization plans */}
       <section aria-labelledby="plans-heading" className="mt-8">
-        <h2 id="plans-heading" className="text-2xl font-bold text-[#102E26]">Memorization plan</h2>
+        <h2 id="plans-heading" className="text-2xl font-bold text-[#102E26]"><T k="surah.planHeading" /></h2>
         <div className="mt-4 grid gap-4 md:grid-cols-2">
           {plan7 && <PlanCard plan={plan7} surahSlug={surah.slug} surahName={surah.name} from={`surah:${surah.slug}`} />}
           {plan30 && <PlanCard plan={plan30} surahSlug={surah.slug} surahName={surah.name} from={`surah:${surah.slug}`} />}
         </div>
         <p className="mt-3 text-sm text-[#5b6b62]">
-          <Link href="/hifz/plans" className="font-semibold text-[#1FA36B] underline">See all plans</Link>
-          {' '}— including the Juz Amma 90-day plan.
+          <TLink k="surah.seeAllPlans" href="/hifz/plans" className="font-semibold text-[#15803D] underline" />
+          {' '}<T k="surah.seeAllPlansNote" />
         </p>
       </section>
 
       {/* Related */}
-      <nav aria-label="Related pages" className="mt-10 rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-sm">
-        <h2 className="text-lg font-bold text-[#102E26]">Keep going</h2>
+      <TNav k="surah.relatedAria" className="mt-10 rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-sm">
+        <h2 className="text-lg font-bold text-[#102E26]"><T k="surah.keepGoing" /></h2>
         <ul className="mt-3 space-y-2 text-sm">
           {prev && (
             <li>
-              <Link href={`/hifz/${prev.slug}`} className="font-semibold text-[#1FA36B] hover:underline">
-                ← Previous surah: {prev.name} ({prev.ayahCount} ayahs)
+              <Link href={`/hifz/${prev.slug}`} className="font-semibold text-[#15803D] hover:underline">
+                <TNamed k="surah.prevLink" name={prev.name} n={prev.ayahCount} />
               </Link>
             </li>
           )}
           {next && (
             <li>
-              <Link href={`/hifz/${next.slug}`} className="font-semibold text-[#1FA36B] hover:underline">
-                Next surah: {next.name} ({next.ayahCount} ayahs) →
+              <Link href={`/hifz/${next.slug}`} className="font-semibold text-[#15803D] hover:underline">
+                <TNamed k="surah.nextLink" name={next.name} n={next.ayahCount} />
               </Link>
             </li>
           )}
           {surah.juz === 30 ? (
             <li>
-              <Link href="/hifz/juz-amma" className="font-semibold text-[#1FA36B] hover:underline">
-                Juz 30 (Juz Amma) overview
+              <Link href="/hifz/juz-amma" className="font-semibold text-[#15803D] hover:underline">
+                <T k="surah.juzAmmaOverview" />
               </Link>
             </li>
           ) : (
             <li>
-              <Link href={`/hifz/juz/${surah.juz}`} className="font-semibold text-[#1FA36B] hover:underline">
-                Juz {surah.juz} overview
+              <Link href={`/hifz/juz/${surah.juz}`} className="font-semibold text-[#15803D] hover:underline">
+                <T k="surah.juzOverview" n={surah.juz} />
               </Link>
             </li>
           )}
           <li>
-            <Link href="/hifz/test" className="font-semibold text-[#1FA36B] hover:underline">
-              Test yourself on this surah
+            <Link href="/hifz/test" className="font-semibold text-[#15803D] hover:underline">
+              <T k="surah.testYourself" />
             </Link>
           </li>
           <li>
-            <Link href="/hifz/my-progress" className="font-semibold text-[#1FA36B] hover:underline">
-              My progress — streak, mistakes and export
+            <Link href="/hifz/my-progress" className="font-semibold text-[#15803D] hover:underline">
+              <T k="surah.myProgressLink" />
             </Link>
           </li>
         </ul>
-      </nav>
+      </TNav>
 
-      <Attribution reciterName="Mishary Alafasy" />
     </main>
   );
 }

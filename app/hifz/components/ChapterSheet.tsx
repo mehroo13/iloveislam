@@ -14,6 +14,7 @@
 
 'use client';
 
+import { afterPaint } from '../lib/after-paint';
 import { useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import Link from 'next/link';
 import { ALL_SURAHS, getSurahById, type HifzSurah } from '../surahs';
@@ -22,7 +23,8 @@ import {
   surahFirstPageForEdition,
   surahsOnMushafPageForEdition,
 } from '../lib/mushaf-surah-pages';
-import type { MushafEditionId } from '../lib/mushaf-edition';
+import { normalizeMushafEditionId, type MushafEditionId } from '../lib/mushaf-edition';
+import { convertEditionPage } from '../lib/mushaf-page-ranges';
 import { loadBookmarks, type BookmarkEntry } from '../lib/bookmarks';
 import { useT } from '../lib/i18n';
 
@@ -34,7 +36,10 @@ const MUTED = 'var(--reader-muted)';
 
 function IconChevronRight() {
   return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="#1FA36B" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5" aria-hidden="true">
+    /* v1.7 (item 13c): was hardcoded #15803D — 3.23:1 on white, and
+       the green carries no meaning here. currentColor inherits the
+       row ink (theme-aware). */
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5" aria-hidden="true">
       <path d="M8.25 4.5l7.5 7.5-7.5 7.5" />
     </svg>
   );
@@ -49,14 +54,14 @@ function IconBookmarkSmall() {
 function IconSort() {
   return (
     <svg viewBox="0 0 24 24" className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true">
-      <path d="M12 2.5l5 6.5H7l5-6.5Z" fill="#9CA3AF" />
-      <path d="M12 21.5l-5-6.5h10l-5 6.5Z" fill="#9CA3AF" />
+      <path d="M12 2.5l5 6.5H7l5-6.5Z" fill="currentColor" />
+      <path d="M12 21.5l-5-6.5h10l-5 6.5Z" fill="currentColor" />
     </svg>
   );
 }
 function IconBrain() {
   return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="#9CA3AF" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true">
       <circle cx="10" cy="8" r="4" />
       <path d="M3.5 20c.6-3.2 3.2-5 6.5-5 1.2 0 2.3.2 3.3.7" />
       <path d="M14.5 12.5l2 2 3.5-3.5" />
@@ -97,8 +102,7 @@ export default function ChapterSheet({
   useEffect(() => {
     if (open) {
       setRendered(true);
-      const raf = requestAnimationFrame(() => requestAnimationFrame(() => setShown(true)));
-      return () => cancelAnimationFrame(raf);
+      return afterPaint(() => setShown(true));
     }
     setShown(false);
     const timer = window.setTimeout(() => setRendered(false), 320);
@@ -155,7 +159,7 @@ export default function ChapterSheet({
           stays undimmed. Clicking it closes the sheet. */}
       <button
         type="button"
-        aria-label="Close list"
+        aria-label={t('sheet.closeList')}
         onClick={onClose}
         className="absolute inset-0 bg-black/25 transition-opacity duration-300"
         style={{ opacity: shown ? 1 : 0 }}
@@ -165,7 +169,12 @@ export default function ChapterSheet({
         role="dialog"
         aria-label={t('rb.list.juzSurahLists')}
         className="absolute inset-x-0 bottom-0 flex flex-col rounded-t-[24px] bg-white shadow-2xl transition-transform duration-300 ease-out"
-        style={{ top: 76, transform: shown ? 'translateY(0)' : 'translateY(100%)' }}
+        style={{
+          // v1.8 (item 2): the reader header now clears the status
+          // bar, so it ends lower — the sheet must start below it.
+          top: 'calc(76px + env(safe-area-inset-top, 0px))',
+          transform: shown ? 'translateY(0)' : 'translateY(100%)',
+        }}
       >
         {/* Drag handle */}
         <div className="mx-auto mt-3 h-1.5 w-10 shrink-0 rounded-full bg-[#D1D5DB]" />
@@ -177,7 +186,7 @@ export default function ChapterSheet({
           </p>
           <Link
             prefetch={false}
-            href={`/hifz/mushaf/${recentlyReadPage}`}
+            href={`/hifz/mushaf?page=${recentlyReadPage}`}
             onClick={(e) => keepInReader(e, () => onSelectSurah(recentlyRead.id))}
             className="mt-2 flex w-full items-stretch overflow-hidden rounded-xl border border-[#A7E8C8] bg-white text-left shadow-sm"
           >
@@ -193,7 +202,7 @@ export default function ChapterSheet({
                   {recentlyRead.name}
                 </span>
                 <span className="block text-[10px] leading-tight" style={{ color: MUTED }}>
-                  PG. {recentlyReadPage}
+                  {t('list.pg').replace('{n}', String(recentlyReadPage))}
                 </span>
               </span>
             </span>
@@ -246,7 +255,7 @@ export default function ChapterSheet({
           <button
             type="button"
             onClick={() => setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}
-            aria-label={sortDir === 'asc' ? 'Sort descending' : 'Sort ascending'}
+            aria-label={sortDir === 'asc' ? t('sheet.sortDesc') : t('sheet.sortAsc')}
             className="flex items-start gap-1.5 text-left"
           >
             <IconSort />
@@ -272,7 +281,7 @@ export default function ChapterSheet({
         {/* List: Juz (30 rows), Surah (114 rows, plain order) or
             Bookmarks. */}
         <div className="relative mt-3 min-h-0 flex-1">
-          <div className="h-full overflow-y-auto overscroll-contain">
+          <div className="safe-pb-8 h-full overflow-y-auto overscroll-contain">
             {tab === 'juz' ? (
               /* Juz: the 30 Juz. Tapping one jumps to its first
                  page (juzFirstPageForEdition) — a Juz is tappable even when
@@ -285,7 +294,7 @@ export default function ChapterSheet({
                     <li key={j} style={{ backgroundColor: 'var(--reader-card)' }}>
                       <Link
                         prefetch={false}
-                        href={`/hifz/mushaf/${page}`}
+                        href={`/hifz/mushaf?page=${page}`}
                         onClick={(e) => keepInReader(e, () => onSelectPage(page, j))}
                         className="flex w-full items-center gap-3 px-5 py-2 text-left"
                       >
@@ -317,25 +326,25 @@ export default function ChapterSheet({
                  to its surah's first page. */
               bookmarks.length === 0 ? (
                 <p className="px-5 py-6 text-[14px] leading-snug" style={{ color: MUTED }}>
-                  No bookmarks yet — tap the bookmark icon in the reader to save a page.
+                  {t('chapter.noBookmarks')}
                 </p>
               ) : (
                 <ul>
                   {bookmarks.map((b, i) => {
                     const isPage = b.kind === 'page';
                     const surah = getSurahById(b.surahNumber ?? 1);
-                    const page = isPage ? b.page ?? 1 : surahFirstPageForEdition(edition)[b.surahNumber ?? 1] ?? 1;
+                    const page = isPage ? convertEditionPage(normalizeMushafEditionId(b.edition) ?? 'madani-1405', b.page ?? 1, edition) : surahFirstPageForEdition(edition)[b.surahNumber ?? 1] ?? 1;
                     const label = isPage
-                      ? `Page ${b.page}`
+                      ? t('chapter.pageN').replace('{n}', String(b.page))
                       : `${b.surahName ?? surah?.name ?? 'Surah'} ${b.verseNumber}`;
                     const sub = isPage
-                      ? b.note ?? 'Mushaf page'
-                      : `Opens at the start of ${b.surahName ?? surah?.name ?? 'the surah'} · Page ${page}`;
+                      ? b.note ?? t('chapter.mushafPage')
+                      : t('chapter.opensAtStart').replace('{name}', b.surahName ?? surah?.name ?? t('chapter.theSurah')).replace('{page}', String(page));
                     return (
                       <li key={`${b.kind}-${i}`} style={{ backgroundColor: 'var(--reader-card)' }}>
                         <Link
                           prefetch={false}
-                          href={`/hifz/mushaf/${page}`}
+                          href={`/hifz/mushaf?page=${page}`}
                           onClick={(e) => keepInReader(e, () => onSelectPage(page))}
                           className="flex w-full items-center gap-3 px-5 py-2 text-left"
                         >
@@ -367,7 +376,7 @@ export default function ChapterSheet({
                   >
                     <Link
                       prefetch={false}
-                      href={`/hifz/mushaf/${surahFirstPageForEdition(edition)[s.id] ?? 1}`}
+                      href={`/hifz/mushaf?page=${surahFirstPageForEdition(edition)[s.id] ?? 1}`}
                       onClick={(e) => keepInReader(e, () => onSelectSurah(s.id))}
                       className="flex w-full items-center gap-3 px-5 py-[3px] text-left"
                     >

@@ -24,9 +24,9 @@ export default function SettingsHeader({ title, backHref }: { title?: string; ba
   const label = title ?? t('set.title');
   // No backHref = the main Settings page: back goes to the Features menu.
   return (
-    <div className="flex items-center justify-between">
+    <div className="flex items-center gap-3">
       <BackToReader href={backHref} />
-      <h1 className="text-xl font-bold text-[#111827]">{label}</h1>
+      <h1 className="text-xl font-semibold text-ink">{label}</h1>
     </div>
   );
 }

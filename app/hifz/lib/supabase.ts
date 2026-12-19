@@ -23,6 +23,7 @@
 // pasted into chat or committed to the repo.
 
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { t as translate } from './i18n';
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL ?? '';
 const SUPABASE_ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? '';
@@ -66,13 +67,13 @@ export type AuthResult =
   | { ok: false; error: string };
 
 function friendlyError(message: string): string {
-  if (/invalid login credentials/i.test(message)) return 'Email or password did not match. Try again, or use “Email me a sign-in link” below.';
-  if (/user already registered|already registered/i.test(message)) return 'An account with this email already exists. Sign in instead — your progress on this device will be merged in, never deleted.';
-  if (/password.*at least|password should/i.test(message)) return 'Use a password of at least 6 characters.';
-  if (/invalid email/i.test(message)) return 'That email address does not look right.';
-  if (/email.*rate|rate limit/i.test(message)) return 'Too many emails sent just now. Wait a little while and try again.';
-  if (/network|fetch failed/i.test(message)) return 'Could not reach the server. Check your connection and try again.';
-  return message || 'Something went wrong. Try again.';
+  if (/invalid login credentials/i.test(message)) return translate('auth.badCredentials');
+  if (/user already registered|already registered/i.test(message)) return translate('auth.alreadyRegistered');
+  if (/password.*at least|password should/i.test(message)) return translate('auth.passwordShort');
+  if (/invalid email/i.test(message)) return translate('auth.badEmail');
+  if (/email.*rate|rate limit/i.test(message)) return translate('auth.rateLimit');
+  if (/network|fetch failed/i.test(message)) return translate('auth.network');
+  return message || translate('auth.generic');
 }
 
 /** Create an account with email + password. On success the caller must
@@ -80,7 +81,7 @@ function friendlyError(message: string): string {
  *  snapshot is uploaded only AFTER the account exists, never before. */
 export async function signUpWithPassword(email: string, password: string): Promise<AuthResult> {
   const sb = getSupabase();
-  if (!sb) return { ok: false, error: 'Cloud backup is not set up yet.' };
+  if (!sb) return { ok: false, error: translate('auth.notSetUp') };
   const { data, error } = await sb.auth.signUp({
     email: email.trim(),
     password,
@@ -94,7 +95,7 @@ export async function signUpWithPassword(email: string, password: string): Promi
 /** Sign in with email + password. */
 export async function signInWithPassword(email: string, password: string): Promise<AuthResult> {
   const sb = getSupabase();
-  if (!sb) return { ok: false, error: 'Cloud backup is not set up yet.' };
+  if (!sb) return { ok: false, error: translate('auth.notSetUp') };
   const { error } = await sb.auth.signInWithPassword({ email: email.trim(), password });
   if (error) return { ok: false, error: friendlyError(error.message) };
   return { ok: true };
@@ -104,7 +105,7 @@ export async function signInWithPassword(email: string, password: string): Promi
  *  existing accounts; the callback route completes the session. */
 export async function signInWithMagicLink(email: string): Promise<AuthResult> {
   const sb = getSupabase();
-  if (!sb) return { ok: false, error: 'Cloud backup is not set up yet.' };
+  if (!sb) return { ok: false, error: translate('auth.notSetUp') };
   const { error } = await sb.auth.signInWithOtp({
     email: email.trim(),
     options: { emailRedirectTo: `${window.location.origin}/auth/callback` },
@@ -124,15 +125,15 @@ export async function signOut(): Promise<void> {
  *  ON DELETE CASCADE). The caller wipes the local copy separately. */
 export async function requestAccountDeletion(): Promise<AuthResult> {
   const sb = getSupabase();
-  if (!sb) return { ok: false, error: 'Cloud backup is not set up yet.' };
+  if (!sb) return { ok: false, error: translate('auth.notSetUp') };
   const { data: { session } } = await sb.auth.getSession();
-  if (!session) return { ok: false, error: 'You are not signed in.' };
-  const res = await fetch('/api/account/delete', {
+  if (!session) return { ok: false, error: translate('auth.notSignedIn') };
+  const res = await fetch('https://www.iloveislam.life/api/account/delete', {
     method: 'POST',
     headers: { Authorization: `Bearer ${session.access_token}` },
   });
   if (!res.ok) {
-    let detail = 'Account deletion failed.';
+    let detail = translate('auth.deleteFailed');
     try {
       const body = (await res.json()) as { error?: string };
       if (body.error) detail = body.error;

@@ -23,6 +23,7 @@
  */
 
 import { CLIP_PEAK_DBFS, NOISY_FLOOR_DBFS } from './mic-monitor';
+import { t as translate, formatNumber, getUiLocale } from './i18n';
 
 /** Digital silence: a peak at or below this means no sound reached the app. */
 export const QUALITY_SILENT_PEAK_DBFS = -110;
@@ -62,65 +63,66 @@ export interface QualityCheckInput {
 export function qualityChecks(input: QualityCheckInput): QualityCheck[] {
   const { framesSeen, peakDb, clipFrames, floorDb, sampleRate, trackSampleRate, engineTested, engineLocked, engineWordsFollowed } = input;
   const tested = framesSeen > 0;
+  const locale = getUiLocale();
   const sampleRateDetail =
     sampleRate === null
-      ? 'Not measured yet — run the microphone test.'
+      ? translate('qual.notMeasured')
       : trackSampleRate !== null && trackSampleRate !== sampleRate
-        ? `${sampleRate} Hz (microphone reports ${trackSampleRate} Hz)`
-        : `${sampleRate} Hz`;
+        ? translate('qual.rateReports').replace('{rate}', formatNumber(sampleRate, locale)).replace('{track}', formatNumber(trackSampleRate, locale))
+        : translate('qual.rate').replace('{rate}', formatNumber(sampleRate, locale));
   return [
     {
       id: 'level',
-      label: 'Live level',
+      label: translate('qual.level'),
       status: !tested ? 'not-tested' : peakDb <= QUALITY_SILENT_PEAK_DBFS ? 'check' : 'pass',
       detail: !tested
-        ? 'Not measured yet — run the microphone test and speak.'
+        ? translate('qual.notMeasuredSpeak')
         : peakDb <= QUALITY_SILENT_PEAK_DBFS
-          ? 'The microphone is open but silent — check it is not muted or covered, then try again.'
-          : `Peak ${peakDb.toFixed(0)} dBFS over ${framesSeen} frames — the microphone is hearing sound.`,
+          ? translate('qual.silent')
+          : translate('qual.peak').replace('{peak}', peakDb.toFixed(0)).replace('{frames}', formatNumber(framesSeen, locale)),
     },
     {
       id: 'clipping',
-      label: 'Clipping',
+      label: translate('qual.clipping'),
       status: !tested ? 'not-tested' : clipFrames > 0 ? 'check' : 'pass',
       detail: !tested
-        ? 'Not measured yet — run the microphone test and speak.'
+        ? translate('qual.notMeasuredSpeak')
         : clipFrames > 0
-          ? `${clipFrames} frame${clipFrames === 1 ? '' : 's'} hit ${CLIP_PEAK_DBFS} dBFS — move the phone a little further away.`
-          : 'No clipping heard — the loudest sounds stayed below the clipping line.',
+          ? translate('qual.clipFrames').replace('{n}', formatNumber(clipFrames, locale)).replace('{clip}', String(CLIP_PEAK_DBFS))
+          : translate('qual.noClipping'),
     },
     {
       id: 'noise-floor',
-      label: 'Background noise',
+      label: translate('qual.noise'),
       status: floorDb === null ? 'not-tested' : floorDb > NOISY_FLOOR_DBFS ? 'check' : 'pass',
       detail:
         floorDb === null
-          ? 'Not measured yet — run the microphone test in the room you recite in.'
+          ? translate('qual.notMeasuredRoom')
           : floorDb > NOISY_FLOOR_DBFS
-            ? `Room noise floor ${floorDb.toFixed(1)} dBFS — a quieter room will help the checker follow you.`
-            : `Room noise floor ${floorDb.toFixed(1)} dBFS — quiet enough for the checker.`,
+            ? translate('qual.noisyRoom').replace('{floor}', floorDb.toFixed(1))
+            : translate('qual.quietRoom').replace('{floor}', floorDb.toFixed(1)),
     },
     {
       id: 'sample-rate',
-      label: 'Sample rate',
+      label: translate('qual.sampleRate'),
       status:
         sampleRate === null ? 'not-tested' : STANDARD_SAMPLE_RATES.includes(sampleRate) ? 'pass' : 'check',
       detail:
         sampleRate === null
-          ? 'Not measured yet — run the microphone test.'
+          ? translate('qual.notMeasured')
           : STANDARD_SAMPLE_RATES.includes(sampleRate)
-            ? `${sampleRateDetail} — a standard rate, the checker can use it.`
-            : `${sampleRateDetail} — an unusual rate for a phone microphone; if recognition struggles, try another input.`,
+            ? translate('qual.standardRate').replace('{detail}', sampleRateDetail)
+            : translate('qual.unusualRate').replace('{detail}', sampleRateDetail),
     },
     {
       id: 'bismillah-lock',
-      label: 'Say “Bismillah” — engine lock',
+      label: translate('qual.bismillah'),
       status: !engineTested ? 'not-tested' : engineLocked ? 'pass' : 'check',
       detail: !engineTested
-        ? 'Not tested yet — load the engine and recite Al-Fatihah 1:1 in the test below.'
+        ? translate('qual.notTestedEngine')
         : engineLocked
-          ? `The engine locked onto the words (${engineWordsFollowed} word${engineWordsFollowed === 1 ? '' : 's'} followed) — recognition works on this device.`
-          : 'The engine heard sound but did not lock onto the words — try again, a little louder and slower.',
+          ? translate('qual.locked').replace('{n}', formatNumber(engineWordsFollowed, locale))
+          : translate('qual.noLock'),
     },
   ];
 }

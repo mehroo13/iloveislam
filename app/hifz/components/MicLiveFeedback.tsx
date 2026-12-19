@@ -26,11 +26,12 @@
 
 import { useEffect, useRef, useState, type RefObject } from 'react';
 import {
-  LEVEL_WARNING_COPY,
+  levelWarningCopy,
   LevelWarnings,
   type LevelWarning,
   type MicMonitor,
 } from '../lib/mic-monitor';
+import { useT } from '../lib/i18n';
 
 /** Columns of waveform history kept (~3 s at 60 fps). */
 const MAX_COLUMNS = 180;
@@ -58,6 +59,7 @@ export default function MicLiveFeedback({
    *  runs and feeds the bar from the same monitor. */
   compact?: boolean;
 }) {
+  const t = useT();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const barRef = useRef<HTMLDivElement | null>(null);
   const barFillRef = useRef<HTMLDivElement | null>(null);
@@ -178,18 +180,18 @@ export default function MicLiveFeedback({
     <div className="w-full max-w-[390px]">
       <canvas
         ref={canvasRef}
-        aria-label={paused ? 'Paused waveform' : 'Live microphone waveform'}
+        aria-label={paused ? t('mic.pausedWaveform') : t('mic.liveWaveform')}
         className="h-9 w-full rounded-lg border border-[#E5E7EB] bg-white"
       />
       <div ref={barRef} className="mt-1 h-1 overflow-hidden rounded-full bg-[#E5E7EB]" aria-hidden="true">
         <div ref={barFillRef} className="h-full rounded-full bg-[#1C2420]" style={{ width: '0%' }} />
       </div>
       <p role="status" className="mt-0.5 text-center text-xs text-[#5b6b62]">
-        {paused ? 'Paused — tap Resume to continue' : 'Live mic level'}
+        {paused ? t('mic.pausedResume') : t('mic.liveLevel')}
       </p>
       {warnings.map((w) => (
         <p key={w} role="alert" className="mt-0.5 text-center text-xs font-semibold text-[#1C2420]">
-          {LEVEL_WARNING_COPY[w]}
+          {levelWarningCopy(w)}
         </p>
       ))}
     </div>

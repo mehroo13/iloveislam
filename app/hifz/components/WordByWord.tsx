@@ -13,7 +13,7 @@
 // in here expecting it to change the voice.
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { API, AUDIO_BASE } from '../../quran/lib';
 import { pairWordRows } from '../lib/fetch';
 import { useT } from '../lib/i18n';
@@ -38,6 +38,9 @@ export default function WordByWord({
   const [words, setWords] = useState<WordRow[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [playing, setPlaying] = useState<number | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  // v1.24: stop word audio on unmount; a new tap stops the old clip.
+  useEffect(() => () => { audioRef.current?.pause(); }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -98,12 +101,14 @@ export default function WordByWord({
                 type="button"
                 aria-label={`${t('wbw.hearIt')} — ${w.transliteration || w.arabic}`}
                 onClick={() => {
+                  audioRef.current?.pause();
                   const audio = new Audio(`${AUDIO_BASE}${w.audioUrl}`);
+                  audioRef.current = audio;
                   setPlaying(i);
-                  audio.play().catch(() => setPlaying(null));
-                  audio.addEventListener('ended', () => setPlaying(null), { once: true });
+                  audio.play().catch(() => { if (audioRef.current === audio) setPlaying(null); });
+                  audio.addEventListener('ended', () => { if (audioRef.current === audio) setPlaying(null); }, { once: true });
                 }}
-                className="mt-1 rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-[#1FA36B] hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1FA36B]"
+                className="mt-1 rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-[#15803D] hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
               >
                 {playing === i ? t('wbw.playing') : t('wbw.hearIt')}
               </button>

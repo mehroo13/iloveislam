@@ -1,8 +1,9 @@
 // app/hifz/test/page.tsx — Test Mode (spec §15.1).
 import type { Metadata } from 'next';
 import TestClient from '../components/TestClient';
-import { Breadcrumb, Attribution, BackToReader } from '../components/HifzShared';
+import { Breadcrumb, BackToReader } from '../components/HifzShared';
 import { SITE_URL } from '../lib/fetch';
+import PageHeader from '../components/PageHeader';
 
 export const metadata: Metadata = {
   title: 'Test Mode — Exam-Style Recall Test | I Love Islam',
@@ -14,7 +15,7 @@ export const metadata: Metadata = {
 
 export default function TestPage() {
   return (
-    <main className="mx-auto max-w-3xl px-4 pb-16 pt-6 sm:pt-8">
+    <main className="mx-auto max-w-3xl safe-page-pt-6 safe-pb-16 safe-px-5 px-5">
       <Breadcrumb
         items={[
           { label: 'Home', href: '/' },
@@ -23,18 +24,10 @@ export default function TestPage() {
         ]}
       />
       <BackToReader />
-      <header className="mt-4">
-        <h1 className="text-3xl font-bold tracking-tight text-[#102E26] sm:text-4xl">Test Mode</h1>
-        <p className="mt-2 text-sm leading-relaxed text-[#5b6b62] sm:text-base">
-          Random ayahs, no cue, no peeking without cost. A reveal counts as a miss, like
-          a peek in the coach — this is your exam, free and unlimited. The coach checks words, not tajweed; a teacher is still needed for
-          tajweed.
-        </p>
-      </header>
+      <PageHeader titleKey="page.test.title" introKey="page.test.intro" />
       <div className="mt-6">
         <TestClient />
       </div>
-      <Attribution reciterName="Mishary Alafasy" />
     </main>
   );
 }

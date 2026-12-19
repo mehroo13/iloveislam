@@ -22,7 +22,7 @@ import {
 
 const TITLE = 'Quran Recitation Checker — AI Word-by-Word Feedback';
 const DESCRIPTION =
-  'How the free Quran recitation checker works: recite aloud and the AI coach checks every word as you say it, and shows mistakes word by word. Word accuracy only — it does not judge tajweed.';
+  'How the Quran recitation checker works: recite aloud and the AI coach checks every word as you say it, and shows mistakes word by word. Word accuracy only — it does not judge tajweed.';
 
 export const metadata: Metadata = {
   title: `${TITLE} | I Love Islam`,
@@ -53,8 +53,8 @@ export const metadata: Metadata = {
 
 const FAQS: Faq[] = [
   {
-    q: 'Is the Quran recitation checker free?',
-    a: 'Yes. The recitation checker is free, with no sign-up and no payment. Open the coach, pick a passage, and recite aloud — the feedback is instant.',
+    q: 'How do I use the Quran recitation checker?',
+    a: 'Open the coach, pick a passage, and recite aloud — the feedback is instant.',
   },
   {
     q: 'Does the recitation checker check tajweed?',
@@ -115,7 +115,7 @@ export default function QuranRecitationCheckerGuide() {
           <p className="text-sm leading-relaxed text-[#6B7280]">
             A Quran recitation checker listens while you recite and tells you, word by word,
             whether you said the verse correctly. On this site the checker is the AI coach:
-            free, in your browser, with no sign-up. You recite aloud, and it shows you
+            in your browser. You recite aloud, and it shows you
             straight away which words were right and which were skipped or wrong — so you can
             fix mistakes at once instead of practising them into habit.
           </p>
@@ -123,7 +123,7 @@ export default function QuranRecitationCheckerGuide() {
 
         <GuideImage
           src="/optimized/og-image.webp"
-          alt="I Love Islam — the free Quran recitation checker with word-by-word feedback."
+          alt="I Love Islam — the Quran recitation checker with word-by-word feedback."
         />
 
         <div className={card}>

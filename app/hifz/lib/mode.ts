@@ -65,12 +65,12 @@ export const MODE_LABELS: Record<HifzMode, string> = {
 };
 
 /** Short one-line description per mode, shown in the switcher panel. */
-export const MODE_DESCRIPTIONS: Record<HifzMode, string> = {
-  reading: 'Read the surah with translation and tafsir.',
-  recite: 'Recite into the mic — the coach follows you word by word.',
-  listen: 'Play the reciter, ayah by ayah, with repeat and speed.',
-  memorise: 'Hide the words and recite from memory, peeking when stuck.',
-  test: 'A teacher-style test from your memorised range.',
+export const MODE_DESCRIPTION_KEYS: Record<HifzMode, string> = {
+  reading: 'mode.desc.reading',
+  recite: 'mode.desc.recite',
+  listen: 'mode.desc.listen',
+  memorise: 'mode.desc.memorise',
+  test: 'mode.desc.test',
 };
 
 export function loadMode(): HifzMode {

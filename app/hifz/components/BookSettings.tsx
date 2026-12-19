@@ -3,43 +3,38 @@
 // reference screenshots, our own wording and branding — no copied logo,
 // name or text).
 //
-// THE TWO CHOICES: the same Quran in Uthmani script (the 604-page
-// Madani layout, "Madani Mushaf") or in Indo-Pak lettering (the
-// 610-page Indo-Pak print layout, "Indo-Pak Script"). The four
-// editions (1405/1421/1441/Indo-Pak) live in the Mushaf Type screen
-// (lib/mushaf-edition.ts); this picker only chooses the script, and
-// the edition is derived from it (see editionFromSettings).
+// THE TWO CHOICES: script family only — Madani (Uthmani) or
+// Indo-Pak (Nastaleeq). The six real editions (Madani
+// 1405/1421/1441, Indo-Pak Qudratullah 15, Taj 13/16) live in the
+// Mushaf Type screen (lib/mushaf-edition.ts). v1.24: choosing a
+// family never overrides a specific edition already chosen in
+// that family; switching family lands on its 15-line print.
 //
-// The preview on each card is a real mini mushaf page: the first lines
-// of mushaf page 1 (Al-Fatihah) fetched from Quran.com, grouped by
-// Quran.com's canonical line_number, with the same tajweed-colour
-// heuristic (SharedSheets.tajweedClass) and rosette ayah-end markers
-// as the real reader (MushafPageFrame) — never placeholder text, and
-// no gold frame: the card is a plain white page, like the reference.
+// The preview on each card is the real printed page 1 through the
+// v1.15 fixed-layout engine, scaled as a whole to the card — never
+// placeholder text, and no gold frame: the card is a plain white
+// page, like the reference.
 // Used both as onboarding step 4 and standalone at /hifz/setup (where
 // Continue returns to Settings).
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { BISMILLAH } from '../../quran/lib';
-import { getSurahById } from '../surahs';
-import {
-  cleanMushafIndopak,
-  cleanMushafUthmani,
-  fetchMushafPage,
-  isPauseMarkOnly,
-  type MushafVerse,
-} from '../lib/fetch';
+import { fetchMushafPage, type MushafVerse } from '../lib/fetch';
 import { getScriptPref, setScriptPref, type QuranScript } from '../lib/script';
 import { loadSettings, saveSettings } from '../progress';
 import { useT } from '../lib/i18n';
-import { tajweedClass } from './SharedSheets';
+import MushafFixedPage, { ScaledFixedPage } from './MushafFixedPage';
+import { mushafDesignSpec, mushafDesignSpecFor } from '../lib/mushaf-fixed-layout';
+import { editionFromSettings, linesPerPageForEdition, scriptForEdition, type MushafEditionId } from '../lib/mushaf-edition';
 
 interface Edition {
   id: QuranScript;
   name: string;
   description: string;
+  /** Real page count of this script's 15-line print. */
+  pages: number;
 }
 
 const EDITIONS: Edition[] = [
@@ -47,179 +42,69 @@ const EDITIONS: Edition[] = [
     id: 'uthmani',
     name: 'Madani Mushaf',
     description: 'rb.book.edUthmaniDesc',
+    pages: 604,
   },
   {
     id: 'indopak',
     name: 'Indo-Pak Script',
     description: 'rb.book.edIndopakDesc',
+    pages: 610,
   },
 ];
 
-/** One word of a preview line: text plus whether it is an ayah-end
- *  marker (rendered as a rosette, like the reader). */
-interface PreviewWord {
-  text: string;
-  isEnd: boolean;
-}
-
-/** First lines of mushaf page 1, cleaned for the given script, kept as
- *  per-word runs grouped by Quran.com's canonical line_number — no line
- *  break is ever invented, mirroring MushafPageFrame. Words that share
- *  a tajweed colour stay in one text run so the line justifies with
- *  kashida stretching, not wide word gaps (same reason as the reader). */
-function previewLines(verses: MushafVerse[], script: QuranScript): PreviewWord[][] {
-  const byLine = new Map<number, PreviewWord[]>();
-  for (const v of verses) {
-    for (const w of v.words ?? []) {
-      const raw = script === 'uthmani' ? w.text_uthmani : w.text_indopak ?? w.text_uthmani;
-      const text = script === 'uthmani' ? cleanMushafUthmani(raw) : cleanMushafIndopak(raw);
-      if (!text) continue;
-      const arr = byLine.get(w.line_number) ?? [];
-      // Pause marks ride on the previous word, as on the printed page.
-      if (w.char_type_name !== 'end' && isPauseMarkOnly(text) && arr.length > 0) {
-        arr[arr.length - 1].text += text;
-      } else {
-        arr.push({ text, isEnd: w.char_type_name === 'end' });
-      }
-      byLine.set(w.line_number, arr);
-    }
-  }
-  return [...byLine.keys()]
-    .sort((a, b) => a - b)
-    .slice(0, 8)
-    .map((n) => byLine.get(n)!);
-}
-
-/** One preview line: runs of words sharing a tajweed colour joined
- *  into single text nodes, ayah-end markers as rosettes. */
-function PreviewLine({
-  words,
-  fontClass,
-  tajweedOn,
-}: {
-  words: PreviewWord[];
-  fontClass: string;
-  tajweedOn: boolean;
-}) {
-  // Full lines justify like the printed mushaf; short lines centre
-  // instead of stretching (text-align-last trap).
-  const wordCount = words.filter((w) => !w.isEnd).length;
-  const justify = wordCount >= 5;
-  const nodes: React.ReactNode[] = [];
-  let run: { text: string; cls: string }[] = [];
-  const flush = () => {
-    if (run.length === 0) return;
-    const text = run.map((s) => s.text).join(' ');
-    const cls = run[0].cls;
-    nodes.push(
-      cls ? (
-        <span key={nodes.length} className={cls}>
-          {text}
-        </span>
-      ) : (
-        text
-      ),
-    );
-    run = [];
-  };
-  words.forEach((w, i) => {
-    if (w.isEnd) {
-      flush();
-      nodes.push(
-        <span
-          key={`e-${i}`}
-          className="mx-0.5 inline-flex h-5 w-5 items-center justify-center rounded-full border border-[#1FA36B] align-middle text-[11px] font-bold leading-none text-[#1FA36B]"
-        >
-          {w.text}
-        </span>,
-      );
-      return;
-    }
-    const cls = tajweedOn ? tajweedClass(w.text) : '';
-    // Colour change splits the run; the space between runs is its own
-    // text node, and words inside a run join with spaces.
-    if (run.length > 0 && run[0].cls !== cls) {
-      flush();
-      nodes.push(' ');
-    }
-    run.push({ text: w.text, cls });
-  });
-  flush();
-  return (
-    <p
-      className={`${fontClass} text-[15px] leading-[2.1] text-[#111827] ${
-        justify ? 'mushaf-line' : 'text-center'
-      }`}
-    >
-      {nodes}
-    </p>
-  );
-}
-
-/** Mini mushaf-page preview: a black double-ruled surah header (our
- *  own plain frame — no gold, no yellow) + the first lines of page 1
- *  in the edition's own script, with tajweed colours and rosette ayah
- *  markers exactly as the reader shows them. While the page loads,
- *  skeleton bars; if the fetch fails, the Bismillah (real text)
+/** Edition preview (v1.15): the FULL printed page through the
+ *  fixed-layout engine, scaled as a whole to the card. While the page
+ *  loads, skeleton bars; if the fetch fails, the Bismillah (real text)
  *  instead of a blank or invented preview. Exported for the Mushaf
- *  Type screen (fourth refinement), which shows the same real
- *  previews for its four options. */
+ *  Type screen, which shows the same real previews for its options. */
 export function EditionPreview({
   script,
+  edition,
+  page = 1,
   verses,
   failed,
   tajweedOn,
 }: {
   script: QuranScript;
+  /** Exact print when known (Mushaf Type cards); Book Settings cards
+   *  know only the script and use its 15-line geometry. */
+  edition?: MushafEditionId;
+  page?: number;
   verses: MushafVerse[] | null;
   failed: boolean;
   tajweedOn: boolean;
 }) {
-  const lines = useMemo(() => (verses ? previewLines(verses, script) : []), [verses, script]);
-  /* The surah header shows only when the previewed page STARTS a
-   * surah (its first verse is ayah 1) — a mid-surah page has no
-   * header on the printed page. The old code always showed
-   * Al-Fatihah, which was only right for the page-1 preview. */
-  const firstVerse = verses?.[0];
-  const headerSurah =
-    firstVerse && firstVerse.verse_key.endsWith(':1')
-      ? getSurahById(Number(firstVerse.verse_key.split(':')[0]))
-      : null;
-  const fontClass = script === 'uthmani' ? 'font-quran-madani' : 'font-quran';
+  const spec = edition ? mushafDesignSpec(edition) : mushafDesignSpecFor(script, 15);
+  const fontClass = script === 'uthmani' ? 'font-mushaf-madani' : 'font-mushaf-indopak';
+  if (verses === null && !failed) {
+    return (
+      <div className="space-y-2 bg-white px-2 py-3" aria-hidden="true" data-edition-preview>
+        {[0, 1, 2, 3, 4, 5].map((i) => (
+          <div key={i} className="h-4 rounded bg-[#EFEFEF]" />
+        ))}
+      </div>
+    );
+  }
+  if (failed || !verses || verses.length === 0) {
+    return (
+      <div dir="rtl" lang="ar" translate="no" className="bg-white px-2 py-6 text-center" data-edition-preview>
+        <p className={`${fontClass} text-[22px] leading-relaxed text-[#111827]`}>{BISMILLAH}</p>
+      </div>
+    );
+  }
+  // v1.15: the FULL printed page through the fixed-layout engine,
+  // scaled as a whole to the card — never the first 8 lines re-wrapped
+  // at container width.
   return (
-    <div dir="rtl" lang="ar" translate="no" className="bg-white px-1 py-2">
-      {/* Plain black double-ruled surah header, as on a printed page
-          — only when this page starts a surah. */}
-      {headerSurah && (
-        <div className="relative border-2 border-[#111827] px-1.5 py-1 text-center">
-          <span aria-hidden="true" className="absolute -left-1 -top-1 h-2 w-2 rotate-45 border border-[#111827] bg-white" />
-          <span aria-hidden="true" className="absolute -right-1 -top-1 h-2 w-2 rotate-45 border border-[#111827] bg-white" />
-          <span aria-hidden="true" className="absolute -bottom-1 -left-1 h-2 w-2 rotate-45 border border-[#111827] bg-white" />
-          <span aria-hidden="true" className="absolute -bottom-1 -right-1 h-2 w-2 rotate-45 border border-[#111827] bg-white" />
-          <div className="border border-[#111827]/50 px-2 py-1">
-            <p className={`${fontClass} text-lg leading-snug text-[#111827]`}>
-              {headerSurah.arabic}
-            </p>
-          </div>
-        </div>
-      )}
-      {verses === null && !failed ? (
-        <div className="mt-3 space-y-2" aria-hidden="true">
-          {[0, 1, 2, 3, 4, 5].map((i) => (
-            <div key={i} className="h-4 rounded bg-[#EFEFEF]" />
-          ))}
-        </div>
-      ) : failed ? (
-        <p className={`${fontClass} mt-2 text-center text-[15px] leading-[2.1] text-[#111827]`}>
-          {BISMILLAH}
-        </p>
-      ) : (
-        <div className="mt-1">
-          {lines.map((line, i) => (
-            <PreviewLine key={i} words={line} fontClass={fontClass} tajweedOn={tajweedOn} />
-          ))}
-        </div>
-      )}
+    <div className="bg-white" data-edition-preview>
+      <ScaledFixedPage spec={spec}>
+        <MushafFixedPage
+          page={page}
+          verses={verses}
+          spec={spec}
+          tajweedOn={tajweedOn}
+        />
+      </ScaledFixedPage>
     </div>
   );
 }
@@ -285,6 +170,21 @@ export default function BookSettings({
   const choose = (id: QuranScript) => {
     setScript(id);
     setScriptPref(id);
+    // v1.24 consolidation: this two-script picker must not override
+    // a specific edition chosen in Mushaf Type. Same family: keep
+    // the exact edition (1421/1441, Taj 13/16). Switching family:
+    // land on that family's 15-line print and clear any stale
+    // lines choice, so editionFromSettings cannot resurrect it.
+    try {
+      const settings = loadSettings();
+      const current = editionFromSettings(settings, getScriptPref());
+      if (scriptForEdition(current) !== id) {
+        const target: MushafEditionId = id === 'indopak' ? 'indopak' : 'madani-1405';
+        saveSettings({ ...settings, mushafEdition: target, mushafLinesPerPage: linesPerPageForEdition(target) });
+      }
+    } catch {
+      /* storage unavailable — script pref above still applies */
+    }
   };
 
   const toggleTajweed = (v: boolean) => {
@@ -337,7 +237,7 @@ export default function BookSettings({
                 {selected && (
                   <span
                     aria-hidden="true"
-                    className="absolute right-2 top-2 flex h-8 w-8 items-center justify-center rounded-full bg-[#57D798] text-white shadow ring-2 ring-white"
+                    className="absolute right-2 top-2 flex h-8 w-8 items-center justify-center rounded-full bg-[#57D798] text-[#102E26] shadow ring-2 ring-white"
                   >
                     <svg
                       viewBox="0 0 24 24"
@@ -355,7 +255,7 @@ export default function BookSettings({
               </div>
               <p className="mt-3 text-sm leading-relaxed text-[#6B7280]">{t(ed.description)}</p>
               <p className="mt-1.5 text-sm text-[#111827]">
-                <span className="font-bold">{t('rb.book.lines15')}</span> {t('rb.book.ofPages').replace('{n}', '604')}
+                <span className="font-bold">{t('rb.book.lines15')}</span> {t('rb.book.ofPages').replace('{n}', String(ed.pages))}
               </p>
             </article>
           );
@@ -366,7 +266,7 @@ export default function BookSettings({
           Label + toggle only, like the reference: no subtitle. */}
       <div className="mt-5 flex items-center justify-between gap-4 rounded-2xl border border-[#E8EAED] px-4 py-3">
         <div className="flex items-center gap-3">
-          <span aria-hidden="true" className="font-quran shrink-0 text-2xl leading-none text-[#1FA36B]">
+          <span aria-hidden="true" className="font-quran shrink-0 text-2xl leading-none text-[#15803D]">
             ج
           </span>
           <p className="text-sm font-semibold text-[#111827]">{t('rb.book.showTajweed')}</p>
@@ -377,28 +277,37 @@ export default function BookSettings({
           aria-checked={tajweed}
           aria-label={t('rb.book.showTajweed')}
           onClick={() => toggleTajweed(!tajweed)}
-          className={`relative h-7 w-12 shrink-0 rounded-full transition-colors ${
-            tajweed ? 'bg-[#57D798]' : 'bg-[#E8EAED]'
+          className={`ili-switch relative h-7 w-12 shrink-0 rounded-full transition-colors ${
+            tajweed ? 'bg-[#57D798]' : 'bg-[#72827a]'
           }`}
         >
           <span
-            className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all ${
+            className={`absolute top-0.5 h-6 w-6 rounded-full toggle-knob shadow transition-all ${
               tajweed ? 'start-[22px]' : 'start-0.5'
             }`}
           />
         </button>
       </div>
 
+      <details className="ili-colour-key" data-tajweed-guide>
+        <summary>{t('sheet.tajweedTitle')}</summary>
+        <p>{t('sheet.tajweedColoursNote')}</p>
+      </details>
+
       {continueHref ? (
         <Link
           href={continueHref}
-          className="mt-6 block w-full rounded-full bg-[#57D798] py-4 text-center text-lg font-bold text-white hover:brightness-105"
+          /* v1.7 (item 13b): this was white text on mint #57D798 —
+             1.81:1 in light mode (dark mode was already rescued by
+             the globals.css override). Dark text #102E26 on #57D798
+             is 8.04:1 in every theme. */
+          className="mt-6 block w-full rounded-full bg-[#57D798] py-4 text-center text-lg font-bold text-[#102E26] hover:brightness-105"
         >{t('common.continue')}</Link>
       ) : (
         <button
           type="button"
           onClick={() => onContinue?.()}
-          className="mt-6 w-full rounded-full bg-[#57D798] py-4 text-lg font-bold text-white hover:brightness-105"
+          className="mt-6 w-full rounded-full bg-[#57D798] py-4 text-lg font-bold text-[#102E26] hover:brightness-105"
         >{t('common.continue')}</button>
       )}
     </section>

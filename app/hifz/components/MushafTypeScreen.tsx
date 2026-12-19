@@ -30,26 +30,37 @@
 // the reader at once.
 'use client';
 
+import { afterPaint } from '../lib/after-paint';
 import { useEffect, useRef, useState } from 'react';
 import type { MushafVerse } from '../lib/fetch';
-import type { ReaderPageData } from '../lib/reader-page';
 import { MUSHAF_EDITIONS, type MushafEdition, type MushafEditionId } from '../lib/mushaf-edition';
 import { useT } from '../lib/i18n';
 import { EditionPreview } from './BookSettings';
+import MushafPacks from './MushafPacks';
+import { fetchReaderPageCached } from '../lib/reader-page-cache';
+/* v1.7 (item 38/G10): shared modal focus (trap + initial focus +
+   restoration). */
+import { useModalFocus } from './SharedSheets';
 
 function IconBack() {
   return (
-    <svg viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="#111827" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    /* v1.7 (item 13c): the stroke was hardcoded #111827, which on the
+       dark-mode button background #122019 is 1.05:1 — invisible.
+       currentColor inherits the button's ink (body colour, theme-aware
+       in every theme: #1C2420 on white, #E8F5EE on #122019). */
+    <svg viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M15 5l-7 7 7 7" />
     </svg>
   );
 }
 function IconInfo() {
   return (
-    <svg viewBox="0 0 24 24" className="h-5 w-5 shrink-0" fill="none" stroke="#9CA3AF" strokeWidth="2" aria-hidden="true">
+    /* v1.7 (item 13c): was hardcoded #9CA3AF (2.54:1 on white in
+       light mode). currentColor inherits the surrounding ink. */
+    <svg viewBox="0 0 24 24" className="h-5 w-5 shrink-0" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
       <circle cx="12" cy="12" r="9" />
       <path d="M12 11v5" strokeLinecap="round" />
-      <circle cx="12" cy="7.5" r="0.5" fill="#9CA3AF" />
+      <circle cx="12" cy="7.5" r="0.5" fill="currentColor" />
     </svg>
   );
 }
@@ -72,6 +83,10 @@ export default function MushafTypeScreen({
   const t = useT();
   const [rendered, setRendered] = useState(open);
   const [shown, setShown] = useState(false);
+  /* v1.7 (item 38/G10): focus trap + initial focus + restoration.
+     Called before the `if (!rendered) return null` below. */
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  useModalFocus(panelRef, open);
   /* One preview per edition: the edition's own page data on its
    * preview page (a page where the editions differ), fetched from
    * the edition-aware reader-page route. `failed` marks the
@@ -85,8 +100,7 @@ export default function MushafTypeScreen({
   useEffect(() => {
     if (open) {
       setRendered(true);
-      const raf = requestAnimationFrame(() => requestAnimationFrame(() => setShown(true)));
-      return () => cancelAnimationFrame(raf);
+      return afterPaint(() => setShown(true));
     }
     setShown(false);
     const timer = window.setTimeout(() => setRendered(false), 200);
@@ -98,11 +112,7 @@ export default function MushafTypeScreen({
     if (!open) return;
     let cancelled = false;
     for (const ed of MUSHAF_EDITIONS) {
-      void fetch(`/api/quran/reader-page/${ed.previewPage}?edition=${ed.id}`)
-        .then((res) => {
-          if (!res.ok) throw new Error(`preview ${ed.id}: ${res.status}`);
-          return res.json() as Promise<ReaderPageData>;
-        })
+      void fetchReaderPageCached(ed.previewPage, ed.id)
         .then((d) => {
           if (cancelled) return;
           if (d.verses.length > 0) {
@@ -132,6 +142,7 @@ export default function MushafTypeScreen({
 
   return (
     <div
+      ref={panelRef}
       data-mushaf-type-screen
       className="absolute inset-0 z-[70] flex flex-col transition-opacity duration-200"
       style={{ backgroundColor: 'var(--reader-bg)', opacity: shown ? 1 : 0 }}
@@ -139,19 +150,19 @@ export default function MushafTypeScreen({
       aria-label={t('rb.mushafType.title')}
     >
       {/* Header: back button + title, like the Settings screen. */}
-      <div className="flex items-center gap-3 px-4 pt-4">
+      <div className="safe-pt-4 safe-px-4 flex items-center gap-3 px-4">
         <button
           type="button"
           onClick={onClose}
           aria-label={t('rb.mushafType.back')}
-          className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white shadow-sm ring-1 ring-[#E8EAED]"
+          className="hit-48-40 flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white shadow-sm ring-1 ring-[#E8EAED]"
         >
           <IconBack />
         </button>
         <h1 className="text-[22px] font-bold leading-tight text-[#111827]">{t('rb.mushafType.title')}</h1>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-4 pb-8 pt-4">
+      <div className="safe-pb-8 flex-1 overflow-y-auto px-4 pt-4">
         {/* BOOK SETTINGS label + description (our own words). */}
         <div className="flex items-center gap-2">
           <p className="text-[15px] font-extrabold uppercase tracking-wide text-[#111827]">
@@ -196,6 +207,8 @@ export default function MushafTypeScreen({
                 >
                   <EditionPreview
                     script={ed.script}
+                    edition={ed.id}
+                    page={ed.previewPage}
                     verses={previews[ed.id] ?? null}
                     failed={failed[ed.id] ?? false}
                     tajweedOn={tajweedOn}
@@ -203,7 +216,7 @@ export default function MushafTypeScreen({
                   {selected && (
                     <span
                       aria-hidden="true"
-                      className="absolute right-2 top-2 flex h-8 w-8 items-center justify-center rounded-full bg-[#57D798] text-white shadow ring-2 ring-white"
+                      className="absolute right-2 top-2 flex h-8 w-8 items-center justify-center rounded-full bg-[#57D798] text-[#102E26] shadow ring-2 ring-white"
                     >
                       <svg
                         viewBox="0 0 24 24"
@@ -221,9 +234,7 @@ export default function MushafTypeScreen({
                 </div>
                 <p className="mt-3 text-sm leading-relaxed text-[#6B7280]">{t(ed.descKey)}</p>
                 <p className="mt-1.5 text-sm text-[#111827]">
-                  <span className="font-bold">
-                    {t('rb.mushafType.linesN').replace('{n}', String(ed.linesPerPage))}
-                  </span>{' '}
+                  <span className="font-bold">{t(ed.linesKey)}</span>{' '}
                   {t('rb.mushafType.ofPages').replace('{n}', String(ed.totalPages))}
                 </p>
               </article>
@@ -234,7 +245,7 @@ export default function MushafTypeScreen({
         {/* Show Tajweed Colors — the real `tajweedColors` setting. */}
         <div className="mt-5 flex items-center justify-between gap-4 rounded-2xl border border-[#E8EAED] bg-white px-4 py-3">
           <div className="flex items-center gap-3">
-            <span aria-hidden="true" className="font-quran shrink-0 text-2xl leading-none text-[#1FA36B]">
+            <span aria-hidden="true" className="font-quran shrink-0 text-2xl leading-none text-[#15803D]">
               ج
             </span>
             <p className="text-sm font-semibold text-[#111827]">{t('rb.book.showTajweed')}</p>
@@ -245,18 +256,19 @@ export default function MushafTypeScreen({
             aria-checked={tajweedOn}
             aria-label={t('rb.book.showTajweed')}
             onClick={() => onToggleTajweed(!tajweedOn)}
-            className={`relative h-7 w-12 shrink-0 rounded-full transition-colors ${
-              tajweedOn ? 'bg-[#57D798]' : 'bg-[#E8EAED]'
+            className={`ili-switch relative h-7 w-12 shrink-0 rounded-full transition-colors ${
+              tajweedOn ? 'bg-[#57D798]' : 'bg-[#72827a]'
             }`}
           >
             <span
-              className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all ${
+              className={`absolute top-0.5 h-6 w-6 rounded-full toggle-knob shadow transition-all ${
                 tajweedOn ? 'start-[22px]' : 'start-0.5'
               }`}
             />
           </button>
         </div>
         <p className="mt-2 text-xs leading-relaxed text-[#6B7280]">{t('rb.book.tajweedHint')}</p>
+        <MushafPacks />
       </div>
     </div>
   );

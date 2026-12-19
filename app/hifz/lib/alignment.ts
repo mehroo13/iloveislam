@@ -1,3 +1,4 @@
+import { t as translate, formatNumber, getUiLocale } from './i18n';
 /**
  * app/hifz/lib/alignment.ts — Normalisation + word alignment for recitation
  * feedback. Pure functions, no browser APIs: safe to import from client
@@ -343,9 +344,13 @@ export function alignRecitation(
  */
 export function summaryLine(result: AlignResult): string {
   const { correctCount, reachedCount, missedCount } = result;
-  if (reachedCount === 0) return 'No words were heard in that attempt.';
+  if (reachedCount === 0) return translate('align.noWords');
+  const locale = getUiLocale();
   const missedBit = missedCount > 0
-    ? ` — ${missedCount} ${missedCount === 1 ? 'word was' : 'words were'} not heard`
+    ? translate(missedCount === 1 ? 'align.missedOne' : 'align.missedMany').replace('{n}', formatNumber(missedCount, locale))
     : '';
-  return `You said ${correctCount} of ${reachedCount} words${missedBit}.`;
+  return translate('align.summary')
+    .replace('{correct}', formatNumber(correctCount, locale))
+    .replace('{reached}', formatNumber(reachedCount, locale))
+    .replace('{missed}', missedBit);
 }

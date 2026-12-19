@@ -16,7 +16,10 @@ import {
   type BookmarkEntry,
 } from '../lib/bookmarks';
 import { getSurahById } from '../surahs';
-import { useT } from '../lib/i18n';
+import { useT, localeTag } from '../lib/i18n';
+import { EmptyState } from './HifzShared';
+import { currentEdition, mushafHref } from './MushafDeepLink';
+import { normalizeMushafEditionId } from '../lib/mushaf-edition';
 
 export default function BookmarksClient() {
   const t = useT();
@@ -27,6 +30,7 @@ export default function BookmarksClient() {
   // recent first, max 5) and the last Mushaf page, both stored on device.
   const [recentSurahs, setRecentSurahs] = useState<{ id: number; at: number }[]>([]);
   const [mushafPage, setMushafPage] = useState<number | null>(null);
+  const [mushafEdition, setMushafEdition] = useState<ReturnType<typeof currentEdition>>('madani-1405');
 
   useEffect(() => {
     setBookmarks(loadBookmarks());
@@ -42,8 +46,8 @@ export default function BookmarksClient() {
       }
       const mp = localStorage.getItem('ili_mushaf_reader_pos_v1');
       if (mp) {
-        const parsed = JSON.parse(mp) as { page?: number };
-        if (typeof parsed.page === 'number') setMushafPage(parsed.page);
+        const parsed = JSON.parse(mp) as { page?: number; edition?: string };
+        if (typeof parsed.page === 'number') { setMushafPage(parsed.page); setMushafEdition(normalizeMushafEditionId(parsed.edition) ?? currentEdition()); }
       }
     } catch {
       /* ignore */
@@ -76,8 +80,10 @@ export default function BookmarksClient() {
 
   if (bookmarks === null) {
     return (
-      <div className="rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-sm">
-        <p className="text-sm text-[#5b6b62]">{t('bm.loading')}</p>
+      <div className="rounded-2xl border border-hairline bg-card p-5 shadow-card" aria-busy="true" aria-label={t('bm.loading')}>
+        <div className="skeleton-bar h-4 w-2/5 animate-pulse" />
+        <div className="skeleton-bar mt-3 h-4 w-4/5 animate-pulse" />
+        <div className="skeleton-bar mt-3 h-4 w-3/5 animate-pulse" />
       </div>
     );
   }
@@ -88,25 +94,13 @@ export default function BookmarksClient() {
 
   if (bookmarks.length === 0 && !hasRecent) {
     return (
-      <div className="rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-sm sm:p-6">
-        <p className="text-sm leading-relaxed text-[#5b6b62]">
-          {t('bm.empty')}
-        </p>
-        <div className="mt-4 flex flex-wrap gap-2">
-          <Link
-            href="/hifz"
-            className="inline-flex min-h-11 items-center justify-center rounded-full bg-[#102E26] px-5 py-2 text-sm font-semibold text-white hover:bg-[#1FA36B]"
-          >
-            {t('bm.browseSurahs')}
-          </Link>
-          <Link
-            href="/hifz/mushaf"
-            className="inline-flex min-h-11 items-center justify-center rounded-full border border-[#E5E7EB] px-5 py-2 text-sm font-semibold hover:border-[#1FA36B]"
-          >
-            {t('bm.openMushaf')}
-          </Link>
-        </div>
-      </div>
+      <EmptyState
+        icon="bookmark"
+        tone="violet"
+        title={t('bm.empty')}
+        ctaLabel={t('bm.browseSurahs')}
+        href="/hifz"
+      />
     );
   }
 
@@ -115,7 +109,7 @@ export default function BookmarksClient() {
     if (editingNote === k) {
       return (
         <div className="mt-2 flex flex-wrap items-end gap-2">
-          <label className="flex-1 text-xs font-semibold text-[#5b6b62]">
+          <label className="flex-1 text-xs font-semibold text-[#6B7280]">
             {t('bm.note')}
             <input
               type="text"
@@ -123,13 +117,13 @@ export default function BookmarksClient() {
               onChange={(e) => setNoteDraft(e.target.value)}
               placeholder={t('bm.notePlaceholder')}
               maxLength={200}
-              className="mt-1 block w-full min-h-11 rounded-lg border border-[#E5E7EB] bg-[#FFFBF2] px-2 py-1.5 text-sm font-normal"
+              className="mt-1 block w-full min-h-11 rounded-lg border border-[#E5E7EB] bg-white px-2 py-1.5 text-sm font-normal"
             />
           </label>
           <button
             type="button"
             onClick={() => saveNote(b)}
-            className="min-h-11 rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1FA36B]"
+            className="min-h-11 rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#15803D]"
           >
             {t('bm.saveNote')}
           </button>
@@ -148,14 +142,14 @@ export default function BookmarksClient() {
     }
     return (
       <div className="mt-1 flex flex-wrap items-center gap-2">
-        {b.note && <span className="text-xs italic text-[#5b6b62]">“{b.note}”</span>}
+        {b.note && <span className="text-xs italic text-[#6B7280]">“{b.note}”</span>}
         <button
           type="button"
           onClick={() => {
             setEditingNote(k);
             setNoteDraft(b.note ?? '');
           }}
-          className="text-xs font-semibold text-[#1FA36B] underline"
+          className="btn-t -ml-3 text-sm"
         >
           {b.note ? t('bm.editNote') : t('bm.addNote')}
         </button>
@@ -168,32 +162,32 @@ export default function BookmarksClient() {
       {/* Stage 6 (§19): recent reading locations. */}
       {hasRecent && (
         <section aria-labelledby="recent-heading" className="rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-sm sm:p-6">
-          <h2 id="recent-heading" className="text-xl font-bold text-[#102E26]">{t('bm.recentlyRead')}</h2>
-          <p className="mt-1 text-sm text-[#5b6b62]">
+          <h2 id="recent-heading" className="text-xl font-bold text-[#111827]">{t('bm.recentlyRead')}</h2>
+          <p className="mt-1 text-sm text-[#6B7280]">
             {t('bm.recentNote')}
           </p>
-          <ul className="mt-3 space-y-2">
+          <ul className="mt-2 divide-y divide-hairline">
             {recentSurahs.map((r) => {
               const s = getSurahById(r.id);
               if (!s) return null;
               return (
-                <li key={r.id} className="flex flex-wrap items-center gap-2 rounded-xl bg-[#FFFBF2] px-3 py-2 text-sm">
-                  <span className="font-semibold text-[#102E26]">{s.name}</span>
+                <li key={r.id} className="flex min-h-[56px] flex-wrap items-center gap-2 py-2 text-sm">
+                  <span className="font-semibold text-[#111827]">{s.name}</span>
                   {r.at > 0 && (
-                    <span className="text-xs text-[#5b6b62]">
-                      {new Date(r.at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}
+                    <span className="text-xs text-[#6B7280]">
+                      {new Date(r.at).toLocaleDateString(localeTag(), { month: 'short', day: 'numeric' })}
                     </span>
                   )}
-                  <Link href={`/hifz/${s.slug}`} className="ml-auto font-semibold text-[#1FA36B] underline">
+                  <Link href={`/hifz/${s.slug}`} className="btn-t ml-auto -mr-3">
                     {t('bm.continue')}
                   </Link>
                 </li>
               );
             })}
             {mushafPage !== null && (
-              <li className="flex flex-wrap items-center gap-2 rounded-xl bg-[#FFFBF2] px-3 py-2 text-sm">
-                <span className="font-semibold text-[#102E26]">{t('bm.mushafPage').replace('{n}', String(mushafPage))}</span>
-                <Link href={`/hifz/mushaf?page=${mushafPage}`} className="ml-auto font-semibold text-[#1FA36B] underline">
+              <li className="flex min-h-[56px] flex-wrap items-center gap-2 py-2 text-sm">
+                <span className="font-semibold text-[#111827]">{t('bm.mushafPage').replace('{n}', String(mushafPage))}</span>
+                <Link href={mushafHref({ page: mushafPage, fromEdition: mushafEdition })} className="btn-t ml-auto -mr-3">
                   {t('bm.openLink')}
                 </Link>
               </li>
@@ -204,7 +198,7 @@ export default function BookmarksClient() {
 
       {bookmarks.length === 0 && (
         <div className="rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-sm sm:p-6">
-          <p className="text-sm leading-relaxed text-[#5b6b62]">
+          <p className="text-sm leading-relaxed text-[#6B7280]">
             {t('bm.empty')}
           </p>
         </div>
@@ -212,29 +206,29 @@ export default function BookmarksClient() {
 
       {ayahMarks.length > 0 && (
         <section aria-labelledby="ayah-bookmarks-heading" className="rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-sm sm:p-6">
-          <h2 id="ayah-bookmarks-heading" className="text-xl font-bold text-[#102E26]">
+          <h2 id="ayah-bookmarks-heading" className="text-xl font-bold text-[#111827]">
             {t('bm.savedAyahs').replace('{n}', String(ayahMarks.length))}
           </h2>
-          <ul className="mt-3 space-y-3">
+          <ul className="mt-2 divide-y divide-hairline">
             {[...ayahMarks]
               .sort((a, b) => (b.addedAt ?? 0) - (a.addedAt ?? 0))
               .map((b) => {
                 const s = getSurahById(b.surahNumber ?? 0);
                 const when = b.addedAt
-                  ? new Date(b.addedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+                  ? new Date(b.addedAt).toLocaleDateString(localeTag(), { month: 'short', day: 'numeric', year: 'numeric' })
                   : '';
                 return (
-                  <li key={bookmarkKey(b)} className="rounded-xl bg-[#FFFBF2] px-3 py-2.5 text-sm">
+                  <li key={bookmarkKey(b)} className="py-2 text-sm">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-semibold text-[#102E26]">
+                      <span className="font-semibold text-[#111827]">
                         {s ? s.name : b.surahName ?? t('bm.surahFallback').replace('{n}', String(b.surahNumber))} {b.surahNumber}:{b.verseNumber}
                       </span>
-                      {when && <span className="text-xs text-[#5b6b62]">{when}</span>}
+                      {when && <span className="text-xs text-[#6B7280]">{when}</span>}
                       <span className="ml-auto flex gap-2">
                         {s && (
                           <Link
                             href={`/hifz/${s.slug}/${b.surahNumber}-${b.verseNumber}`}
-                            className="font-semibold text-[#1FA36B] underline"
+                            className="btn-t"
                           >
                             {t('bm.open')}
                           </Link>
@@ -242,7 +236,7 @@ export default function BookmarksClient() {
                         <button
                           type="button"
                           onClick={() => remove(b)}
-                          className="font-semibold text-red-700 underline"
+                          className="btn-danger"
                         >
                           {t('bm.remove')}
                         </button>
@@ -258,32 +252,32 @@ export default function BookmarksClient() {
 
       {pageMarks.length > 0 && (
         <section aria-labelledby="page-bookmarks-heading" className="rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-sm sm:p-6">
-          <h2 id="page-bookmarks-heading" className="text-xl font-bold text-[#102E26]">
+          <h2 id="page-bookmarks-heading" className="text-xl font-bold text-[#111827]">
             {t('bm.savedPages').replace('{n}', String(pageMarks.length))}
           </h2>
-          <ul className="mt-3 space-y-3">
+          <ul className="mt-2 divide-y divide-hairline">
             {[...pageMarks]
               .sort((a, b) => (b.addedAt ?? 0) - (a.addedAt ?? 0))
               .map((b) => {
                 const when = b.addedAt
-                  ? new Date(b.addedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+                  ? new Date(b.addedAt).toLocaleDateString(localeTag(), { month: 'short', day: 'numeric', year: 'numeric' })
                   : '';
                 return (
-                  <li key={bookmarkKey(b)} className="rounded-xl bg-[#FFFBF2] px-3 py-2.5 text-sm">
+                  <li key={bookmarkKey(b)} className="py-2 text-sm">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-semibold text-[#102E26]">{t('bm.mushafPage').replace('{n}', String(b.page))}</span>
-                      {when && <span className="text-xs text-[#5b6b62]">{when}</span>}
+                      <span className="font-semibold text-[#111827]">{t('bm.mushafPage').replace('{n}', String(b.page))}</span>
+                      {when && <span className="text-xs text-[#6B7280]">{when}</span>}
                       <span className="ml-auto flex gap-2">
                         <Link
-                          href={`/hifz/mushaf?page=${b.page}`}
-                          className="font-semibold text-[#1FA36B] underline"
+                          href={mushafHref({ page: b.page ?? 1, fromEdition: normalizeMushafEditionId(b.edition) ?? 'madani-1405' })}
+                          className="btn-t"
                         >
                           {t('bm.open')}
                         </Link>
                         <button
                           type="button"
                           onClick={() => remove(b)}
-                          className="font-semibold text-red-700 underline"
+                          className="btn-danger"
                         >
                           {t('bm.remove')}
                         </button>
@@ -297,7 +291,7 @@ export default function BookmarksClient() {
         </section>
       )}
 
-      <p className="text-xs leading-relaxed text-[#5b6b62]">
+      <p className="text-xs leading-relaxed text-[#6B7280]">
         {t('bm.footer')}
       </p>
     </div>

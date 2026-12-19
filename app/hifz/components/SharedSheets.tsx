@@ -4,12 +4,117 @@
 // rules. All our own code and wording; no copied assets.
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import Link from 'next/link';
 import type { MistakeEntry } from '../progress';
 import { ALL_SURAHS } from '../surahs';
 import { ShareAudioButtons, type SharedRecording } from './ShareAudio';
 import { useT } from '../lib/i18n';
+import { totalPagesForEdition } from '../lib/mushaf-edition';
+import { currentEdition } from './MushafDeepLink';
+import { useModalBackHandler } from './HifzShared';
+
+/* ---------------- Shared modal focus behaviour (v1.7, item 38/G10) ---------------- */
+
+/** Focusable elements inside a dialog, in tab order. Hidden elements
+ *  (no client rects) are excluded so the trap never lands on them. */
+function modalFocusables(panel: HTMLElement): HTMLElement[] {
+  return Array.from(
+    panel.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    ),
+  ).filter((el) => el.getClientRects().length > 0);
+}
+
+/** One shared modal primitive for the app's dialogs: on open it
+ *  remembers the element that opened the dialog, moves focus inside
+ *  (respecting an already-focused element such as an autoFocus input),
+ *  traps Tab inside the dialog, and on close returns focus to the
+ *  opener. Escape is handled by each dialog's own close path (the
+ *  BottomSheet below already closes on Escape; the full-screen
+ *  dialogs close on system Back via CapacitorBackHandler).
+ *
+ *  Call it BEFORE any early `return null` in the dialog component,
+ *  with `active` tied to the dialog's `open` prop — the mount/fade
+ *  lifecycle keeps the panel mounted ~200ms after close, and the
+ *  cleanup restores focus as soon as `open` flips false. */
+export function useModalFocus(panelRef: RefObject<HTMLElement | null>, active: boolean): void {
+  const restoreRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!active) return;
+    let cleanup: (() => void) | null = null;
+    let observer: MutationObserver | null = null;
+    const activate = (panel: HTMLElement): void => {
+      restoreRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const alreadyInside =
+        document.activeElement instanceof Node && panel.contains(document.activeElement);
+      if (!alreadyInside) {
+        const first = modalFocusables(panel)[0];
+        if (first) first.focus();
+        else {
+          panel.setAttribute('tabindex', '-1');
+          panel.focus();
+        }
+      }
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key !== 'Tab') return;
+        const items = modalFocusables(panel);
+        if (items.length === 0) {
+          e.preventDefault();
+          return;
+        }
+        const first = items[0];
+        const last = items[items.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      };
+      const onFocusIn = (e: FocusEvent) => {
+        const target = e.target as Node | null;
+        if (!target || panel.contains(target)) return;
+        // A nested dialog (another [role="dialog"]) owns its own focus.
+        if (target instanceof HTMLElement && target.closest('[role="dialog"]')) return;
+        const first = modalFocusables(panel)[0];
+        if (first) first.focus();
+        else panel.focus();
+      };
+      document.addEventListener('keydown', onKey);
+      document.addEventListener('focusin', onFocusIn);
+      cleanup = () => {
+        document.removeEventListener('keydown', onKey);
+        document.removeEventListener('focusin', onFocusIn);
+        const el = restoreRef.current;
+        if (el && document.contains(el)) el.focus({ preventScroll: true });
+      };
+    };
+    const tryActivate = (): boolean => {
+      const panel = panelRef.current;
+      if (!panel) return false;
+      activate(panel);
+      return true;
+    };
+    if (!tryActivate()) {
+      // v1.7 repair (G10): the panel mounts a beat AFTER `active`
+      // flips (the mount/fade lifecycle renders null until its own
+      // effect sets `rendered`) — bailing here left the dialog with
+      // no initial focus, no Tab trap and no focus restoration.
+      // Watch for the mount instead and activate when it lands.
+      observer = new MutationObserver(() => {
+        if (tryActivate() && observer) observer.disconnect();
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    }
+    return () => {
+      observer?.disconnect();
+      cleanup?.();
+    };
+  }, [active, panelRef]);
+}
 
 /* ---------------- Bottom sheet ---------------- */
 
@@ -23,6 +128,14 @@ export function BottomSheet({
   children: React.ReactNode;
 }) {
   const t = useT();
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  useModalFocus(panelRef, true);
+  // v1.8 (item 6): mounted only while open — system Back closes
+  // the sheet instead of navigating away under it.
+  useModalBackHandler(true, () => {
+    onClose();
+    return true;
+  });
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -32,7 +145,7 @@ export function BottomSheet({
   }, [onClose]);
   return (
     <div className="sheet-backdrop" role="dialog" aria-modal="true" aria-label={title} onClick={onClose}>
-      <div className="sheet-panel" onClick={(e) => e.stopPropagation()}>
+      <div ref={panelRef} className="sheet-panel" onClick={(e) => e.stopPropagation()}>
         <div className="sheet-handle" aria-hidden="true" />
         <div className="flex items-center justify-between gap-3">
           <h2 className="text-lg font-bold text-[#102E26]">{title}</h2>
@@ -40,7 +153,7 @@ export function BottomSheet({
             type="button"
             onClick={onClose}
             aria-label={t('common.close')}
-            className="rounded-full border border-[#E5E7EB] px-3 py-1 text-sm font-bold"
+            className="hit-48-40 rounded-full border border-[#E5E7EB] px-3 py-1 text-sm font-bold"
           >
             ✕
           </button>
@@ -91,7 +204,7 @@ export function MistakeHistorySheet({
                   </span>
                   <button
                     type="button"
-                    aria-label={`Remove this mistake (${m.word})`}
+                    aria-label={t('sheet.removeMistake').replace('{word}', m.word)}
                     title={t('sheet.removeWrongly')}
                     onClick={() => {
                       onRemove(i);
@@ -106,7 +219,7 @@ export function MistakeHistorySheet({
                   <p className="flex items-baseline justify-between gap-3">
                     <span className="text-xs font-semibold text-[#5b6b62]">{t('common.expected')}</span>
                     <span dir="rtl" lang="ar" className="font-quran text-xl text-right">
-                      <span className="font-bold text-[#16A34A]">{m.expected}</span>
+                      <span className="font-bold text-[#15803D]">{m.expected}</span>
                     </span>
                   </p>
                   <p className="mt-2 flex items-baseline justify-between gap-3 border-t border-[#E5E7EB] pt-2">
@@ -126,7 +239,7 @@ export function MistakeHistorySheet({
                 </p>
                 <Link
                   href={`/hifz/search?q=${encodeURIComponent(m.expected)}`}
-                  className="mt-3 block rounded-full bg-[#102E26] py-2.5 text-center text-sm font-bold text-white hover:bg-[#1FA36B]"
+                  className="mt-3 block rounded-full bg-[#102E26] py-2.5 text-center text-sm font-bold text-white hover:bg-[#15803D]"
                 >
                   {t('common.searchThisWord')}
                 </Link>
@@ -179,7 +292,7 @@ export function SessionAnalyticsSheet({
     const y = 60 - (v / max) * 50;
     return `${x},${y}`;
   });
-  const dot = (acc: number) => (acc >= 99 ? '#16A34A' : acc >= 97 ? '#F2C94C' : '#EA580C');
+  const dot = (acc: number) => (acc >= 99 ? '#15803D' : acc >= 97 ? '#F2C94C' : '#EA580C');
   return (
     <BottomSheet title={t('coach.sessionAnalytics')} onClose={onClose}>
       <p className="text-xs font-bold uppercase tracking-wider text-[#5b6b62]">{t('sheet.currentSession')}</p>
@@ -220,7 +333,7 @@ export function SessionAnalyticsSheet({
           <polyline points={coords.join(' ')} fill="none" stroke="#EA580C" strokeWidth="2" strokeLinejoin="round" />
           {coords.map((c, i) => {
             const [x, y] = c.split(',').map(Number);
-            return <circle key={i} cx={x} cy={y} r="3" fill="#16A34A" />;
+            return <circle key={i} cx={x} cy={y} r="3" fill="#15803D" />;
           })}
         </svg>
       ) : (
@@ -326,6 +439,7 @@ export interface RangeSelection {
 }
 
 const RANGE_COUNTS: Record<RangeKind, number> = { surah: 114, juz: 30, hizb: 60, rub: 240, page: 604 };
+// v1.24: page range follows the chosen edition (548–847 pages).
 function rangeLabels(t: (key: string) => string): Record<RangeKind, string> {
   return {
     surah: t('sheet.kindSurah'),
@@ -380,7 +494,9 @@ export function RangeWheel({
     setRangeName('');
   };
 
-  const count = RANGE_COUNTS[kind];
+  const [pageCount, setPageCount] = useState(604);
+  useEffect(() => { setPageCount(totalPagesForEdition(currentEdition())); }, []);
+  const count = kind === 'page' ? pageCount : RANGE_COUNTS[kind];
   return (
     <div>
       <div className="flex flex-wrap gap-1" role="group" aria-label={t('sheet.rangeType')}>
@@ -405,7 +521,7 @@ export function RangeWheel({
             type="button"
             aria-pressed={isSelected(n)}
             onClick={() => toggle(n)}
-            title={kind === 'surah' ? ALL_SURAHS[n - 1]?.name ?? `Surah ${n}` : `${RANGE_LABELS[kind]} ${n}`}
+            title={kind === 'surah' ? ALL_SURAHS[n - 1]?.name ?? t('goal.surahNamed').replace('{name}', String(n)) : t('sheet.kindTitle').replace('{kind}', RANGE_LABELS[kind]).replace('{n}', String(n))}
             className={`min-h-10 rounded-lg px-1 py-1.5 text-xs font-bold ${
               isSelected(n) ? 'bg-[#57D798] text-[#102E26]' : 'bg-[#FFFBF2] hover:bg-[#E4FFF2]'
             }`}
@@ -458,7 +574,7 @@ export function RangeWheel({
                 <button
                   type="button"
                   onClick={() => onChange(r.items)}
-                  className="rounded-full border border-[#E5E7EB] px-3 py-1.5 text-sm font-semibold hover:border-[#1FA36B]"
+                  className="rounded-full border border-[#E5E7EB] px-3 py-1.5 text-sm font-semibold hover:border-[#15803D]"
                 >
                   {r.emoji} {r.name} ({r.items.length})
                 </button>

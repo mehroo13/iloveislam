@@ -96,7 +96,7 @@ export default function SearchablePicker({
           setQuery('');
           setOpen((v) => !v);
         }}
-        className="flex min-h-11 w-full items-center justify-between gap-2 rounded-lg border border-[#E5E7EB] bg-[#FFFBF2] px-2 py-2 text-start text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1FA36B]"
+        className="flex min-h-11 w-full items-center justify-between gap-2 rounded-lg border border-[#E5E7EB] bg-[#FFFBF2] px-2 py-2 text-start text-sm font-medium focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
       >
         <span className="min-w-0 truncate">{currentName}</span>
         <span aria-hidden="true" className="shrink-0 text-xs text-[#5b6b62]">
@@ -117,7 +117,7 @@ export default function SearchablePicker({
               onChange={(e) => setQuery(e.target.value)}
               placeholder={searchPlaceholder}
               aria-label={searchPlaceholder}
-              className="w-full min-h-10 rounded-lg border border-[#E5E7EB] bg-[#FFFBF2] px-3 py-2 text-sm outline-none focus:border-[#1FA36B]"
+              className="w-full min-h-10 rounded-lg border border-[#E5E7EB] bg-[#FFFBF2] px-3 py-2 text-sm outline-none focus:border-[#15803D]"
             />
           </div>
           {total === 0 ? (
@@ -145,7 +145,7 @@ export default function SearchablePicker({
                       >
                         <span>{item.name}</span>
                         {item.id === value && (
-                          <span aria-hidden="true" className="text-[#1FA36B]">
+                          <span aria-hidden="true" className="text-[#15803D]">
                             ✓
                           </span>
                         )}

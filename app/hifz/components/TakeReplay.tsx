@@ -27,6 +27,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type WaveSurfer from 'wavesurfer.js';
 import type RegionsPlugin from 'wavesurfer.js/dist/plugins/regions.js';
+import { useT } from '../lib/i18n';
 
 export interface TakeReplayRegion {
   startSec: number;
@@ -48,7 +49,7 @@ const REGION_COLORS: Record<TakeReplayRegion['status'], string> = {
  * wrong/missed/uncertain words get regions.
  */
 export function regionsForWords(
-  words: Array<{ status: 'correct' | 'wrong' | 'missed' | 'not-reached' | 'uncertain'; display: string }>,
+  words: Array<{ status: 'correct' | 'wrong' | 'missed' | 'extra' | 'not-reached' | 'uncertain' | 'self-corrected' | 'provisional' | 'withdrawn' | 'tracking'; display: string }>,
   durationSec: number,
 ): TakeReplayRegion[] {
   if (words.length === 0 || !(durationSec > 0)) return [];
@@ -81,6 +82,7 @@ export default function TakeReplay({
   /** Shown when blob is null (e.g. recording off in Settings). */
   noRecordingReason?: string;
 }) {
+  const t = useT();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const wsRef = useRef<WaveSurfer | null>(null);
   const [playing, setPlaying] = useState(false);
@@ -135,11 +137,13 @@ export default function TakeReplay({
           if (!regionsPlugin) return;
           for (const r of regions) {
             try {
+              // v1.35: no Arabic label inside the waveform region —
+              // it overlapped the bars and clipped. Words live in
+              // the chip row below the player instead.
               regionsPlugin.addRegion({
                 start: r.startSec,
                 end: r.endSec,
                 color: REGION_COLORS[r.status],
-                content: r.label,
                 drag: false,
                 resize: false,
               });
@@ -158,11 +162,11 @@ export default function TakeReplay({
           if (!cancelled) setPlaying(false);
         });
         ws.on('error', () => {
-          if (!cancelled) setLoadError('This recording could not be played in this browser.');
+          if (!cancelled) setLoadError(t('replay.playFailed'));
         });
         await ws.loadBlob(blob);
       } catch {
-        if (!cancelled) setLoadError('This recording could not be played in this browser.');
+        if (!cancelled) setLoadError(t('replay.playFailed'));
       }
     })();
     return () => {
@@ -181,7 +185,7 @@ export default function TakeReplay({
   if (!blob) {
     return (
       <p role="status" className="mt-2 text-sm text-[#5b6b62]">
-        {noRecordingReason ?? 'No recording was saved for this take, so there is nothing to replay.'}
+        {noRecordingReason ?? t('replay.noRecording')}
       </p>
     );
   }
@@ -201,25 +205,62 @@ export default function TakeReplay({
               void ws.playPause();
             }}
             disabled={!ready}
-            aria-label={playing ? 'Pause replay' : 'Play back your recitation'}
+            aria-label={playing ? t('replay.pause') : t('replay.playBack')}
             className="min-h-11 rounded-full border border-[#1C2420] bg-white px-5 py-2 text-sm font-semibold text-[#1C2420] hover:bg-[#F4F5F7] disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
           >
-            {playing ? 'Pause replay' : ready ? 'Play back your recitation' : 'Loading replay…'}
+            {playing ? t('replay.pause') : ready ? t('replay.playBack') : t('replay.loading')}
           </button>
           <button
             type="button"
             onClick={downloadBlob}
             className="min-h-11 rounded-full border border-[#E5E7EB] bg-white px-4 py-2 text-sm font-semibold text-[#1C2420] hover:border-[#1C2420] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
           >
-            Download audio
+            {t('replay.downloadAudio')}
           </button>
         </div>
       )}
       {regions.length > 0 && (
-        <p className="mt-2 text-xs leading-relaxed text-[#5b6b62]">
-          Red marks a word to check, amber a word the checker was not sure about. Regions show roughly where
-          each word falls in the take (by word order, not exact timing) — tap one to hear that part.
-        </p>
+        <>
+          {/* Legend: colour meaning, outside the waveform. */}
+          <p className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs leading-relaxed text-[#5b6b62]">
+            <span className="inline-flex items-center gap-1.5">
+              <span aria-hidden="true" className="inline-block h-3 w-3 rounded-sm" style={{ background: REGION_COLORS.wrong }} />
+              {t('replay.legendWrong')}
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span aria-hidden="true" className="inline-block h-3 w-3 rounded-sm" style={{ background: REGION_COLORS.uncertain }} />
+              {t('replay.legendUncertain')}
+            </span>
+          </p>
+          {/* Word chips below the waveform (RTL, Quran font): tap a
+              chip to seek to that word's approximate span and play. */}
+          <div dir="rtl" className="mt-2 flex flex-wrap gap-2">
+            {regions.map((r, i) => (
+              <button
+                key={`${r.startSec}-${i}`}
+                type="button"
+                disabled={!ready}
+                aria-label={t('replay.seekWord').replace('{word}', r.label)}
+                onClick={() => {
+                  const ws = wsRef.current;
+                  if (!ws || !ready) return;
+                  ws.setTime(Math.max(0, r.startSec));
+                  void ws.play();
+                }}
+                className={`font-quran min-h-11 rounded-full border px-4 py-1 text-lg leading-[1.9] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420] disabled:opacity-40 ${
+                  r.status === 'uncertain'
+                    ? 'border-[#F59E0B] bg-[#FFFBEB] text-[#92400E]'
+                    : 'border-[#DC2626] bg-[#FEF2F2] text-[#991B1B]'
+                }`}
+              >
+                <span lang="ar">{r.label}</span>
+              </button>
+            ))}
+          </div>
+          <p className="mt-2 text-xs leading-relaxed text-[#5b6b62]">
+            {t('replay.regionsNote')}
+          </p>
+        </>
       )}
     </div>
   );

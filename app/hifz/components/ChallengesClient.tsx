@@ -21,7 +21,7 @@ import { ALL_SURAHS } from '../surahs';
 import { useT } from '../lib/i18n';
 import {
   loadChallenges, saveChallenges, createChallenge, mergeChallenge,
-  decodeChallengeParam, shareLink, groupProgress, daysLeft, isEnded,
+  decodeChallengeParam, parseChallengeLink, shareLink, groupProgress, daysLeft, isEnded,
   logMyAyahs, myMember,
   CHALLENGE_TARGET_OPTIONS, CHALLENGE_DAY_OPTIONS,
   type GroupChallenge,
@@ -72,7 +72,7 @@ export default function ChallengesClient() {
   const [createError, setCreateError] = useState<string | null>(null);
   const [myName, setMyName] = useState('');
   const [surahSlug, setSurahSlug] = useState('al-fatihah');
-  const [target, setTarget] = useState<number>(10);
+  const [target, setTarget] = useState<number>(5);
   const [days, setDays] = useState<number>(7);
 
   // Join by pasting a link (the dead code-only form is gone).
@@ -154,10 +154,15 @@ export default function ChallengesClient() {
         return false;
       }
       const current = loadChallenges();
-      const { list: merged, changed } = mergeChallenge(current, incoming);
-      if (changed) persist(merged);
+      const result = mergeChallenge(current, incoming);
+      if (result.status === 'rejected-mismatch') {
+        // Same code, different surah/target: not this group.
+        setMsg(t('chal.mismatch'));
+        return false;
+      }
+      if (result.changed) persist(result.list);
       setMsg(
-        changed
+        result.changed
           ? `${t('chal.joined')} “${incoming.name}” (${incoming.code}) — ${t('chal.groupUpdated')}`
           : `“${incoming.name}” (${incoming.code}) ${t('chal.alreadyUpToDate')}`,
       );
@@ -166,14 +171,14 @@ export default function ChallengesClient() {
     [persist, t],
   );
 
-  // On load: import a challenge from ?join=CODE&c=... (share link).
+  // On load: import a challenge from a share link — v1.25 hash
+  // form (#c=..., never sent to a server) or the old query form
+  // (?join=CODE&c=..., still accepted).
   useEffect(() => {
     const current = loadChallenges();
     setList(current);
     try {
-      const q = new URLSearchParams(window.location.search);
-      const code = q.get('join');
-      const payload = q.get('c');
+      const { code, payload } = parseChallengeLink(window.location.href);
       if (code && payload) {
         joinWithPayload(code, payload);
         window.history.replaceState({}, '', '/hifz/challenges');
@@ -230,19 +235,8 @@ export default function ChallengesClient() {
   const doJoinLink = () => {
     const text = joinLink.trim();
     if (!text) return;
-    let code: string | null = null;
-    let payload: string | null = null;
-    try {
-      // A full URL, or a bare "?join=...&c=..." query string.
-      const url = text.startsWith('http')
-        ? new URL(text)
-        : new URL(text, 'https://x.invalid');
-      code = url.searchParams.get('join');
-      payload = url.searchParams.get('c');
-    } catch {
-      code = null;
-      payload = null;
-    }
+    // Hash form, old query form, or a bare payload.
+    const { code, payload } = parseChallengeLink(text);
     if (code && payload) {
       if (joinWithPayload(code, payload)) setJoinLink('');
       return;
@@ -284,7 +278,7 @@ export default function ChallengesClient() {
   return (
     <div className="space-y-6">
       {msg && (
-        <p role="status" className="rounded-xl border border-[#E5E7EB] bg-white px-4 py-3 text-sm font-semibold text-[#1FA36B]">
+        <p role="status" className="rounded-xl border border-[#E5E7EB] bg-white px-4 py-3 text-sm font-semibold text-[#15803D]">
           {msg}
         </p>
       )}
@@ -293,6 +287,7 @@ export default function ChallengesClient() {
       <p className="rounded-xl bg-[#E4FFF2] px-4 py-3 text-sm leading-relaxed text-[#102E26]">
         {t('chal.howItWorks')}
       </p>
+      <p className="px-1 text-sm leading-relaxed text-[#5b6b62]">{t('chal.privacy')}</p>
 
       {/* (1) My challenges — first, only when you have one. */}
       {list.length > 0 && (
@@ -306,7 +301,7 @@ export default function ChallengesClient() {
             const leaving = leavingId === c.id;
             const canUndo = lastLog?.id === c.id;
             return (
-              <article key={c.id} className="rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-sm">
+              <article key={c.id} className="rose-tint rounded-2xl p-5 shadow-card">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <h3 className="text-lg font-bold text-[#102E26]">{c.name}</h3>
                   <span className="rounded-full bg-[#FFFBF2] px-3 py-1 text-xs font-bold text-[#5b6b62]">
@@ -318,7 +313,7 @@ export default function ChallengesClient() {
                   {c.members.length === 1 ? t('chal.member') : t('chal.members')}
                 </p>
                 <div className="mt-3 h-2 overflow-hidden rounded-full bg-[#E5E7EB]" role="progressbar" aria-valuenow={prog.pct} aria-valuemin={0} aria-valuemax={100} aria-label={`Group progress for ${c.name}`}>
-                  <div className="h-full rounded-full bg-[#1FA36B]" style={{ width: `${prog.pct}%` }} />
+                  <div className="h-full rounded-full bg-[#15803D]" style={{ width: `${prog.pct}%` }} />
                 </div>
                 <p className="mt-2 text-sm text-[#5b6b62]">
                   {t('chal.group')} {prog.done} / {prog.goal} {t('common.ayahs')} ({prog.pct}%)
@@ -340,7 +335,7 @@ export default function ChallengesClient() {
                     <button
                       type="button"
                       onClick={() => doLog(c, 1)}
-                      className="min-h-11 rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1FA36B]"
+                      className="min-h-11 rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#15803D]"
                     >
                       {t('chal.did1')}
                     </button>
@@ -355,14 +350,14 @@ export default function ChallengesClient() {
                       <button
                         type="button"
                         onClick={() => doUndoLog(c)}
-                        className="min-h-11 rounded-full border border-[#E5E7EB] px-4 py-2 text-sm font-semibold hover:border-[#1FA36B]"
+                        className="min-h-11 rounded-full border border-[#E5E7EB] px-4 py-2 text-sm font-semibold hover:border-[#15803D]"
                       >
                         {t('chal.undo')}
                       </button>
                     )}
                     <Link
                       href={`/hifz/recite?surah=${ALL_SURAHS.find((s) => s.id === c.surahId)?.slug ?? 'al-fatihah'}&ayah=1&from=challenges`}
-                      className="inline-flex min-h-11 items-center justify-center rounded-full border border-[#E5E7EB] px-4 py-2 text-sm font-semibold hover:border-[#1FA36B]"
+                      className="inline-flex min-h-11 items-center justify-center rounded-full border border-[#E5E7EB] px-4 py-2 text-sm font-semibold hover:border-[#15803D]"
                     >
                       {t('chal.reciteCoach')}
                     </Link>
@@ -379,7 +374,7 @@ export default function ChallengesClient() {
                   <button
                     type="button"
                     onClick={() => copyText(c.code, `code-${c.id}`)}
-                    className="min-h-11 rounded-full border border-[#E5E7EB] px-4 py-2 text-sm font-semibold hover:border-[#1FA36B]"
+                    className="min-h-11 rounded-full border border-[#E5E7EB] px-4 py-2 text-sm font-semibold hover:border-[#15803D]"
                   >
                     {copied === `code-${c.id}` ? t('chal.codeCopied') : t('chal.copyCode')}
                   </button>
@@ -409,7 +404,7 @@ export default function ChallengesClient() {
                       <button
                         type="button"
                         onClick={() => setLeavingId(null)}
-                        className="min-h-11 rounded-full border border-[#E5E7EB] px-4 py-2 text-sm font-semibold hover:border-[#1FA36B]"
+                        className="min-h-11 rounded-full border border-[#E5E7EB] px-4 py-2 text-sm font-semibold hover:border-[#15803D]"
                       >
                         {t('common.cancel')}
                       </button>
@@ -417,7 +412,7 @@ export default function ChallengesClient() {
                   </div>
                 )}
                 {mine && mine.ayahs >= c.targetAyahs && (
-                  <p className="mt-3 text-sm font-semibold text-[#1FA36B]">
+                  <p className="mt-3 text-sm font-semibold text-[#15803D]">
                     {t('chal.finishedA')}{c.targetAyahs}{t('chal.finishedB')}
                   </p>
                 )}
@@ -428,7 +423,7 @@ export default function ChallengesClient() {
       )}
 
       {/* (2) Start a challenge — the same 5-field form. */}
-      <section id="community-create" aria-labelledby="create-heading" className="rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-sm sm:p-6">
+      <section id="community-create" aria-labelledby="create-heading" className="mint-tint rounded-2xl p-5 shadow-card sm:p-6">
         <h2 id="create-heading" className="text-xl font-bold text-[#102E26]">{t('chal.startChallenge')}</h2>
         <div className="mt-4 space-y-4">
           <label className="block text-sm font-semibold">
@@ -476,7 +471,9 @@ export default function ChallengesClient() {
                 onChange={(e) => setTarget(Number(e.target.value))}
                 className="mt-1 block rounded-lg border border-[#E5E7EB] bg-[#FFFBF2] px-3 py-2.5 text-sm"
               >
-                {CHALLENGE_TARGET_OPTIONS.map((n) => (
+                {CHALLENGE_TARGET_OPTIONS.filter(
+                  (n) => n <= (ALL_SURAHS.find((s) => s.slug === surahSlug)?.ayahCount ?? n),
+                ).map((n) => (
                   <option key={n} value={n}>{n} {t('chal.ayahsOpt')}</option>
                 ))}
               </select>
@@ -497,7 +494,7 @@ export default function ChallengesClient() {
           <button
             type="button"
             onClick={doCreate}
-            className="rounded-full bg-[#102E26] px-6 py-3 text-sm font-semibold text-white hover:bg-[#1FA36B]"
+            className="rounded-full bg-[#102E26] px-6 py-3 text-sm font-semibold text-white hover:bg-[#15803D]"
           >
             {t('chal.createChallenge')}
           </button>
@@ -507,7 +504,7 @@ export default function ChallengesClient() {
       {/* Join by pasting a link — the only real way in. A code on its
           own can never be checked (C1), so the dead code-only form is
           gone; the line under the box says so honestly. */}
-      <section id="community-join" aria-labelledby="join-heading" className="rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-sm sm:p-6">
+      <section id="community-join" aria-labelledby="join-heading" className="gold-tint rounded-2xl p-5 shadow-card sm:p-6">
         <h2 id="join-heading" className="text-xl font-bold text-[#102E26]">{t('chal.joinLink')}</h2>
         <div className="mt-4 space-y-4">
           <label className="block text-sm font-semibold">
@@ -516,7 +513,7 @@ export default function ChallengesClient() {
               type="text"
               value={joinLink}
               onChange={(e) => setJoinLink(e.target.value)}
-              placeholder="https://www.iloveislam.life/hifz/challenges?join=HIFZ-XXXX&c=…"
+              placeholder="https://www.iloveislam.life/hifz/challenges#c=…"
               className="mt-1 block w-full rounded-lg border border-[#E5E7EB] bg-[#FFFBF2] px-3 py-2.5 text-sm"
             />
           </label>
@@ -524,7 +521,7 @@ export default function ChallengesClient() {
             type="button"
             onClick={doJoinLink}
             disabled={!joinLink.trim()}
-            className="rounded-full bg-[#102E26] px-6 py-3 text-sm font-semibold text-white hover:bg-[#1FA36B] disabled:opacity-50"
+            className="rounded-full bg-[#102E26] px-6 py-3 text-sm font-semibold text-white hover:bg-[#15803D] disabled:opacity-50"
           >
             {t('chal.join')}
           </button>
@@ -570,7 +567,7 @@ export default function ChallengesClient() {
             ranks opted-in members by real points (10 per memorised
             ayah, 5 per streak day); League groups themselves run on
             the no-account group challenges above. */}
-        <section id="community-league" aria-labelledby="league-heading" className="mt-6 rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-sm sm:p-6">
+        <section id="community-league" aria-labelledby="league-heading" className="gold-tint mt-6 rounded-2xl p-5 shadow-card sm:p-6">
           <h2 id="league-heading" className="text-xl font-bold text-[#102E26]">{t('chal.league')}</h2>
           <p className="mt-1 text-sm text-[#5b6b62]">
             {t('chal.leagueIntro')}
@@ -613,7 +610,7 @@ export default function ChallengesClient() {
             from the 0002 columns until then). No names are invented or
             seeded; rows appear only for members who opted in via
             Settings → Privacy. */}
-        <section aria-labelledby="global-heading" className="mt-6 rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-sm sm:p-6">
+        <section aria-labelledby="global-heading" className="mint-tint mt-6 rounded-2xl p-5 shadow-card sm:p-6">
           <h2 id="global-heading" className="text-xl font-bold text-[#102E26]">{t('chal.globalLeaderboard')}</h2>
           <p className="mt-1 text-sm text-[#5b6b62]">{t('chal.globalNote')}</p>
           <p className="mt-1 text-sm font-semibold text-[#102E26]">{t('chal.pointsFormula')}</p>

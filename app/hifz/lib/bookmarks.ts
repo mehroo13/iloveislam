@@ -23,8 +23,10 @@ export interface BookmarkEntry {
   verseNumber?: number;
   /** Ayah bookmarks: surah display name, cached at save time. */
   surahName?: string;
-  /** Mushaf page bookmarks: page number (1–604). */
+  /** Mushaf page bookmarks: page number (1–847, largest edition). */
   page?: number;
+  /** Edition the page number belongs to (absent = legacy Madani). */
+  edition?: string;
   /** Free-text note, added on the bookmarks page. */
   note?: string;
   /** Epoch-ms when the bookmark was added. */
@@ -34,13 +36,29 @@ export interface BookmarkEntry {
 /** Raw stored row (any shape the older writers produced). */
 type RawBookmark = Record<string, unknown>;
 
+/** Known edition ids -> real page count (v1.17 QA: a page bookmark's
+ * edition identity must be real — page 847 exists only in indopak-13,
+ * page 610 only in indopak; an unknown/impossible edition is stripped
+ * to legacy rather than kept as a false identity, page preserved). */
+export const BOOKMARK_EDITION_PAGES: Record<string, number> = {
+  'madani-1405': 604, 'madani-1421': 604, 'madani-1441': 604,
+  indopak: 610, 'indopak-13': 847, 'indopak-16': 548,
+};
+export function validBookmarkEdition(edition: unknown, page: number): string | undefined {
+  if (typeof edition !== 'string') return undefined;
+  const max = BOOKMARK_EDITION_PAGES[edition];
+  return max !== undefined && page <= max ? edition : undefined;
+}
+
 function normalise(raw: RawBookmark): BookmarkEntry | null {
   if (raw.kind === 'page') {
     const page = Number(raw.page);
-    if (!Number.isInteger(page) || page < 1 || page > 604) return null;
+    if (!Number.isInteger(page) || page < 1 || page > 847) return null;
+    const edition = validBookmarkEdition(raw.edition, page);
     return {
       kind: 'page',
       page,
+      ...(edition ? { edition } : {}),
       ...(typeof raw.note === 'string' && raw.note ? { note: raw.note } : {}),
       addedAt: Number(raw.addedAt ?? raw.timestamp ?? Date.now()) || Date.now(),
     };
@@ -110,5 +128,5 @@ export function normaliseBookmarks(value: unknown): BookmarkEntry[] {
 }
 
 export function bookmarkKey(b: BookmarkEntry): string {
-  return b.kind === 'page' ? `page:${b.page}` : `ayah:${b.surahNumber}:${b.verseNumber}`;
+  return b.kind === 'page' ? (b.edition ? `page:${b.edition}:${b.page}` : `page:${b.page}`) : `ayah:${b.surahNumber}:${b.verseNumber}`;
 }

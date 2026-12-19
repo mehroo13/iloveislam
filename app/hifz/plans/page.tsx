@@ -1,6 +1,6 @@
 // app/hifz/plans/page.tsx — all memorisation plans (spec §5.2).
 // 7-day and 30-day plans per surah, plus the Juz Amma 90-day plan.
-// Every plan is free — no paid tier, no limits.
+// Plans have no limits.
 //
 // Plans + Challenges rebuild (2026-12-05): the page is a picker, not
 // a wall — the "Your plan" card on top, then four plain choices
@@ -9,8 +9,9 @@
 // (200,105px tall).
 import type { Metadata } from 'next';
 import PlansListClient from '../components/PlansListClient';
-import { Breadcrumb, Attribution, BackToReader} from '../components/HifzShared';
+import { Breadcrumb, BackToReader} from '../components/HifzShared';
 import { SITE_URL } from '../lib/fetch';
+import PageHeader from '../components/PageHeader';
 
 export const metadata: Metadata = {
   title: 'Hifz Plans — 7-Day, 30-Day & 90-Day | I Love Islam',
@@ -21,7 +22,7 @@ export const metadata: Metadata = {
 
 export default function PlansPage() {
   return (
-    <main className="mx-auto max-w-6xl px-4 pb-16 pt-6 sm:pt-8">
+    <main className="mx-auto max-w-6xl safe-page-pt-6 safe-pb-16 safe-px-5 px-5">
       <Breadcrumb
         items={[
           { label: 'Home', href: '/' },
@@ -30,19 +31,12 @@ export default function PlansPage() {
         ]}
       />
       <BackToReader />
-      <header className="mt-4">
-        <h1 className="text-3xl font-bold tracking-tight text-[#102E26] sm:text-4xl">Memorization plans</h1>
-        <p className="mt-2 max-w-2xl text-sm leading-relaxed text-[#5b6b62] sm:text-base">
-          Every plan pairs each day&apos;s ayahs with the recitation coach. A day shows a tick
-          once you have recited its ayahs with the coach.
-        </p>
-      </header>
+      <PageHeader titleKey="page.plans.title" introKey="page.plans.intro" introClassName="mt-2 max-w-2xl text-sm leading-relaxed text-[#5b6b62] sm:text-base" />
 
       <div className="mt-6">
         <PlansListClient />
       </div>
 
-      <Attribution reciterName="Mishary Alafasy" />
     </main>
   );
 }

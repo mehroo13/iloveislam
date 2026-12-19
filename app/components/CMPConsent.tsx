@@ -1,6 +1,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { useT } from '../hifz/lib/i18n';
+import { isCapacitorApp } from '../hifz/lib/mic-state';
 
 const ADS_CLIENT = 'ca-pub-2264561932019289';
 const GA_MEASUREMENT_ID = 'G-4BDTXNC58M';
@@ -32,9 +34,17 @@ const CONSENT_KEY = 'ili_ads_consent';
 const LEGACY_CONSENT_KEY = 'ads_consent';
 
 export default function CMPConsent() {
+  const t = useT();
   const [showBanner, setShowBanner] = useState(false);
 
   useEffect(() => {
+    // Packaged app: never show the website cookie banner and never
+    // load AdSense/GA in the WebView. The app's ads are AdMob with
+    // UMP consent (privacy policy §7 distinguishes the two); the
+    // banner copy ("cookies for advertising (Google AdSense)") is
+    // website-only and wrong in the app. Website behaviour unchanged:
+    // window.Capacitor is undefined there.
+    if (isCapacitorApp()) return;
     try {
       // Drop the old silently-written grant: it was never a real choice.
       localStorage.removeItem(LEGACY_CONSENT_KEY);
@@ -97,7 +107,7 @@ export default function CMPConsent() {
   return (
     <div
       role="dialog"
-      aria-label="Cookie consent"
+      aria-label={t('consent.aria')}
       // z-[100]: the banner must stay visible and tappable until the
       // visitor chooses — it is the TOPMOST app layer. It used to sit
       // at z-[66], BELOW the first-visit onboarding overlay (fixed
@@ -108,17 +118,20 @@ export default function CMPConsent() {
       // on focus only) sits above it.
       // paddingBottom: safe-area inset so the buttons clear the phone's
       // home indicator / browser toolbar; falls back to the py-3
-      // padding when env() is unsupported.
+      // padding when env() is unsupported. + the AdMob banner reserve
+      // var (0px on the website, where this banner now only renders;
+      // the packaged app is gated out in the effect above).
       className="fixed inset-x-0 bottom-0 z-[100] border-t border-[#e5e0d3] bg-white/95 px-4 py-3 shadow-[0_-4px_24px_rgba(0,0,0,0.08)] backdrop-blur"
-      style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom, 0.75rem))' }}
+      style={{
+        paddingBottom:
+          'calc(0.75rem + env(safe-area-inset-bottom, 0px) + var(--ili-ad-banner-h, 0px))',
+      }}
     >
       <div className="mx-auto flex max-w-3xl flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <p className="text-sm leading-relaxed text-[#1C2420]">
-          We use cookies for advertising (Google AdSense) and analytics, so
-          the app can stay free. You can accept or decline — the app works
-          either way.{' '}
-          <a href="/privacy" className="font-semibold text-[#1FA36B] underline">
-            Privacy Policy
+          {t('consent.text')}{' '}
+          <a href="/privacy" className="font-semibold text-[#15803D] underline">
+            {t('consent.privacyPolicy')}
           </a>
         </p>
         <div className="flex shrink-0 gap-2">
@@ -127,14 +140,14 @@ export default function CMPConsent() {
             onClick={() => choose(false)}
             className="inline-flex min-h-11 items-center justify-center rounded-full border border-[#e5e0d3] bg-white px-4 py-2 text-sm font-semibold text-[#1C2420] hover:bg-[#FFFBF2]"
           >
-            Decline
+            {t('consent.decline')}
           </button>
           <button
             type="button"
             onClick={() => choose(true)}
-            className="inline-flex min-h-11 items-center justify-center rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1FA36B]"
+            className="inline-flex min-h-11 items-center justify-center rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#15803D]"
           >
-            Accept
+            {t('consent.accept')}
           </button>
         </div>
       </div>

@@ -2,19 +2,20 @@
 // No accounts: challenges live in localStorage and sync via share links.
 import type { Metadata } from 'next';
 import ChallengesClient from '../components/ChallengesClient';
-import { Breadcrumb, Attribution, BackToReader } from '../components/HifzShared';
+import { Breadcrumb, BackToReader } from '../components/HifzShared';
 import { SITE_URL } from '../lib/fetch';
+import PageHeader from '../components/PageHeader';
 
 export const metadata: Metadata = {
   title: 'Group Challenges — Memorise Together | I Love Islam',
   description:
-    'Start a memorisation challenge with family or friends — share a code, track group progress. No accounts, no sign-up.',
+    'Start a memorisation challenge with family or friends — share a code, track group progress. Share a code with family or friends.',
   alternates: { canonical: `${SITE_URL}/hifz/challenges` },
 };
 
 export default function ChallengesPage() {
   return (
-    <main className="mx-auto max-w-3xl px-4 pb-16 pt-6 sm:pt-8">
+    <main className="mx-auto max-w-3xl safe-page-pt-6 safe-pb-16 safe-px-5 px-5">
       <Breadcrumb
         items={[
           { label: 'Home', href: '/' },
@@ -23,20 +24,10 @@ export default function ChallengesPage() {
         ]}
       />
       <BackToReader />
-      <header className="mt-4">
-        <h1 className="text-3xl font-bold tracking-tight text-[#102E26] sm:text-4xl">
-          Group challenges
-        </h1>
-        <p className="mt-2 text-sm leading-relaxed text-[#5b6b62] sm:text-base">
-          Memorise together. Create a challenge, share the code or link with family
-          or friends, and watch the group progress grow. No accounts — progress
-          syncs when members share their link back.
-        </p>
-      </header>
+      <PageHeader titleKey="page.challenges.title" introKey="page.challenges.intro" />
       <div className="mt-6">
         <ChallengesClient />
       </div>
-      <Attribution reciterName="Mishary Alafasy" />
     </main>
   );
 }

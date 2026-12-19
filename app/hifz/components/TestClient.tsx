@@ -6,7 +6,7 @@
 // a big green stop button. Scoring: a question counts as correct only with
 // zero mistakes; a reveal counts as a mistake; the mistakes counter is a
 // running total for the whole session. Temporary Session records nothing.
-// All free, unlimited — no promotion, no paywall, no cross-device sync
+// Unlimited tests, no cross-device sync
 // (device-local; export/import on My Progress).
 'use client';
 
@@ -24,10 +24,12 @@ import { getJuz } from '../juz';
 import { saveBestTestPct } from '../badges';
 import { loadTestSessions, saveTestSession, loadInProgressTest, saveInProgressTest, clearInProgressTest, type TestSessionRecord, type InProgressTest } from '../lib/mode';
 import { RangeWheel, type RangeSelection } from './SharedSheets';
-import { setPageBackHandler } from './HifzShared';
-import { useT } from '../lib/i18n';
+import { OutlineIcon, setPageBackHandler } from './HifzShared';
+import { useT, localeTag } from '../lib/i18n';
 import { playTestFeedback } from '../lib/sounds';
 import { loadTestSettings, saveTestSettings } from '../lib/test-settings';
+import { currentEdition } from './MushafDeepLink';
+import { convertEditionPage } from '../lib/mushaf-page-ranges';
 
 type Scope = 'memorised' | 'practised' | 'any' | 'weakest';
 type Phase = 'setup' | 'testing' | 'done';
@@ -349,7 +351,10 @@ export default function TestClient() {
         pushJuz(Math.ceil(r.id / 4));
       } else if (r.kind === 'page') {
         try {
-          const res = await fetch(`/api/quran/verses/by_page/${r.id}?fields=text_indopak`);
+          // v1.24: the wheel counts pages in the user's chosen edition;
+          // by_page is Madani-1405 pagination, so convert by first ayah.
+          const madaniPage = convertEditionPage(currentEdition(), r.id, 'madani-1405');
+          const res = await fetch(`https://www.iloveislam.life/api/quran/verses/by_page/${madaniPage}?fields=text_indopak`);
           if (!res.ok) continue;
           const data = await res.json();
           for (const v of (data?.verses ?? []) as { verse_key?: string }[]) {
@@ -427,7 +432,7 @@ export default function TestClient() {
       const parts = await Promise.all(
         Array.from({ length: q.span }, (_, k) => q.ayah + k).map(async (ayah) => {
           const res = await fetch(
-            `/api/quran/verses/by_key/${q.surah}:${ayah}?fields=text_indopak&translations=20`,
+            `https://www.iloveislam.life/api/quran/verses/by_key/${q.surah}:${ayah}?fields=text_indopak&translations=20`,
           );
           if (!res.ok) throw new Error('Verse request failed');
           return res.json();
@@ -451,7 +456,7 @@ export default function TestClient() {
       // render (visiblePrompt), so a reveal actually shows the word.
       setRevealedWords(3);
     } catch {
-      setNotice('The question text could not be loaded — check your connection and try again.');
+      setNotice(t('test.questionLoadFail'));
     } finally {
       setLoadingQ(false);
     }
@@ -466,7 +471,7 @@ export default function TestClient() {
         revisionDue(progress, new Date(), duration).map((r) => ({ surah: r.surah, ayah: r.ayah })),
       );
       if (pool.length === 0) {
-        setNotice('Nothing is due for revision right now — recite with the coach first.');
+        setNotice(t('test.nothingDue'));
         return;
       }
     } else if (testType === 'difficult') {
@@ -485,7 +490,7 @@ export default function TestClient() {
               return out;
             })();
       if (base.length === 0) {
-        setNotice('That range could not be loaded — check your connection and try again.');
+        setNotice(t('test.rangeLoadFail'));
         return;
       }
       let startIdx = 0;
@@ -515,7 +520,7 @@ export default function TestClient() {
       if (pool.length === 0) pool = poolForScope(progress, duration);
     }
     if (pool.length === 0) {
-      setNotice('Nothing to test yet — recite an ayah with the coach first, or pick “Anything”.');
+      setNotice(t('test.nothingToTest'));
       return;
     }
     startedAtRef.current = new Date().toISOString();
@@ -753,16 +758,16 @@ export default function TestClient() {
           </p>
           <p className="mt-2 text-sm text-white/80">
             {pct === 100
-              ? 'Perfect — every question recalled with zero mistakes. That is real hifz.'
+              ? t('test.resultPerfect')
               : pct >= 80
-                ? 'Strong recall. The questions you missed are already in your revision queue.'
+                ? t('test.resultStrong')
                 : pct >= 50
-                  ? 'Halfway there — the missed ayahs need another round with the coach.'
-                  : 'A hard test is honest feedback, not a failure. Recite the missed ayahs with the coach and test again tomorrow.'}
+                  ? t('test.resultHalfway')
+                  : t('test.resultHard')}
           </p>
           <p className="mt-2 text-sm text-white/60">
             {timeUp
-              ? 'Time ran out — the test ended at the time limit. Unanswered questions count as missed.'
+              ? t('test.timeUp')
               : null}
             {mistakesTotal === 1 ? t('test.mistakeOne') : t('test.mistakesMany').replace('{n}', String(mistakesTotal))}
             {temporary ? t('test.tempNote') : t('test.savedNote')}
@@ -801,7 +806,7 @@ export default function TestClient() {
                   {surah && ins.ayah && (
                     <Link
                       href={`/hifz/recite?surah=${surah.slug}&ayah=${ins.ayah}&from=test`}
-                      className="mt-1 inline-block font-semibold text-[#1FA36B] underline"
+                      className="mt-1 inline-block font-semibold text-[#15803D] underline"
                     >
                       {t('test.reciteCoach')}
                     </Link>
@@ -833,7 +838,7 @@ export default function TestClient() {
                   key={`${q.surah}:${q.ayah}-${i}`}
                   className="flex flex-wrap items-center gap-2 rounded-xl border border-[#E5E7EB] px-4 py-3 text-sm"
                 >
-                  <span className={results[i] ? 'font-bold text-[#16A34A]' : 'font-bold text-[#DC2626]'}>
+                  <span className={results[i] ? 'font-bold text-[#15803D]' : 'font-bold text-[#DC2626]'}>
                     {results[i] ? t('test.correct') : t('test.missed')}
                   </span>
                   <span>
@@ -842,7 +847,7 @@ export default function TestClient() {
                   </span>
                   <Link
                     href={surah ? `/hifz/recite?surah=${surah.slug}&ayah=${q.ayah}&from=test` : '/hifz'}
-                    className="ml-auto font-semibold text-[#1FA36B] underline"
+                    className="ml-auto font-semibold text-[#15803D] underline"
                   >
                     {t('test.reciteCoach')}
                   </Link>
@@ -913,7 +918,7 @@ export default function TestClient() {
           {questions.map((_, i) => (
             <span
               key={i}
-              className={`h-2 flex-1 rounded-full ${i < idx ? 'bg-[#57D798]' : i === idx ? 'bg-[#1FA36B]' : 'bg-[#E5E7EB]'}`}
+              className={`h-2 flex-1 rounded-full ${i < idx ? 'bg-[#57D798]' : i === idx ? 'bg-[#15803D]' : 'bg-[#E5E7EB]'}`}
             />
           ))}
         </div>
@@ -990,7 +995,7 @@ export default function TestClient() {
               title={t('test.hideSurahTitle')}
               className="rounded-full bg-white/15 px-3 py-1.5 text-sm font-bold text-white hover:bg-white/25"
             >
-              {eyeOff ? '👁' : '👁‍🗨'}
+              <OutlineIcon name="eye" className="h-5 w-5" />
             </button>
           </div>
         </section>
@@ -1009,7 +1014,7 @@ export default function TestClient() {
             {acc}%
           </span>
           <span className="rounded-full border border-[#E5E7EB] bg-white px-3 py-1.5 text-sm font-bold">
-            🔥 {streak}
+            <span className="inline-flex items-center gap-1"><OutlineIcon name="flame" className="h-4 w-4 text-[#B45309]" />{streak}</span>
           </span>
           <span
             className={`rounded-full border px-3 py-1.5 text-sm font-bold ${lowTime ? 'border-[#DC2626] bg-[#FEE2E2] text-[#DC2626]' : 'border-[#E5E7EB] bg-white'}`}
@@ -1058,7 +1063,7 @@ export default function TestClient() {
             type="button"
             onClick={skip}
             disabled={markFlash !== null}
-            className="min-h-11 rounded-full border border-[#E5E7EB] px-5 py-2.5 text-sm font-semibold hover:border-[#1FA36B] disabled:opacity-50"
+            className="min-h-11 rounded-full border border-[#E5E7EB] px-5 py-2.5 text-sm font-semibold hover:border-[#15803D] disabled:opacity-50"
           >
             {t('test.skip')}
           </button>
@@ -1071,7 +1076,7 @@ export default function TestClient() {
             type="button"
             onClick={() => answer(true)}
             disabled={markFlash !== null}
-            className="min-h-11 rounded-full bg-[#102E26] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#1FA36B] disabled:opacity-50"
+            className="min-h-11 rounded-full bg-[#102E26] px-6 py-2.5 text-sm font-semibold text-white hover:bg-[#15803D] disabled:opacity-50"
           >
             {t('test.correctBtn')}
           </button>
@@ -1104,7 +1109,7 @@ export default function TestClient() {
           <p className="mt-1 text-sm text-[#5b6b62]">
             {t('test.unfinishedAnswered').replace('{a}', String(unfinished.results.length)).replace('{b}', String(unfinished.questions.length))} ·{' '}
             {t('test.unfinishedCorrect').replace('{n}', String(unfinished.results.filter(Boolean).length))} ·{' '}
-            {t('test.unfinishedStarted').replace('{date}', new Date(unfinished.startedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })).replace('{time}', new Date(unfinished.startedAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }))}
+            {t('test.unfinishedStarted').replace('{date}', new Date(unfinished.startedAt).toLocaleDateString(localeTag(), { month: 'short', day: 'numeric' })).replace('{time}', new Date(unfinished.startedAt).toLocaleTimeString(localeTag(), { hour: 'numeric', minute: '2-digit' }))}
             {unfinished.temporary ? ` · ${t('test.unfinishedTemporary')}` : ''}.
           </p>
           <div className="mt-3 flex flex-wrap gap-2">
@@ -1163,7 +1168,7 @@ export default function TestClient() {
                   setTestType(v);
                   if (v === 'difficult') setScope('weakest');
                 }}
-                className={`min-h-14 w-full rounded-xl border px-4 py-3 text-left ${testType === v ? 'border-[#1FA36B] bg-[#E4FFF2]' : 'border-[#E5E7EB] hover:border-[#1FA36B]'}`}
+                className={`min-h-14 w-full rounded-xl border px-4 py-3 text-left ${testType === v ? 'border-[#15803D] bg-[#E4FFF2]' : 'border-[#E5E7EB] hover:border-[#15803D]'}`}
               >
                 <span className="block text-sm font-bold text-[#102E26]">{testType === v ? `✓ ${label}` : label}</span>
                 <span className="mt-0.5 block text-xs leading-snug text-[#5b6b62]">{desc}</span>
@@ -1182,7 +1187,7 @@ export default function TestClient() {
                 type="button"
                 aria-pressed={duration === n}
                 onClick={() => setDuration(n)}
-                className={`min-h-12 rounded-full px-6 py-2.5 text-base font-bold ${duration === n ? 'bg-[#102E26] text-white' : 'border border-[#E5E7EB] hover:border-[#1FA36B]'}`}
+                className={`min-h-12 rounded-full px-6 py-2.5 text-base font-bold ${duration === n ? 'bg-[#102E26] text-white' : 'border border-[#E5E7EB] hover:border-[#15803D]'}`}
               >
                 {n}
               </button>
@@ -1251,7 +1256,7 @@ export default function TestClient() {
                         const s = getSurahById(startSurah);
                         if (s) setStartAyah(1 + Math.floor(Math.random() * s.ayahCount));
                       }}
-                      className="min-h-11 rounded-full border border-[#E5E7EB] px-4 py-2 text-sm font-semibold hover:border-[#1FA36B]"
+                      className="min-h-11 rounded-full border border-[#E5E7EB] px-4 py-2 text-sm font-semibold hover:border-[#15803D]"
                     >
                       {t('test.randomStart')}
                     </button>
@@ -1275,7 +1280,7 @@ export default function TestClient() {
                       type="button"
                       aria-pressed={timeLimitMinutes === m}
                       onClick={() => setTimeLimitMinutes(m)}
-                      className={`min-h-11 rounded-full px-4 py-2 text-sm font-semibold ${timeLimitMinutes === m ? 'bg-[#102E26] text-white' : 'border border-[#E5E7EB] hover:border-[#1FA36B]'}`}
+                      className={`min-h-11 rounded-full px-4 py-2 text-sm font-semibold ${timeLimitMinutes === m ? 'bg-[#102E26] text-white' : 'border border-[#E5E7EB] hover:border-[#15803D]'}`}
                     >
                       {m === 0 ? t('test.noTimeLimit') : t('test.minShort').replace('{n}', String(m))}
                     </button>
@@ -1297,7 +1302,7 @@ export default function TestClient() {
                       type="button"
                       aria-pressed={qLines === LINE_PRESETS[l]}
                       onClick={() => setQLines(LINE_PRESETS[l])}
-                      className={`min-h-11 rounded-full px-4 py-2 text-sm font-semibold capitalize ${qLines === LINE_PRESETS[l] ? 'bg-[#102E26] text-white' : 'border border-[#E5E7EB] hover:border-[#1FA36B]'}`}
+                      className={`min-h-11 rounded-full px-4 py-2 text-sm font-semibold capitalize ${qLines === LINE_PRESETS[l] ? 'bg-[#102E26] text-white' : 'border border-[#E5E7EB] hover:border-[#15803D]'}`}
                     >
                       {l === 'short' ? t('test.lengthShort') : l === 'medium' ? t('test.lengthMedium') : t('test.lengthLong')} ({LINE_PRESETS[l]} lines)
                     </button>
@@ -1337,7 +1342,7 @@ export default function TestClient() {
                       type="button"
                       aria-pressed={scope === v}
                       onClick={() => setScope(v)}
-                      className={`min-h-11 rounded-full px-4 py-2 text-sm font-semibold ${scope === v ? 'bg-[#102E26] text-white' : 'border border-[#E5E7EB] hover:border-[#1FA36B]'}`}
+                      className={`min-h-11 rounded-full px-4 py-2 text-sm font-semibold ${scope === v ? 'bg-[#102E26] text-white' : 'border border-[#E5E7EB] hover:border-[#15803D]'}`}
                     >
                       {label}
                     </button>
@@ -1404,7 +1409,7 @@ export default function TestClient() {
         {counts.practised === 0 && (
           <p className="mt-3 text-sm text-[#5b6b62]">
             {t('test.nothingPractisedNote')}{' '}
-            <Link href="/hifz/juz-amma" className="font-semibold text-[#1FA36B] underline">
+            <Link href="/hifz/juz-amma" className="font-semibold text-[#15803D] underline">
               {t('test.startJuzAmmaFirst')}
             </Link>
           </p>
@@ -1434,7 +1439,7 @@ export default function TestClient() {
                   {Math.floor(s.seconds / 60)}:{String(s.seconds % 60).padStart(2, '0')}
                 </span>
                 <span className="ml-auto text-xs text-[#5b6b62]">
-                  {new Date(s.at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}
+                  {new Date(s.at).toLocaleDateString(localeTag(), { month: 'short', day: 'numeric' })}
                 </span>
               </li>
             ))}
@@ -1457,7 +1462,7 @@ export default function TestClient() {
                 {surah && ins.ayah && (
                   <Link
                     href={`/hifz/recite?surah=${surah.slug}&ayah=${ins.ayah}&from=test`}
-                    className="mt-1 inline-block font-semibold text-[#1FA36B] underline"
+                    className="mt-1 inline-block font-semibold text-[#15803D] underline"
                   >
                     {t('test.reciteCoach')}
                   </Link>
@@ -1473,7 +1478,7 @@ export default function TestClient() {
               setScope('weakest');
               setNotice(t('test.weakestSelectedNote').replace('{weak}', t('test.weakestLinkShort')));
             }}
-            className="min-h-11 rounded-full border border-[#E5E7EB] px-4 py-2 text-sm font-semibold hover:border-[#1FA36B]"
+            className="min-h-11 rounded-full border border-[#E5E7EB] px-4 py-2 text-sm font-semibold hover:border-[#15803D]"
           >
             {t('test.weakestLinkCount').replace('{weak}', t('test.weakestLink')).replace('{n}', String(weakestCount)).replace('{ayahs}', weakestCount === 1 ? t('common.ayah') : t('common.ayahs'))}
           </button>
@@ -1483,7 +1488,7 @@ export default function TestClient() {
               setScope('memorised');
               setNotice(t('test.memorisedSelectedNote').replace('{mem}', t('test.scopeMemorised')));
             }}
-            className="min-h-11 rounded-full border border-[#E5E7EB] px-4 py-2 text-sm font-semibold hover:border-[#1FA36B]"
+            className="min-h-11 rounded-full border border-[#E5E7EB] px-4 py-2 text-sm font-semibold hover:border-[#15803D]"
           >
             {t('test.scopeMemorised')} ({counts.memorised} {counts.memorised === 1 ? t('common.ayah') : t('common.ayahs')})
           </button>

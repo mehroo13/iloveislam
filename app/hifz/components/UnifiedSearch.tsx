@@ -27,7 +27,10 @@
 // A surah-name query shows the surah card AND the ayah results —
 // the name never hijacks the word search.
 //
-// Word search is the one backend (/api/quran/word-search): Arabic +
+// Jumps (surah names/aliases, references, Ayatul Kursi, page/juz,
+// Arabic/Urdu-script names) resolve from the local index in
+// lib/search-jump.ts — fully offline, no fetch. Word search is the
+// one backend (/api/quran/word-search): Arabic +
 // English, diacritic-insensitive, exact-match-first, translations
 // on Arabic results, capped at 20 with a truthful count ("Showing
 // 20 of 2,156 matches" — there is no Load more because Quran.com's
@@ -62,7 +65,7 @@
 // something; failed / 0-result queries are never recorded; entries
 // truncate at 60 characters.
 //
-// Everything free, no Premium, no Tarteel branding. The hub's first
+// No Tarteel branding. The hub's first
 // viewport keeps the Tarteel-minimal look (header + empty middle +
 // pill) — the pill is sticky at the top now instead of docked at
 // the bottom, per the rebuild plan.
@@ -78,6 +81,7 @@ import {
   parseSearchJump,
   type SearchJump,
 } from '../lib/search-jump';
+import { editionPageForVerse } from '../lib/mushaf-page-ranges';
 import {
   juzFirstPageForEdition,
   surahFirstPageForEdition,
@@ -181,11 +185,11 @@ function getSpeechRecognition(): SpeechRecognitionCtor | null {
   return typeof Ctor === 'function' ? Ctor : null;
 }
 
-const QUICK_LINKS: { label: string; query: string }[] = [
-  { label: 'Juz 30', query: 'juz 30' },
-  { label: 'Ayat al-Kursi · 2:255', query: '2:255' },
-  { label: 'Surah Al-Mulk', query: 'Al-Mulk' },
-  { label: 'Surah Al-Kahf', query: 'Al-Kahf' },
+const QUICK_LINKS: { labelKey: string; query: string }[] = [
+  { labelKey: 'search.quickJuz30', query: 'juz 30' },
+  { labelKey: 'search.quickKursi', query: '2:255' },
+  { labelKey: 'search.quickMulk', query: 'Al-Mulk' },
+  { labelKey: 'search.quickKahf', query: 'Al-Kahf' },
 ];
 
 export default function UnifiedSearch({
@@ -214,9 +218,15 @@ export default function UnifiedSearch({
   const [resultsTotalMatches, setResultsTotalMatches] = useState(0);
   const [resultsDeadEnd, setResultsDeadEnd] = useState<string | null>(null);
   const [resultsTooLong, setResultsTooLong] = useState(false);
+  // v1.34 offline: word search could not run (no connection) but the
+  // local jump result stands — a calm note, never a red error.
+  const [resultsOfflineNote, setResultsOfflineNote] = useState(false);
   const [ayahCardText, setAyahCardText] = useState<{ text: string; translation: string } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // v1.27 search race guard: every run takes an epoch; stale
+  // async results/errors/loading from older runs are discarded.
+  const searchEpochRef = useRef(0); const searchAbortRef=useRef<AbortController|null>(null);
   const [recentSearches, setRecentSearches] = useState<string[]>([]);
   const [copied, setCopied] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -404,18 +414,13 @@ export default function UnifiedSearch({
   }, []);
 
   /** Resolve an ayah's own page in the current edition (for overlay
-   *  jumps — the hub goes to the coach and needs no page). */
+   *  jumps — the hub goes to the coach and needs no page). Local page
+   *  ranges, no network: an ayah jump lands on its real page offline
+   *  too (v1.34; this used to fetch and fall back to the surah's
+   *  first page when offline). */
   const resolveAyahPage = useCallback(
-    async (surahId: number, ayah: number): Promise<number | null> => {
-      try {
-        const res = await fetch(`/api/quran/word-search?verse=${surahId}:${ayah}&edition=${edition}`);
-        if (!res.ok) return null;
-        const d = (await res.json()) as { verse?: { page?: number } };
-        return typeof d?.verse?.page === 'number' ? d.verse.page : null;
-      } catch {
-        return null;
-      }
-    },
+    (surahId: number, ayah: number): number =>
+      editionPageForVerse(edition, `${surahId}:${ayah}`),
     [edition],
   );
 
@@ -437,8 +442,8 @@ export default function UnifiedSearch({
             : `${s.name} ${s.id}:${jump.from}–${jump.to}`;
         const sub =
           jump.kind === 'ayah'
-            ? `Ayah ${s.id}:${ayah} · ${s.ayahCount} ayahs in this surah`
-            : `Ayat ${s.id}:${jump.from}–${jump.to} · opens at ${s.id}:${ayah}`;
+            ? t('search.ayahSub').replace('{ref}', `${s.id}:${ayah}`).replace('{n}', String(s.ayahCount))
+            : t('search.rangeSub').replace('{range}', `${s.id}:${jump.from}–${jump.to}`).replace('{ref}', `${s.id}:${ayah}`);
         return [
           {
             key: `ayah-${s.id}:${ayah}`,
@@ -452,7 +457,7 @@ export default function UnifiedSearch({
                 leaveSearchFor(query, `/hifz/recite?surah=${s.slug}&ayah=${ayah}&from=search:${encodeURIComponent(query)}`);
               } else if (onSelectPage) {
                 return (async () => {
-                  const page = await resolveAyahPage(s.id, ayah);
+                  const page = resolveAyahPage(s.id, ayah);
                   // Overlay: search entry first (no-op if the submit
                   // already pushed it), then the jumped-reader entry,
                   // then the in-place jump. The `/` push is what makes
@@ -461,7 +466,7 @@ export default function UnifiedSearch({
                   // the search entry and Back pops the search itself.
                   await ensureOverlaySearchEntry(query);
                   void router.push('/', { scroll: false });
-                  onSelectPage(page ?? surahFirstPageForEdition(edition)[s.id] ?? 1, s.id, `${s.id}:${ayah}`);
+                  onSelectPage(page, s.id, `${s.id}:${ayah}`);
                 })();
               }
             }),
@@ -472,9 +477,9 @@ export default function UnifiedSearch({
         const firstPage = surahFirstPageForEdition(edition);
         return jump.surahs.map((s) => ({
           key: `surah-${s.id}`,
-          label: `Surah ${s.name}`,
-          sub: `${s.ayahCount} ayahs · Starts on Mushaf page ${firstPage[s.id] ?? '?'}`,
-          note: jump.fuzzy ? t('search.didYouMean').replace('{s}', `Surah ${s.name}`) : undefined,
+          label: t('search.surahLabel').replace('{name}', s.name),
+          sub: t('search.surahSub').replace('{n}', String(s.ayahCount)).replace('{page}', String(firstPage[s.id] ?? '?')),
+          note: jump.fuzzy ? t('search.didYouMean').replace('{s}', t('search.surahLabel').replace('{name}', s.name)) : undefined,
           go: go(async () => {
             if (isHub) {
               leaveSearchFor(query, `/hifz/${s.slug}`);
@@ -495,8 +500,8 @@ export default function UnifiedSearch({
         return [
           {
             key: `pg-${n}`,
-            label: `Mushaf page ${n}`,
-            sub: names || 'Mushaf page',
+            label: t('search.pageLabel').replace('{n}', String(n)),
+            sub: names || t('search.pageSub'),
             go: go(async () => {
               if (isHub) {
                 leaveSearchFor(query, `/hifz/mushaf?page=${n}`);
@@ -516,8 +521,8 @@ export default function UnifiedSearch({
       return [
         {
           key: `juz-${n}`,
-          label: `Juz ${n}`,
-          sub: juzInfo ? `${juzInfo.totalAyahs} ayahs · Starts on page ${firstPage}` : 'Open this Juz',
+          label: t('search.juzLabel').replace('{n}', String(n)),
+          sub: juzInfo ? t('search.juzSub').replace('{n}', String(juzInfo.totalAyahs)).replace('{page}', String(firstPage)) : t('search.openJuz'),
           go: go(async () => {
             if (isHub) {
               leaveSearchFor(query, `/hifz/juz/${n}`);
@@ -544,7 +549,7 @@ export default function UnifiedSearch({
       const scope = scopeSurah ? `&surah=${scopeSurah.id}` : '';
       const translation = getTranslationId();
       const res = await fetch(
-        `/api/quran/word-search?q=${encodeURIComponent(query)}&edition=${edition}&limit=${limit}&translation=${translation}${scope}`,
+        `https://www.iloveislam.life/api/quran/word-search?q=${encodeURIComponent(query)}&edition=${edition}&limit=${limit}&translation=${translation}${scope}`,
       );
       if (!res.ok) return null;
       const d = (await res.json()) as {
@@ -569,6 +574,9 @@ export default function UnifiedSearch({
     async (query: string, opts?: { fromRestore?: boolean }) => {
       const queryTrim = query.trim();
       if (!queryTrim) return;
+      searchAbortRef.current?.abort(); searchAbortRef.current=new AbortController(); const signal=searchAbortRef.current.signal;
+      const epoch = ++searchEpochRef.current;
+      const stale = () => searchEpochRef.current !== epoch;
       // Hub: the submitted query goes in the URL, so Back from the
       // coach lands on a URL that re-runs it (see the header note).
       syncSearchUrl(queryTrim);
@@ -594,10 +602,18 @@ export default function UnifiedSearch({
       setResultsTotalMatches(0);
       setResultsDeadEnd(null);
       setResultsTooLong(false);
+      setResultsOfflineNote(false);
       setAyahCardText(null);
       setVoiceAlternatives([]);
 
-      const jump = parseSearchJump(queryTrim, ctxSurahId);
+      // Overlong: refuse locally (the route's cap is 200 chars) so
+      // the honest message shows offline too, with no fetch at all.
+      if (queryTrim.length > 200) {
+        setResultsTooLong(true);
+        setLoading(false);
+        return;
+      }
+      const jump = parseSearchJump(queryTrim, ctxSurahId, edition);
       if (jump) {
         const actions = jumpActions(jump, queryTrim);
         setResultsJumps(actions);
@@ -613,18 +629,24 @@ export default function UnifiedSearch({
             // route the coach uses — exactly like ReciteClient.
             const translationId = getTranslationId();
             const vres = await fetch(
-              `/api/quran/verses/by_key/${s.id}:${ayah}?fields=text_uthmani&translations=${translationId === KHATTAB_TRANSLATION_ID ? 20 : translationId}&language=en`,
+              `https://www.iloveislam.life/api/quran/verses/by_key/${s.id}:${ayah}?fields=text_uthmani&translations=${translationId === KHATTAB_TRANSLATION_ID ? 20 : translationId}&language=en`, {signal},
             );
             if (vres.ok) {
               const vdata = await vres.json();
-              const verse = (vdata as { verse?: { text_uthmani?: string; translations?: { text?: string }[] } })?.verse;
+              const verse = (vdata as { verse?: { verse_key?: string; text_uthmani?: string; translations?: { resource_id?: number; text?: string }[] } })?.verse;
+              // v1.27: verse_key must match the request and the
+              // translation is picked by resource_id, not [0].
+              const picked =
+                verse?.verse_key === `${s.id}:${ayah}`
+                  ? verse.translations?.find(
+                      (e) => e.resource_id === (translationId === KHATTAB_TRANSLATION_ID ? 20 : translationId),
+                    ) ?? (verse.translations?.length === 1 && verse.translations[0].resource_id === undefined ? verse.translations[0] : undefined)
+                  : undefined;
               let translation =
-                typeof verse?.translations?.[0]?.text === 'string'
-                  ? stripHtml(verse.translations[0].text)
-                  : '';
+                typeof picked?.text === 'string' ? stripHtml(picked.text) : '';
               if (translationId === KHATTAB_TRANSLATION_ID) {
                 try {
-                  const kRes = await fetch(`/api/quran/khattab/${s.id}`);
+                  const kRes = await fetch(`https://www.iloveislam.life/api/quran/khattab/${s.id}`,{signal});
                   if (kRes.ok) {
                     const kData = (await kRes.json()) as { translations?: Record<number, string> };
                     const text = kData.translations?.[ayah];
@@ -634,10 +656,12 @@ export default function UnifiedSearch({
                   /* keep the v4 text as the fallback */
                 }
               }
-              setAyahCardText({
-                text: typeof verse?.text_uthmani === 'string' ? verse.text_uthmani : '',
-                translation,
-              });
+              if (!stale()) {
+                setAyahCardText({
+                  text: typeof verse?.text_uthmani === 'string' ? verse.text_uthmani : '',
+                  translation,
+                });
+              }
             }
           } catch {
             /* card without text — the link still works */
@@ -648,22 +672,26 @@ export default function UnifiedSearch({
         if (jump.kind === 'surahs') {
           try {
             const words = await fetchWords(queryTrim, 20);
-            if (words) {
+            if (words && !stale()) {
               setResultsWords(words.results);
               setResultsTotal(words.results.length);
               setResultsTotalMatches(words.totalMatches);
               setResultsTooLong(words.tooLong);
             }
           } catch {
-            setError(t('search.error'));
+            // Offline: the surah card above is the result; word rows
+            // are the only part that needs a connection.
+            if (!stale()) setResultsOfflineNote(true);
           }
         }
-        setLoading(false);
-        recordFound(queryTrim);
+        if (!stale()) {
+          setLoading(false);
+          recordFound(queryTrim);
+        }
         return;
       }
 
-      const dead = deadEndFor(queryTrim, ctxSurahId);
+      const dead = deadEndFor(queryTrim, ctxSurahId, edition);
       if (dead) {
         setResultsDeadEnd(dead);
         setLoading(false);
@@ -672,6 +700,7 @@ export default function UnifiedSearch({
 
       try {
         const words = await fetchWords(queryTrim, 20);
+        if (stale()) return;
         if (!words) {
           setError(t('search.error'));
           setResultsWords([]);
@@ -687,13 +716,17 @@ export default function UnifiedSearch({
           if (words.results.length > 0) recordFound(queryTrim);
         }
       } catch {
-        setError(t('search.error'));
-        setResultsWords([]);
+        // Network failure: clear offline empty state (jump queries
+        // still work — say so) instead of a generic error.
+        if (!stale()) {
+          setResultsOfflineNote(true);
+          setResultsWords([]);
+        }
       } finally {
-        setLoading(false);
+        if (!stale()) setLoading(false);
       }
     },
-    [ctxSurahId, fetchWords, getTranslationId, jumpActions, recordFound, syncSearchUrl, t, overlaySearchUrlFor, router],
+    [ctxSurahId, edition, fetchWords, getTranslationId, jumpActions, recordFound, syncSearchUrl, t, overlaySearchUrlFor, router],
   );
 
   // Live suggestions as you type (debounced): jump cards, reference
@@ -712,17 +745,17 @@ export default function UnifiedSearch({
     setSuggesting(true);
     let cancelled = false;
     const timer = window.setTimeout(() => {
-      const jump = parseSearchJump(trimmed, ctxSurahId);
+      const jump = parseSearchJump(trimmed, ctxSurahId, edition);
       if (!cancelled) {
         setSuggestJumps(jump ? jumpActions(jump, trimmed) : null);
-        setSuggestDeadEnd(jump ? null : deadEndFor(trimmed, ctxSurahId));
+        setSuggestDeadEnd(jump ? null : deadEndFor(trimmed, ctxSurahId, edition));
       }
       // Word suggestions run for plain words AND for surah names
       // (card + ayah results) — never for pure references or dead
       // ends. A failed fetch leaves the jump cards standing.
       const wantsWords =
         !jump || jump.kind === 'surahs';
-      const isDead = !jump && deadEndFor(trimmed, ctxSurahId) !== null;
+      const isDead = !jump && deadEndFor(trimmed, ctxSurahId, edition) !== null;
       if (!wantsWords || isDead) {
         if (!cancelled) {
           setSuggestWords([]);
@@ -745,7 +778,7 @@ export default function UnifiedSearch({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [q, submitted, ctxSurahId, fetchWords, jumpActions]);
+  }, [q, submitted, ctxSurahId, edition, fetchWords, jumpActions]);
 
   // A ?q= deep link (mistake sheet, shared link) runs once on mount.
   // The same effect also handles Back/Forward WITHIN the search:
@@ -778,6 +811,7 @@ export default function UnifiedSearch({
       setResultsTotalMatches(0);
       setResultsDeadEnd(null);
       setResultsTooLong(false);
+      setResultsOfflineNote(false);
       setAyahCardText(null);
       setError(null);
       return;
@@ -923,7 +957,7 @@ export default function UnifiedSearch({
   const showingEmpty = !submitted && q.trim() === '';
 
   // --- per-variant chrome (same layout, hub palette vs reader vars) ---
-  const bg = isHub ? 'bg-[#F1F2F4]' : '';
+  const bg = isHub ? 'bg-page' : '';
   const ink = isHub ? 'text-[#111827]' : 'text-[var(--reader-ink)]';
   const muted = isHub ? 'text-[#6B7280]' : 'text-[var(--reader-muted)]';
   const card = isHub
@@ -931,22 +965,22 @@ export default function UnifiedSearch({
     : 'rounded-xl border border-[#E5E7EB] bg-white shadow-[0_1px_3px_rgba(0,0,0,0.05)]';
   const rowBorder = isHub ? 'border-[#E8EAED]' : 'border-[#E5E7EB]';
   const pillBg = isHub ? 'bg-[#E8EAED]' : 'bg-[#E5E7EB]';
-  const containerBg = isHub ? 'bg-[#F1F2F4]' : 'bg-[var(--reader-bg)]';
+  const containerBg = isHub ? 'bg-page' : 'bg-[var(--reader-bg)]';
 
   const renderJumpList = (actions: JumpAction[]) => (
-    <ul className="space-y-2">
+    <ul className="divide-y divide-hairline overflow-hidden rounded-2xl border border-hairline bg-card shadow-card">
       {actions.map((a) => (
         <li key={a.key}>
           <button
             type="button"
             onClick={() => void a.go()}
-            className={`flex w-full items-center gap-3 rounded-xl border ${rowBorder} bg-white px-4 py-3 text-left shadow-[0_1px_3px_rgba(0,0,0,0.05)] hover:border-[#1FA36B]`}
+            className="press flex min-h-[56px] w-full items-center gap-3 px-5 py-3 text-left"
           >
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={`h-5 w-5 shrink-0 ${muted}`} aria-hidden="true">
               <path d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607Z" />
             </svg>
             <span className="min-w-0 flex-1">
-              {a.note && <span className={`block text-[12px] font-semibold text-[#1FA36B]`}>{a.note}</span>}
+              {a.note && <span className={`block text-[12px] font-semibold text-[#15803D]`}>{a.note}</span>}
               <span className={`block truncate text-[15px] font-bold ${ink}`}>{a.label}</span>
               <span className={`block text-[12px] ${muted}`}>{a.sub}</span>
               {ayahCardText && a.key.startsWith('ayah-') && (
@@ -962,7 +996,7 @@ export default function UnifiedSearch({
                 </>
               )}
             </span>
-            <span aria-hidden="true" className="shrink-0 font-bold text-[#1FA36B]">→</span>
+            <span aria-hidden="true" className="shrink-0 font-bold text-[#15803D]">→</span>
           </button>
         </li>
       ))}
@@ -982,7 +1016,7 @@ export default function UnifiedSearch({
             >
               <span className="flex items-center gap-2 text-sm">
                 <span className={`rounded-md border ${rowBorder} px-2 py-0.5 text-xs font-bold ${ink}`}>{r.verse_key}</span>
-                <span className={`font-bold ${ink}`}>{surah ? surah.name : `Surah ${r.surah}`}</span>
+                <span className={`font-bold ${ink}`}>{surah ? surah.name : t('search.surahLabel').replace('{name}', String(r.surah))}</span>
                 <span className={`ml-auto text-xs ${muted}`}>Page {r.page}</span>
               </span>
               {r.text && (
@@ -999,21 +1033,21 @@ export default function UnifiedSearch({
                 <button
                   type="button"
                   onClick={() => void shareResult(r)}
-                  className={`min-h-11 rounded-full border ${rowBorder} px-3.5 py-1.5 text-sm font-semibold ${ink} hover:border-[#1FA36B]`}
+                  className={`min-h-11 rounded-full border ${rowBorder} px-3.5 py-1.5 text-sm font-semibold ${ink} hover:border-[#15803D]`}
                 >
                   {t('search.share')}
                 </button>
                 <button
                   type="button"
                   onClick={() => void copyText(`${r.text} (${r.verse_key})`, r.verse_key)}
-                  className={`min-h-11 rounded-full border ${rowBorder} px-3.5 py-1.5 text-sm font-semibold ${ink} hover:border-[#1FA36B]`}
+                  className={`min-h-11 rounded-full border ${rowBorder} px-3.5 py-1.5 text-sm font-semibold ${ink} hover:border-[#15803D]`}
                 >
                   {copied === r.verse_key ? t('search.copied') : t('search.copy')}
                 </button>
                 <button
                   type="button"
                   onClick={() => void goToAyah(r)}
-                  className={`ml-auto text-sm font-semibold text-[#1FA36B]`}
+                  className={`ml-auto text-sm font-semibold text-[#15803D]`}
                 >
                   {t('search.openInCoach')} →
                 </button>
@@ -1029,22 +1063,22 @@ export default function UnifiedSearch({
     <div
       className={
         isHub
-          ? `${bg} flex min-h-[100dvh] flex-col`
+          ? `${bg} ili-search flex min-h-[100dvh] flex-col`
           : // Overlay: fill the absolute inset-0 shell (not 100dvh —
             // a taller child would overflow it with nowhere to
             // scroll); the content <main> below owns the scroll.
-            'flex min-h-0 flex-1 flex-col'
+            'ili-search flex min-h-0 flex-1 flex-col'
       }
     >
       {/* Header: back arrow left + "Search" title right. Hub back is
           a fixed destination (the Features menu) — never
           router.back(), which can loop or leave the app. */}
-      <div className="flex shrink-0 items-center justify-between px-3 pt-4 sm:px-5">
+      <div className="safe-pt-4 safe-px-3 flex shrink-0 items-center gap-3 px-3 sm:px-5">
         {isHub ? (
           <Link
             href="/?dashboard=1"
             aria-label={t('rb.search.goBack')}
-            className="flex h-11 w-11 items-center justify-center rounded-full border border-[#111827]/25 bg-transparent text-[#111827] hover:bg-white"
+            className="press flex h-11 w-11 items-center justify-center rounded-full border border-hairline bg-card text-ink"
           >
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5" aria-hidden="true">
               <path d="M15.75 19.5 8.25 12l7.5-7.5" />
@@ -1062,26 +1096,31 @@ export default function UnifiedSearch({
             </svg>
           </button>
         )}
-        <h2 className={`text-xl font-bold ${ink}`}>{t('common.search')}</h2>
+        <h2 className={`text-xl font-semibold ${ink}`}>{t('common.search')}</h2>
       </div>
 
       {/* Search pill — STICKY at the top under the header (not docked
           at the bottom): magnifier + input + green mic INSIDE the
           pill. The magnifier is the visible submit button; Enter and
           tapping a suggestion/result also submit. */}
-      <div className={`sticky top-0 z-10 ${containerBg} px-3 pb-2 pt-3 sm:px-5`}>
+      {/* Hub (window scroll): the pill sticks to the top, so its
+          top padding must clear the status bar (safe-pt-3 = the
+          same 0.75rem + inset; 0 inset on desktop). The overlay
+          variant sits under an already-safe header in a fixed
+          shell, so it keeps plain pt-3 — no double padding. */}
+      <div className={`sticky top-0 z-10 ${containerBg} px-3 pb-2 sm:px-5 ${isHub ? 'safe-pt-3' : 'pt-3'}`}>
         <form
           onSubmit={(e) => {
             e.preventDefault();
             void runSearch(q);
           }}
         >
-          <div className={`flex items-center gap-2 rounded-full border border-transparent ${pillBg} py-1.5 pl-2 pr-1.5 shadow-sm focus-within:border-[#1FA36B] focus-within:bg-white`}>
+          <div className={`flex items-center gap-2 rounded-full border border-transparent ${pillBg} py-1.5 pl-2 pr-1.5 shadow-sm focus-within:border-[#15803D] focus-within:bg-white`}>
             <button
               type="submit"
               aria-label={t('common.search')}
               disabled={loading || !q.trim()}
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#6B7280] hover:text-[#1FA36B] disabled:opacity-50"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#6B7280] hover:text-[#15803D] disabled:opacity-50"
             >
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5" aria-hidden="true">
                 <path d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607Z" />
@@ -1099,14 +1138,14 @@ export default function UnifiedSearch({
               value={q}
               onChange={(e) => onQueryChange(e.target.value)}
               placeholder={t('rb.search.example')}
-              className="min-w-0 flex-1 bg-transparent text-sm text-[#111827] outline-none placeholder:text-[#9CA3AF]"
+              className="min-w-0 flex-1 bg-transparent text-base text-ink outline-none placeholder:text-[#9CA3AF]"
             />
             <button
               type="button"
               onClick={startListening}
               aria-label={t('rb.search.voiceSearch')}
               aria-pressed={listening}
-              className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white shadow-sm hover:brightness-105 ${listening ? 'animate-pulse bg-[#DC2626]' : 'bg-[#57D798]'}`}
+              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full shadow-sm hover:brightness-105 ${listening ? 'animate-pulse bg-[#DC2626] text-white' : 'bg-brand text-deep'}`}
             >
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5" aria-hidden="true">
                 <path d="M12 18.75a6 6 0 0 0 6-6v-1.5m-6 7.5a6 6 0 0 1-6-6v-1.5m6 7.5v3.75m-3.75 0h7.5M12 15.75a3 3 0 0 0 3-3V4.5a3 3 0 1 0-6 0v8.25a3 3 0 0 0 3 3Z" />
@@ -1119,7 +1158,7 @@ export default function UnifiedSearch({
             the honest "type instead" hint. No separate voice card,
             no How-it-works on this screen. */}
         {listening ? (
-          <p role="status" className="px-2 pt-2 text-[13px] font-semibold text-[#1FA36B]">{t('voice.listeningNow')}</p>
+          <p role="status" className="px-2 pt-2 text-[13px] font-semibold text-[#15803D]">{t('voice.listeningNow')}</p>
         ) : voiceNotice ? (
           <p role="status" className="px-2 pt-2 text-[13px] text-[#5b6b62]">{voiceNotice}</p>
         ) : !speechSupported ? (
@@ -1138,7 +1177,7 @@ export default function UnifiedSearch({
                   setQ(alt);
                   void runSearch(alt);
                 }}
-                className="min-h-9 rounded-full border border-[#E8EAED] bg-white px-3 py-1 text-[13px] font-semibold text-[#111827] hover:border-[#1FA36B]"
+                className="min-h-9 rounded-full border border-[#E8EAED] bg-white px-3 py-1 text-[13px] font-semibold text-[#111827] hover:border-[#15803D]"
               >
                 {alt}
               </button>
@@ -1152,7 +1191,7 @@ export default function UnifiedSearch({
               {t('search.searchWithin').replace('{s}', scopeSurah.name)}
             </span>
             {isHub && (
-              <Link href="/hifz/search" className="rounded-full px-2 py-1 text-[13px] font-semibold text-[#1FA36B] hover:bg-white">
+              <Link href="/hifz/search" className="rounded-full px-2 py-1 text-[13px] font-semibold text-[#15803D] hover:bg-white">
                 {t('search.clearScope')}
               </Link>
             )}
@@ -1165,8 +1204,8 @@ export default function UnifiedSearch({
       <main
         className={
           isHub
-            ? 'flex-1 px-3 pb-10 pt-2 sm:px-5'
-            : 'min-h-0 flex-1 overflow-y-auto px-3 pb-10 pt-2 sm:px-5'
+            ? 'safe-pb-10 flex-1 px-3 pt-2 sm:px-5'
+            : 'safe-pb-10 min-h-0 flex-1 overflow-y-auto px-3 pt-2 sm:px-5'
         }
       >
         {error && (
@@ -1218,7 +1257,10 @@ export default function UnifiedSearch({
             {resultsTooLong && (
               <p className={`mt-3 text-sm ${muted}`}>{t('search.tooLong')}</p>
             )}
-            {resultsJumps === null && resultsWords.length === 0 && !loading && !resultsDeadEnd && !resultsTooLong && !error && (
+            {resultsOfflineNote && !loading && (
+              <p role="status" className={`mt-3 text-sm ${muted}`}>{t('search.offlineWords')}</p>
+            )}
+            {resultsJumps === null && resultsWords.length === 0 && !loading && !resultsDeadEnd && !resultsTooLong && !resultsOfflineNote && !error && (
               <p className={`mt-3 text-sm ${muted}`}>{t('search.nothingFound')}</p>
             )}
             {loading && (
@@ -1239,7 +1281,7 @@ export default function UnifiedSearch({
                   <button
                     type="button"
                     onClick={clearRecentSearches}
-                    className="min-h-11 rounded-full px-3 py-1.5 text-sm font-semibold text-[#1FA36B] hover:bg-[#F1F2F4]"
+                    className="min-h-11 rounded-full px-3 py-1.5 text-sm font-semibold text-[#15803D] hover:bg-[#F1F2F4]"
                   >
                     {t('sheet.clear')}
                   </button>
@@ -1254,7 +1296,7 @@ export default function UnifiedSearch({
                           setQ(item);
                           void runSearch(item);
                         }}
-                        className={`flex w-full items-center gap-3 rounded-xl border ${rowBorder} bg-white px-4 py-3 text-left shadow-[0_1px_3px_rgba(0,0,0,0.05)] hover:border-[#1FA36B]`}
+                        className="press flex min-h-[56px] w-full items-center gap-3 text-left"
                       >
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={`h-[18px] w-[18px] shrink-0 ${muted}`} aria-hidden="true">
                           <circle cx="11" cy="11" r="6.5" />
@@ -1270,9 +1312,9 @@ export default function UnifiedSearch({
             {/* Quick links — the empty state's only other content. */}
             <section aria-label={t('search.quickLinks')} className={isHub ? card + ' p-5 sm:p-6' : 'mt-5'}>
               <h2 className={`text-sm font-bold ${ink}`}>{t('search.quickLinks')}</h2>
-              <ul className="mt-3 space-y-2">
+              <ul className="mt-2 divide-y divide-hairline">
                 {QUICK_LINKS.map((ql) => {
-                  const jump = parseSearchJump(ql.query, ctxSurahId);
+                  const jump = parseSearchJump(ql.query, ctxSurahId, edition);
                   const actions = jump ? jumpActions(jump, ql.query) : [];
                   const a = actions[0];
                   if (!a) return null;
@@ -1281,10 +1323,10 @@ export default function UnifiedSearch({
                       <button
                         type="button"
                         onClick={() => void a.go()}
-                        className={`flex w-full items-center gap-3 rounded-xl border ${rowBorder} bg-white px-4 py-3 text-left shadow-[0_1px_3px_rgba(0,0,0,0.05)] hover:border-[#1FA36B]`}
+                        className="press flex min-h-[56px] w-full items-center gap-3 text-left"
                       >
-                        <span className={`min-w-0 flex-1 truncate text-[15px] font-semibold ${ink}`}>{ql.label}</span>
-                        <span aria-hidden="true" className="shrink-0 font-bold text-[#1FA36B]">→</span>
+                        <span className={`min-w-0 flex-1 truncate text-[15px] font-semibold ${ink}`}>{t(ql.labelKey)}</span>
+                        <span aria-hidden="true" className="shrink-0 font-bold text-[#15803D]">→</span>
                       </button>
                     </li>
                   );

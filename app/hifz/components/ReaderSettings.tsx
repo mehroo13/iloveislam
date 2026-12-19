@@ -26,7 +26,7 @@
 //
 // Alive pass (2026-11-25): every remaining row works. Hidden Verses
 // is a real switch on the reader's state; Language is a real picker
-// over the 8 locales; Reciters is a real picker over the 12
+// over the 13 locales (v1.6 FIX 4); Reciters is a real picker over the 12
 // recitations (the reader's Listen uses the picked one); Testing
 // Mode opens the reader in Testing Mode; Data Usage shows the real
 // on-device storage numbers. Leaderboard follow-up: the Privacy row
@@ -36,20 +36,22 @@
 
 'use client';
 
+import { afterPaint } from '../lib/after-paint';
 import { useEffect, useRef, useState } from 'react';
-import { getSupabase } from '../lib/supabase';
 import { DEFAULT_RECITER_ID, DEFAULT_TRANSLATION_ID, loadSettings, saveSettings } from '../progress';
 import { TAFSIR_ID } from '../../quran/lib';
 import type { ReaderLayoutMode } from '../lib/layout-mode';
+import type { PageFlow } from '../lib/page-flow';
 import type { MushafVerse } from '../lib/fetch';
 import type { QuranScript } from '../lib/script';
-import type { MushafEditionId } from '../lib/mushaf-edition';
+import type { MushafEditionId, MushafLinesPerPage } from '../lib/mushaf-edition';
 import {
+  AiPersonalisationScreen,
+  CreditsScreen,
   DataUsageScreen,
   DeleteAudioScreen,
   DroppedConnectionScreen,
   HiddenVersesScreen,
-  InstallAppScreen,
   LanguageScreen,
   ListeningScreen,
   MarkingScreen,
@@ -64,8 +66,32 @@ import {
   ThemeScreen,
   TranslationsScreen,
 } from './SettingsScreens';
+/* v1.7 (item 38/G10): shared modal focus (trap + initial focus +
+   restoration) for the settings shell and its nested sub-screens. */
+import { useModalFocus } from './SharedSheets';
+import { FLOATING_BACK_THRESHOLD_PX, FloatingBackButton, PromoCard, useModalBackHandler } from './HifzShared';
 import MushafTypeScreen from './MushafTypeScreen';
-import { usePWA } from '../../components/PWAProvider';
+import { useT } from '../lib/i18n';
+import { useExactScrollRestore } from '../lib/use-exact-scroll-restore';
+import { filterSettingsSections, foldSearchText } from '../lib/settings-search';
+import SettingsSearchBox from './SettingsSearchBox';
+import { useLeaderboardPrivacy } from './useLeaderboardPrivacy';
+import {
+  LEARNING_PROFILE_KEY, effectiveScheduler, resolveLearningPrefs,
+} from '../lib/fsrs';
+
+/** Current scheduler label key for the AI entry subtitle (v1.35:
+ *  the entry shows ONLY the scheduler in use, not both options). */
+function currentSchedulerLabelKey(): string {
+  try {
+    const prefs = resolveLearningPrefs(
+      JSON.parse(localStorage.getItem(LEARNING_PROFILE_KEY) ?? 'null'));
+    return effectiveScheduler(prefs) === 'fsrs'
+      ? 'learn.schedulerFsrs' : 'learn.schedulerLegacy';
+  } catch {
+    return 'learn.schedulerFsrs';
+  }
+}
 
 const INK = 'var(--reader-ink)';
 const MUTED = 'var(--reader-muted)';
@@ -83,7 +109,7 @@ function IconChevronLeft() {
 }
 function IconChevronRight() {
   return (
-    <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="#9CA3AF" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M9 5l7 7-7 7" />
     </svg>
   );
@@ -226,22 +252,7 @@ function IconTrophy() {
   );
 }
 
-// The brand mark as a row icon (public/logo.svg — the logo worker
-// owns the file; this only references it).
-function IconInstallApp() {
-  return (
-    <img src="/logo.svg" alt="" width={20} height={20} className="h-5 w-5" aria-hidden="true" />
-  );
-}
-
 // Gold 4-point sparkle, as in the pink banner's decoration.
-function IconSparkle({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 24 24" className={className} fill="#F59E0B" aria-hidden="true">
-      <path d="M12 1l2.2 7.8L22 11l-7.8 2.2L12 21l-2.2-7.8L2 11l7.8-2.2L12 1Z" />
-    </svg>
-  );
-}
 
 /* ---------------------------------------------------------------- */
 /*  Sections — the reference's sections; each row has a real        */
@@ -267,78 +278,89 @@ export type SettingsScreenId =
   | 'mushafType'
   | 'dataUsage'
   | 'deleteAudio'
-  | 'installApp';
+  | 'credits'
+  | 'aiPersonalisation';
 
 /* (Screen titles live in each SubScreen / MushafTypeScreen — the
    shell header only ever says "Settings" now.) */
 
-type RowAction = { kind: 'screen'; screen: SettingsScreenId } | { kind: 'leaderboard' };
+type RowAction = { kind: 'screen'; screen: SettingsScreenId } | { kind: 'leaderboard' } | { kind: 'link'; href: string };
 
-type RowDef = { icon: () => React.JSX.Element; label: string; action: RowAction };
-type SectionDef = { title: string; rows: RowDef[] };
+type RowDef = { icon: () => React.JSX.Element; key: string; subKeys?: string[]; dynamicSub?: 'scheduler'; action: RowAction };
+type SectionDef = { titleKey: string; rows: RowDef[] };
 
 const SECTIONS: SectionDef[] = [
   {
-    title: 'Experiences',
+    titleKey: 'set.secExperiences',
     rows: [
-      { icon: IconMic, label: 'Recitation', action: { kind: 'screen', screen: 'recitation' } },
-      { icon: IconHeadphones, label: 'Listening', action: { kind: 'screen', screen: 'listening' } },
+      { icon: IconMic, key: 'set.recitation', action: { kind: 'screen', screen: 'recitation' } },
+      { icon: IconHeadphones, key: 'set.listening', action: { kind: 'screen', screen: 'listening' } },
     ],
   },
   {
-    title: 'Quran Appearance',
+    titleKey: 'set.secQuranAppearance',
     rows: [
-      { icon: IconBookOpen, label: 'Mushaf Layout', action: { kind: 'screen', screen: 'mushafLayout' } },
-      { icon: IconEyeOff, label: 'Hidden Verses', action: { kind: 'screen', screen: 'hiddenVerses' } },
-      { icon: IconMarker, label: 'Marking', action: { kind: 'screen', screen: 'marking' } },
+      { icon: IconBookOpen, key: 'set.mushafLayoutRow', action: { kind: 'screen', screen: 'mushafLayout' } },
+      { icon: IconEyeOff, key: 'set.hiddenVersesRow', action: { kind: 'screen', screen: 'hiddenVerses' } },
+      { icon: IconMarker, key: 'set.markingRow', action: { kind: 'screen', screen: 'marking' } },
     ],
   },
   {
-    title: 'Appearance',
+    titleKey: 'set.secAppearance',
     rows: [
-      { icon: IconGlobe, label: 'Language', action: { kind: 'screen', screen: 'language' } },
-      { icon: IconSun, label: 'Theme', action: { kind: 'screen', screen: 'theme' } },
+      { icon: IconGlobe, key: 'set.language', action: { kind: 'screen', screen: 'language' } },
+      { icon: IconSun, key: 'set.theme', action: { kind: 'screen', screen: 'theme' } },
     ],
   },
   {
-    title: 'Notifications',
-    rows: [{ icon: IconBell, label: 'Reminders', action: { kind: 'screen', screen: 'reminders' } }],
-  },
-  {
-    title: 'Sounds & Haptics',
+    titleKey: 'learn.title',
     rows: [
-      { icon: IconSpeaker, label: 'Mistake Feedback', action: { kind: 'screen', screen: 'mistakeFeedback' } },
-      { icon: IconPlayCircle, label: 'Session Start & Stop', action: { kind: 'screen', screen: 'sessionStartStop' } },
-      { icon: IconWifiOff, label: 'Dropped Connection', action: { kind: 'screen', screen: 'droppedConnection' } },
-      { icon: IconCheckCircle, label: 'Testing Mode', action: { kind: 'screen', screen: 'testingMode' } },
+      { icon: IconCheckCircle, key: 'learn.personalisation', subKeys: ['learn.schedulerFsrs', 'learn.schedulerLegacy'], dynamicSub: 'scheduler', action: { kind: 'screen', screen: 'aiPersonalisation' } },
     ],
   },
   {
-    title: 'Downloads',
+    titleKey: 'set.secNotifications',
+    rows: [{ icon: IconBell, key: 'set.reminders', action: { kind: 'screen', screen: 'reminders' } }],
+  },
+  {
+    titleKey: 'set.secSounds',
     rows: [
-      { icon: IconDownload, label: 'Reciters', action: { kind: 'screen', screen: 'reciters' } },
-      { icon: IconBookOpen, label: 'Translations', action: { kind: 'screen', screen: 'translations' } },
-      { icon: IconBookOpen, label: 'Tafsir', action: { kind: 'screen', screen: 'tafsir' } },
+      { icon: IconSpeaker, key: 'set.mistakeFeedback', action: { kind: 'screen', screen: 'mistakeFeedback' } },
+      { icon: IconPlayCircle, key: 'set.sessionStartStop', action: { kind: 'screen', screen: 'sessionStartStop' } },
+      { icon: IconWifiOff, key: 'set.droppedConnection', action: { kind: 'screen', screen: 'droppedConnection' } },
+      { icon: IconCheckCircle, key: 'set.testingModeRow', action: { kind: 'screen', screen: 'testingMode' } },
     ],
   },
   {
-    title: 'Privacy',
+    titleKey: 'set.secDownloads',
     rows: [
-      { icon: IconTrophy, label: 'Show me on the global leaderboard', action: { kind: 'leaderboard' } },
-      { icon: IconLock, label: 'Data Usage', action: { kind: 'screen', screen: 'dataUsage' } },
-      { icon: IconMinusCircle, label: 'Delete All Audio Data', action: { kind: 'screen', screen: 'deleteAudio' } },
+      { icon: IconDownload, key: 'set.recitersRow', action: { kind: 'screen', screen: 'reciters' } },
+      { icon: IconBookOpen, key: 'set.translationsRow', action: { kind: 'screen', screen: 'translations' } },
+      { icon: IconBookOpen, key: 'set.tafsirRow', action: { kind: 'screen', screen: 'tafsir' } },
+    ],
+  },
+  {
+    titleKey: 'set.secPrivacy',
+    rows: [
+      { icon: IconTrophy, key: 'set.leaderboard', action: { kind: 'leaderboard' } },
+      { icon: IconLock, key: 'set.dataUsage', action: { kind: 'screen', screen: 'dataUsage' } },
+      { icon: IconLock, key: 'set.yourData', subKeys: ['studio.vault', 'studio.vaultPassword'], action: { kind: 'link', href: '/hifz/settings/data#vault' } },
+      { icon: IconLock, key: 'consent.privacyPolicy', action: { kind: 'link', href: '/privacy' } },
+      { icon: IconMinusCircle, key: 'set.deleteAudioRow', action: { kind: 'screen', screen: 'deleteAudio' } },
     ],
   },
 ];
 
-/** Install-app section — appended to the main screen only when the
- *  app is NOT already installed (the provider's `isInstalled`,
- *  settled long before Settings opens, so the row never flashes in
- *  the installed app). The row opens the quiet InstallAppScreen;
- *  nothing here auto-pops or overlays anything. */
+/* App section — Credits (licence attribution, v1.22) is always
+ *  reachable here. (v1.24: the website-only "Install app" row and
+ *  its browser install instructions are removed from the app.) */
 const APP_SECTION: SectionDef = {
-  title: 'App',
-  rows: [{ icon: IconInstallApp, label: 'Install app', action: { kind: 'screen', screen: 'installApp' } }],
+  titleKey: 'set.secApp',
+  rows: [
+    { icon: IconMic, key: 'set.micHelp', action: { kind: 'link', href: '/hifz/settings/microphone' } },
+    { icon: IconBookOpen, key: 'rb.set.account', action: { kind: 'link', href: '/hifz/settings/account' } },
+    { icon: IconBookOpen, key: 'set.creditsRow', action: { kind: 'screen', screen: 'credits' } },
+  ],
 };
 
 /* ---------------------------------------------------------------- */
@@ -347,35 +369,6 @@ const APP_SECTION: SectionDef = {
 /*  sparkles and white rays, as in the reference pink card.          */
 /* ---------------------------------------------------------------- */
 
-function BannerDecoration() {
-  return (
-    <div className="pointer-events-none absolute right-0 top-0 z-10 h-full w-[140px] overflow-hidden rounded-r-2xl" aria-hidden="true">
-      {/* White rays fanning out from behind the capsules. */}
-      <svg viewBox="0 0 140 162" className="absolute inset-0 h-full w-full" fill="none" stroke="#FFFFFF" strokeWidth="1.4" opacity="0.75">
-        <path d="M118 78 L18 6" />
-        <path d="M118 78 L8 38" />
-        <path d="M118 78 L4 78" />
-        <path d="M118 78 L8 118" />
-        <path d="M118 78 L18 150" />
-      </svg>
-      {/* Green circle peeking at the right edge. */}
-      <div className="absolute -right-[10px] top-[118px] h-[30px] w-[30px] rounded-full bg-[#4ADE80]" />
-      {/* Capsules: blue, purple, pink — tilted, with a light seam.
-          Right ends bleed off the card edge, as in the reference. */}
-      <div className="absolute -right-[4px] top-[30px] flex h-[20px] w-[74px] -rotate-[10deg] items-center justify-center rounded-full bg-gradient-to-r from-[#3B82F6] to-[#60A5FA] shadow-md">
-        <span className="h-[6px] w-[38px] rounded-full bg-white/60" />
-      </div>
-      <div className="absolute -right-[4px] top-[64px] flex h-[20px] w-[74px] -rotate-[10deg] items-center justify-center rounded-full bg-gradient-to-r from-[#A855F7] to-[#C084FC] shadow-md">
-        <span className="h-[6px] w-[38px] rounded-full bg-white/60" />
-      </div>
-      <div className="absolute -right-[4px] top-[102px] flex h-[20px] w-[74px] -rotate-[10deg] items-center justify-center rounded-full bg-gradient-to-r from-[#F472B6] to-[#FB7185] shadow-md">
-        <span className="h-[6px] w-[38px] rounded-full bg-white/60" />
-      </div>
-      <IconSparkle className="absolute -right-[2px] top-[4px] h-3.5 w-3.5" />
-      <IconSparkle className="absolute right-[48px] top-[81px] h-3 w-3" />
-    </div>
-  );
-}
 
 /* ---------------------------------------------------------------- */
 /*  Overlay                                                            */
@@ -406,8 +399,12 @@ export default function ReaderSettings({
   onSelectTafsir,
   layoutMode,
   onSelectLayout,
+  pageFlow,
+  onSelectPageFlow,
   edition,
   onSelectEdition,
+  linesPerPage,
+  onSelectLines,
   page,
   pageVerses,
   script,
@@ -453,9 +450,14 @@ export default function ReaderSettings({
    *  reader's display layout. */
   layoutMode?: ReaderLayoutMode;
   onSelectLayout?: (m: ReaderLayoutMode) => void;
+  pageFlow?: PageFlow;
+  onSelectPageFlow?: (f: PageFlow) => void;
   /** Fourth refinement: Mushaf Type screen — the reader's edition. */
   edition?: MushafEditionId;
   onSelectEdition?: (id: MushafEditionId) => void;
+  /** Lines per page (Settings only, v1.14) — Mushaf Layout screen. */
+  linesPerPage?: MushafLinesPerPage;
+  onSelectLines?: (lines: MushafLinesPerPage) => void;
   /** The mushaf page the reader is on — the Layout screen previews
    *  this page. */
   page?: number;
@@ -466,13 +468,20 @@ export default function ReaderSettings({
   saveAudio?: boolean;
   onToggleSaveAudio?: (v: boolean) => void;
 }) {
+  const t = useT();
   const [rendered, setRendered] = useState(open);
   const [shown, setShown] = useState(false);
-  /** Install-app row: hidden entirely when the app is already
-   *  installed (PWAProvider's `isInstalled`). The provider mounted
-   *  at app start, so this is settled before Settings ever opens. */
-  const { isInstalled } = usePWA();
-  const visibleSections = isInstalled ? SECTIONS : [...SECTIONS, APP_SECTION];
+  const allSections = [...SECTIONS, APP_SECTION];
+  /** Settings search (v1.28 adoption 3): filters the section/row
+   *  data model, diacritic/harakat-insensitive. Back clears the
+   *  query before closing (see the modal back handler below). */
+  const [searchQuery, setSearchQuery] = useState('');
+  const searching = foldSearchText(searchQuery).length > 0;
+  const visibleSections = filterSettingsSections(
+    allSections.map((section) => ({ title: t(section.titleKey), rows: section.rows, titleKey: section.titleKey })),
+    searchQuery,
+    (row: RowDef) => [t(row.key), ...(row.subKeys ?? []).map((k) => t(k))].join(' '),
+  );
   /** Navigation stack: [] is the Settings main screen; each push
    *  adds a sub-screen; back pops one. Reset on every open so a
    *  reopened Settings always starts at the main screen — unless
@@ -483,6 +492,7 @@ export default function ReaderSettings({
     if (open) {
       setStack(initialScreen ? [initialScreen] : []);
       setSeededScreen(initialScreen ?? null);
+      setSearchQuery('');
     }
   }, [open, initialScreen]);
   const current: SettingsScreenId | null = stack.length > 0 ? stack[stack.length - 1] : null;
@@ -497,6 +507,17 @@ export default function ReaderSettings({
     if (current !== null && stack.length === 1 && current === seededScreen) onClose();
     else pop();
   };
+  // v1.8 (item 6): system Back pops ONE sub-screen, mirroring the
+  // on-screen back; at the main screen it returns false and the
+  // reader closes the whole Settings overlay.
+  useModalBackHandler(open && (current !== null || searching), () => {
+    if (current === null && searching) {
+      setSearchQuery('');
+      return true;
+    }
+    backFromCurrent();
+    return true;
+  });
   /** Reciters: the picked recitation for Listen (settings doc
    *  `reciterId`, default 7 Alafasy). The reader's playback reads it
    *  when a take starts. Owned here so the Listening and Reciters
@@ -517,97 +538,79 @@ export default function ReaderSettings({
       /* storage unavailable — the choice still applies this session */
     }
   };
-  /** Leaderboard opt-in (migration 0002, applied live 2026-11-25):
-   *  writes `profiles.show_on_leaderboard` for the signed-in user
-   *  (RLS "own profile" allows a user to update only their own row).
-   *  Guests see the row disabled — an account is needed. Turning it
-   *  off is the "remove me" path: the member vanishes from the board
-   *  at once. */
-  const [lbState, setLbState] = useState<'loading' | 'guest' | 'ready'>('loading');
-  const [lbOptedIn, setLbOptedIn] = useState(false);
-  const [lbSaving, setLbSaving] = useState(false);
-  const [lbError, setLbError] = useState<string | null>(null);
-  const lbUserIdRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (!open) return;
-    let alive = true;
-    setLbState('loading');
-    setLbError(null);
-    lbUserIdRef.current = null;
-    const sb = getSupabase();
-    if (!sb) {
-      setLbState('guest');
-      return;
-    }
-    void sb.auth.getSession().then(async ({ data: { session } }) => {
-      if (!alive) return;
-      const user = session?.user;
-      if (!user) {
-        setLbState('guest');
-        return;
-      }
-      lbUserIdRef.current = user.id;
-      try {
-        const { data } = await sb
-          .from('profiles')
-          .select('show_on_leaderboard')
-          .eq('id', user.id)
-          .maybeSingle();
-        if (!alive) return;
-        setLbOptedIn((data as { show_on_leaderboard?: boolean | null } | null)?.show_on_leaderboard === true);
-        setLbState('ready');
-      } catch {
-        if (!alive) return;
-        setLbOptedIn(false);
-        setLbState('ready');
-      }
-    });
-    return () => {
-      alive = false;
-    };
-  }, [open ]);
-  const handleLeaderboardToggle = async () => {
-    if (lbState !== 'ready' || lbSaving || !lbUserIdRef.current) return;
-    const sb = getSupabase();
-    if (!sb) return;
-    const next = !lbOptedIn;
-    setLbOptedIn(next);
-    setLbSaving(true);
-    setLbError(null);
-    const { error } = await sb
-      .from('profiles')
-      .update({ show_on_leaderboard: next })
-      .eq('id', lbUserIdRef.current);
-    setLbSaving(false);
-    if (error) {
-      setLbOptedIn(!next);
-      setLbError('Could not save that — check your connection and try again.');
-    }
-  };
+  /** Leaderboard opt-in (migration 0002, applied live 2026-11-25),
+   *  verified (v1.28 adoption 4): no optimistic flip — the switch
+   *  changes only when the returned profile row confirms the new
+   *  value; uid re-checked; missing profile / failure is an error
+   *  with retry. Guests see the row disabled — an account is
+   *  needed. Turning it off removes the member from the board. */
+  const {
+    state: lbState,
+    optedIn: lbOptedIn,
+    saving: lbSaving,
+    error: lbError,
+    toggle: handleLeaderboardToggle,
+    retry: retryLeaderboard,
+  } = useLeaderboardPrivacy(open);
 
   // Mount / fade lifecycle: mount, then fade in; on close, fade out
   // and unmount after the transition.
   useEffect(() => {
     if (open) {
       setRendered(true);
-      const raf = requestAnimationFrame(() => requestAnimationFrame(() => setShown(true)));
-      return () => cancelAnimationFrame(raf);
+      return afterPaint(() => setShown(true));
     }
     setShown(false);
     const timer = window.setTimeout(() => setRendered(false), 200);
     return () => window.clearTimeout(timer);
   }, [open ]);
 
+  /* v1.7 (item 38/G10): focus trap + initial focus + restoration for
+     the whole settings shell, including its nested sub-screens
+     (Theme, Language, Mushaf Layout, …) — they all render inside
+     this one role="dialog" shell, so one trap covers the stack. */
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  useModalFocus(panelRef, open);
+  // Exact main-list position (v1.13): sub-screen → back lands on the
+  // same row, not up or down. The hook retries while layout settles
+  // and never saves a clamped restore over the real position.
+  const {
+    ref: mainScrollerRef,
+    onScroll: saveMainScroll,
+    save: saveMainScrollNow,
+  } = useExactScrollRestore(
+    'ili_settings_main_scroll_v1',
+    rendered && current === null,
+  );
+  // v1.14 floating back on the main Settings list, same pattern as
+  // SubScreen: scrolled → title fades, floating chip is the only
+  // chrome, header height (and exact restore) unchanged.
+  const [mainScrolled, setMainScrolled] = useState(false);
+  useEffect(() => {
+    if (!rendered || current !== null) return;
+    const el = mainScrollerRef.current;
+    if (el) setMainScrolled(el.scrollTop > FLOATING_BACK_THRESHOLD_PX);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rendered, current]);
+
   if (!rendered) return null;
 
   const onRowAction = (action: RowAction) => {
-    if (action.kind === 'screen') push(action.screen);
+    if (action.kind === 'screen') {
+      saveMainScrollNow();
+      push(action.screen);
+    } else if (action.kind === 'link') {
+      saveMainScrollNow();
+      window.location.assign(action.href);
+    }
   };
 
   return (
     <div
+      ref={panelRef}
       role="dialog"
-      aria-label="Settings"
+      data-testid="settings-unified"
+      aria-label={t('dash.feat.settings')}
       className="absolute inset-0 z-[70] flex flex-col transition-opacity duration-200"
       style={{ backgroundColor: 'var(--reader-bg)', opacity: shown ? 1 : 0 }}
     >
@@ -616,18 +619,28 @@ export default function ReaderSettings({
           SubScreen, and two headers stacked was a real defect (the
           shell header used to render above every sub-screen). On the
           main screen back returns to the reader. */}
+      {current === null && mainScrolled && (
+        <FloatingBackButton label={t('rb.search.goBack')} onClick={onClose} />
+      )}
       {current === null && (
-        <header className="flex shrink-0 items-center justify-between px-4 pb-3 pt-4">
+        <header className="safe-pt-4 safe-px-4 flex shrink-0 items-center gap-3 px-4 pb-3">
           <button
             type="button"
-            aria-label="Back to reader"
+            aria-label={mainScrolled ? undefined : t('rb.search.goBack')}
+            aria-hidden={mainScrolled || undefined}
+            tabIndex={mainScrolled ? -1 : undefined}
+            data-testid="header-back"
             onClick={onClose}
-            className="flex h-7 w-7 items-center justify-center rounded-full border border-[#D1D5DB] bg-white"
+            className="hit-48-28 flex h-7 w-7 items-center justify-center rounded-full border border-[#D1D5DB] bg-white"
           >
             <IconChevronLeft />
           </button>
-          <h1 className="text-[20px] font-bold leading-none" style={{ color: INK }}>
-            Settings
+          <h1
+            className="text-[20px] font-semibold leading-none transition-opacity duration-200"
+            style={{ color: INK, opacity: mainScrolled ? 0 : 1 }}
+            aria-hidden={mainScrolled || undefined}
+          >
+            {t('dash.feat.settings')}
           </h1>
         </header>
       )}
@@ -698,11 +711,16 @@ export default function ReaderSettings({
           onBack={backFromCurrent}
           layoutMode={layoutMode ?? 'text'}
           onSelectLayout={(m) => onSelectLayout?.(m)}
+          pageFlow={pageFlow ?? 'page'}
+          onSelectPageFlow={(f) => onSelectPageFlow?.(f)}
           onOpenMushafType={() => push('mushafType')}
           page={page ?? 1}
           pageVerses={pageVerses ?? null}
           script={script ?? 'uthmani'}
           tajweedOn={tajweedOn ?? true}
+          linesPerPage={linesPerPage ?? 15}
+          translationId={translationId ?? DEFAULT_TRANSLATION_ID}
+          onSelectLines={(n) => onSelectLines?.(n)}
         />
       ) : current === 'mushafType' ? (
         /* The fourth-refinement screen, now inside the stack: back
@@ -723,57 +741,67 @@ export default function ReaderSettings({
         />
       ) : current === 'deleteAudio' ? (
         <DeleteAudioScreen onBack={backFromCurrent} />
-      ) : current === 'installApp' ? (
-        <InstallAppScreen onBack={backFromCurrent} />
+      ) : current === 'credits' ? (
+        <CreditsScreen onBack={backFromCurrent} />
+      ) : current === 'aiPersonalisation' ? (
+        <AiPersonalisationScreen onBack={backFromCurrent} />
       ) : (
         /* Scrollable main screen: banner + grouped sections. */
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-8">
+        <div
+          ref={mainScrollerRef}
+          onScroll={(e) => {
+            saveMainScroll();
+            const next = e.currentTarget.scrollTop > FLOATING_BACK_THRESHOLD_PX;
+            setMainScrolled((prev) => (prev === next ? prev : next));
+          }}
+          data-testid="settings-main-scroller"
+          className="safe-pb-8 min-h-0 flex-1 overflow-y-auto px-4"
+        >
           {/* Top banner — the Testing Mode card only. The "Get
               Started" card is gone: there is no tutorial to view, so
               a button for one would be a dead control. */}
-          <div className="mt-3 flex gap-4 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-            {/* Card 1 — Testing Mode (pink). */}
-            <article className="relative flex h-[162px] w-[290px] min-w-[290px] shrink-0 flex-col overflow-hidden rounded-2xl bg-[#FFEDF9] p-4">
-              <BannerDecoration />
-              {/* Text runs full width, as in the reference — the
-                  decoration overlaps the last words of the longer lines. */}
-              <div>
-                <h2 className="text-[15px] font-bold leading-snug" style={{ color: INK }}>
-                  New Feature: Testing Mode
-                </h2>
-                <p className="mt-1 w-[94%] text-[12.5px] leading-snug text-[#4B5563]">
-                  Test yourself randomly and build confidence reciting from anywhere in the Quran.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={onTestYourself}
-                data-testid="settings-test-yourself"
-                className="relative z-10 mt-auto h-[34px] self-start rounded-full bg-[#F6C45B] px-5 text-[12px] font-bold tracking-wide shadow-sm"
-                style={{ color: '#111827' }}
-              >
-                TEST YOURSELF
-              </button>
-            </article>
+          <div className="mt-3">
+            <SettingsSearchBox
+              query={searchQuery}
+              onQueryChange={setSearchQuery}
+              testId="settings-overlay-search"
+            />
           </div>
+          {!searching && (
+          <div className="mt-3">
+            <PromoCard
+              eyebrow={t('rb.dash.testingModeLabel')}
+              title={t('rb.set.newFeatureTesting')}
+              body={t('set.testBanner')}
+              ctaLabel={t('rb.dash.testYourselfNow')}
+              onClick={onTestYourself}
+              testId="settings-test-yourself"
+            />
+          </div>
+          )}
+          {searching && visibleSections.length === 0 && (
+            <p role="status" className="mt-6 px-1.5 text-[14px]" style={{ color: MUTED }}>
+              {t('picker.noResults')}
+            </p>
+          )}
 
           {/* Grouped sections. */}
           {visibleSections.map((section, si) => (
-            <section key={section.title} className={si === 0 ? 'mt-3' : 'mt-5'}>
+            <section key={section.titleKey} className={si === 0 ? 'mt-3' : 'mt-5'}>
               <h2 className="mb-1.5 px-1.5 text-[16px] font-bold" style={{ color: INK }}>
-                {section.title}
+                {t(section.titleKey)}
               </h2>
               <div className="overflow-hidden rounded-[12px] border border-[#E5E7EB] bg-white shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
                 {section.rows.map((row, ri) => {
                   const RowIcon = row.icon;
                   return (
-                    <div key={row.label}>
-                      {ri > 0 && <div className="ml-12 mr-4 border-t border-[#EFEFEF]" />}
+                    <div key={row.key}>
+                      {ri > 0 && <div className="ms-12 me-4 border-t border-[#EFEFEF]" />}
                       {row.action.kind === 'leaderboard' ? (
                         /* Leaderboard opt-in: a real switch for signed-in
                            users; disabled for guests (an account is
                            needed) and while the profile is loading. */
-                        <div className="flex w-full items-center gap-3 px-4 py-[14px]">
+                        <div className="flex min-h-12 w-full items-center gap-3 px-4 py-[14px]">
                           <span className="flex h-5 w-5 shrink-0 items-center justify-center">
                             <RowIcon />
                           </span>
@@ -781,22 +809,22 @@ export default function ReaderSettings({
                             className="min-w-0 flex-1 text-[15px]"
                             style={{ color: INK, opacity: lbState === 'ready' ? 1 : 0.55 }}
                           >
-                            {row.label}
+                            {t(row.key)}
                           </span>
                           <button
                             type="button"
                             role="switch"
                             aria-checked={lbOptedIn}
-                            aria-label="Show me on the global leaderboard"
+                            aria-label={t('set.leaderboard')}
                             data-testid="settings-leaderboard-toggle"
                             disabled={lbState !== 'ready' || lbSaving}
                             onClick={() => void handleLeaderboardToggle()}
-                            className="relative h-6 w-11 shrink-0 rounded-full transition-colors disabled:opacity-60"
-                            style={{ backgroundColor: lbOptedIn ? '#16A34A' : '#D1D5DB' }}
+                            className="ili-switch relative h-6 w-11 shrink-0 rounded-full transition-colors disabled:opacity-60"
+                            style={{ backgroundColor: lbOptedIn ? '#15803D' : '#72827a' }}
                           >
                             <span
-                              className="absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all"
-                              style={{ left: lbOptedIn ? '22px' : '2px' }}
+                              className="absolute top-0.5 h-5 w-5 rounded-full toggle-knob shadow transition-all"
+                              style={{ insetInlineStart: lbOptedIn ? '22px' : '2px' }}
                             />
                           </button>
                         </div>
@@ -804,13 +832,22 @@ export default function ReaderSettings({
                         <button
                           type="button"
                           onClick={() => onRowAction(row.action)}
-                          className="flex w-full items-center gap-3 px-4 py-[14px] text-left"
+                          className="flex min-h-12 w-full items-center gap-3 px-4 py-[14px] text-start focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#15803D]"
                         >
                           <span className="flex h-5 w-5 shrink-0 items-center justify-center">
                             <RowIcon />
                           </span>
-                          <span className="min-w-0 flex-1 truncate text-[15px]" style={{ color: INK }}>
-                            {row.label}
+                          <span className="settings-overflow-wrap min-w-0 flex-1 text-[15px]" style={{ color: INK }}>
+                            {t(row.key)}
+                            {row.dynamicSub === 'scheduler' ? (
+                              <span className="block text-[12px] leading-snug" style={{ color: MUTED }}>
+                                {t(currentSchedulerLabelKey())}
+                              </span>
+                            ) : row.subKeys && row.subKeys.length > 0 && (
+                              <span className="block text-[12px] leading-snug" style={{ color: MUTED }}>
+                                {row.subKeys.map((k) => t(k)).join(' · ')}
+                              </span>
+                            )}
                           </span>
                           <IconChevronRight />
                         </button>
@@ -819,17 +856,28 @@ export default function ReaderSettings({
                   );
                 })}
               </div>
-              {section.title === 'Privacy' && (
+              {section.titleKey === 'set.secPrivacy' && (
                 <p className="mt-2 px-1.5 text-[12px] leading-snug" style={{ color: MUTED }}>
                   {lbState === 'guest'
-                    ? 'You need an account to appear on the board — sign in from Account & backup. Only your display name, memorised ayahs, current streak and longest streak would be shown.'
-                    : 'Only your display name, memorised ayahs, current streak and longest streak are shown. Off by default — turning it off removes you at once.'}
+                    ? t('reader.leaderboardAccount')
+                    : t('reader.leaderboardNote')}
                 </p>
               )}
-              {section.title === 'Privacy' && lbError && (
-                <p className="mt-1 px-1.5 text-[12px] font-semibold leading-snug" style={{ color: '#DC2626' }}>
-                  {lbError}
-                </p>
+              {section.titleKey === 'set.secPrivacy' && (lbError || lbState === 'error') && (
+                <div className="mt-1 flex items-center gap-3 px-1.5">
+                  <p role="alert" className="text-[12px] font-semibold leading-snug" style={{ color: '#DC2626' }}>
+                    {lbState === 'error' ? t('diag.failed') : t('set.leaderboardError')}
+                  </p>
+                  <button
+                    type="button"
+                    data-testid="settings-leaderboard-retry"
+                    onClick={() => void retryLeaderboard()}
+                    className="min-h-12 rounded-full px-3 text-[13px] font-bold focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
+                    style={{ color: INK }}
+                  >
+                    {t('common.retry')}
+                  </button>
+                </div>
               )}
             </section>
           ))}

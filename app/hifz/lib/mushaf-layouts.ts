@@ -8,7 +8,7 @@
 // The maps (app/hifz/data/mushaf-*-layout.json) are NUMBERS ONLY —
 // no Quran text is ever pasted into the repo; the Arabic text always
 // comes from Quran.com. Each file: {"edition","totalPages",
-// "linesPerPage":15 (13/16/9 for the Indo-Pak line formats),"pageRanges":{"1":["1:1","1:7"],...},
+// "linesPerPage":15,"pageRanges":{"1":["1:1","1:7"],...},
 // "surahFirstPage":{"1":1,...},"v1Pages":{"121":[121,122],...},
 // "words":{"5:78":[[121,1],...]}} — words keyed by verse "S:A",
 // array indexed by word position (0-based), [editionPage, line],
@@ -25,15 +25,6 @@
 //   1421 — that IS the V4 data, not a copy.
 // - Indo-Pak (610 pp): scraped from the public QUL preview pages
 //   (id 12, "Indopak 15 lines layout").
-// - Indo-Pak 13 lines (Taj Company, 847 pp), 16 lines (Taj Company,
-//   548 pp) and 9 lines large-print (Gaba, 1,890 pp) — v1.12 lines-
-//   per-page formats, ingested 2026-12-14 from QUL's public preview
-//   (Inertia deferred prop; the old numeric-id preview now redirects
-//   to slug pages). Same schema and validation as the 15-line maps:
-//   6,236 ayahs, 77,429 words, end-marker line = last word's line,
-//   contiguous ranges, v1Pages regroup exact on every page. The new
-//   route was cross-validated first: indopak-15 sample pages fetched
-//   through it reproduced the shipped map word-for-word.
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -43,9 +34,7 @@ import type { MushafVerse, MushafWord } from './fetch';
 export interface EditionLayout {
   edition: MushafEditionId;
   totalPages: number;
-  /** Lines on a full page of this print: 15 (Madani, Indo-Pak 15),
-   *  13 / 16 (Indo-Pak Taj Company), 9 (Indo-Pak large-print). */
-  linesPerPage: number;
+  linesPerPage: 9 | 13 | 15 | 16;
   pageRanges: Record<string, [string, string]>;
   surahFirstPage: Record<string, number>;
   /** Edition page -> the V1 (1405) pages whose words supply it. */
@@ -131,6 +120,17 @@ export function regroupEditionPage(
         if (!pos) continue;
         const [ep, el] = pos;
         if (ep !== editionPage) continue;
+        // v1.24: the same word can arrive from two supplying V1
+        // pages — dedupe identical copies, fail loudly on conflict
+        // (upstream corruption must surface as the page-error state,
+        // never render a duplicated or wrong Quran word).
+        const existing = entry.words.find((word) => word.position === w.position);
+        if (existing) {
+          if (existing.text_uthmani !== w.text_uthmani || existing.text_indopak !== w.text_indopak) {
+            throw new Error(`Conflicting Quran word ${verse.verse_key}:${w.position}`);
+          }
+          continue;
+        }
         entry.words.push({ ...w, page_number: ep, line_number: el });
       }
     }

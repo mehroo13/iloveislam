@@ -9,7 +9,8 @@ import {
   createDefaultProgress,
   loadProgress, saveProgress, loadMistakes, saveMistakes, loadSettings, saveSettings,
   exportProgress, importProgress, downloadProgressJson,
-  currentStreakCount, localDateString,
+  collectBackupLocalData, applyBackupLocalData,
+  currentStreakCount, localDateString, localDayOfIso,
   getStorageNotice,
   activityByDate, weekPracticeDays, surahStrength, revisionDue, daysSince,
   peekedDue, markMistakesCorrected, markWordMistakesCorrectedByWord,
@@ -27,7 +28,7 @@ import {
 //   listCoachSessions / CoachSessionRecord — app/hifz/lib/session-records.ts
 //   loadSessionAudio — app/hifz/lib/store.ts (IndexedDB session-audio store)
 import { listCoachSessions, type CoachSessionRecord } from '../lib/session-records';
-import { loadSessionAudio } from '../lib/store';
+import { loadSessionAudio, mirrorAllToIdb } from '../lib/store';
 import {
   MistakeAudioButton,
   audioStatusForMistake,
@@ -40,6 +41,9 @@ import {
 } from './ShareAudio';
 import { loadBookmarks, saveBookmarks } from '../lib/bookmarks';
 import { loadChallenges, saveChallenges } from '../lib/challenges';
+import { loadGoals, saveGoals, type Goal } from '../lib/goals';
+import { readReaderSavedPos, writeReaderSavedPos, READER_POS_KEY, type ReaderSavedPos } from '../lib/reader-position';
+import { isVault, isLabsBackup, unlockBackup, unlockLabsBackup, backupErrorMessageKey } from '../lib/backup-vault';
 import { loadTestSessions, loadInProgressTest, type TestSessionRecord, type InProgressTest } from '../lib/mode';
 import { getSurahById, ALL_SURAHS } from '../surahs';
 import { resolveActivePlan } from '../plans';
@@ -49,7 +53,10 @@ import ShareCardSection from './ShareCard';
 import GoalsClient from './GoalsClient';
 import ChallengesClient from './ChallengesClient';
 import ToolIcon from '../../components/ToolIcon';
-import { useT, useUiLocale } from '../lib/i18n';
+import { useT, useUiLocale, localeTag, syncPrefsFromStorage } from '../lib/i18n';
+import { FloatingBackButton, OutlineIcon, PromoCard, useScrolledPast } from './HifzShared';
+import { currentEdition, mushafHref } from './MushafDeepLink';
+import { normalizeMushafEditionId } from '../lib/mushaf-edition';
 
 /** Small SVG progress ring for one per-type daily goal. */
 function GoalRing({ done, target }: { done: number; target: number }) {
@@ -61,7 +68,7 @@ function GoalRing({ done, target }: { done: number; target: number }) {
     <svg width="64" height="64" viewBox="0 0 64 64" role="img" aria-label={t('rb.dash.goalProgress').replace('{done}', String(done)).replace('{target}', String(target)).replace('{pct}', String(pct))}>
       <circle cx="32" cy="32" r={r} fill="none" stroke="#E8EAED" strokeWidth="7" />
       <circle
-        cx="32" cy="32" r={r} fill="none" stroke="#1FA36B" strokeWidth="7"
+        cx="32" cy="32" r={r} fill="none" stroke="#15803D" strokeWidth="7"
         strokeLinecap="round" strokeDasharray={`${(pct / 100) * c} ${c}`}
         transform="rotate(-90 32 32)"
       />
@@ -130,7 +137,7 @@ function HistoryAudioShare({ audioId }: { audioId?: string }) {
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        className="font-semibold text-[#1FA36B] underline"
+        className="font-semibold text-[#15803D] underline"
       >
         {t('share.historyShareAudio')}
       </button>
@@ -190,7 +197,7 @@ function testSessionScopeLabel(scope: string, t: (key: string) => string): strin
  *  get an audio control). */
 function coachSessionRows(sessions: CoachSessionRecord[], t: (key: string) => string): { at: string; label: string; detail: string; audioId?: string; isCoach: boolean }[] {
   return sessions.map((s) => ({
-    at: s.date.slice(0, 10),
+    at: localDayOfIso(s.date),
     label: t('rb.dash.coachingLabel'),
     detail: `${t('rb.dash.pctCorrect').replace('{pct}', String(Math.round(s.accuracy)))} · ${s.mistakes === 1 ? t('rb.dash.oneMistake') : t('rb.dash.nMistakes').replace('{n}', String(s.mistakes))} · ${s.range}`,
     audioId: s.audioId,
@@ -214,10 +221,10 @@ function goalTypeDesc(type: GoalType, t: (key: string) => string): string {
 
 /** Colours for the mistake-type-over-time stacked bars. */
 const MISTAKE_TYPE_COLORS: Record<MistakeType, string> = {
-  missed: '#1FA36B',
+  missed: '#15803D',
   incorrect: '#FF8A00',
-  extra: '#38BDF8',
-  repeated: '#F472B6',
+  extra: '#0F5E7F',
+  repeated: '#B45309',
   sequence: '#C9A227',
   skipped: '#9CA3AF',
 };
@@ -239,26 +246,48 @@ type ProgressTab = (typeof TABS)[number]['id'];
  *  does it go to the Features menu. */
 function HubTopBar({ unwind }: { unwind?: () => void }) {
   const t = useT();
+  // v1.14 floating back: scrolled down, only the back button
+  // remains (same unwind / destination as the header copy, which
+  // drops its label/tab stop while the floating copy shows).
+  const scrolled = useScrolledPast();
   const backChevron = (
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M15 18l-6-6 6-6" />
     </svg>
   );
   const backClass =
-    'flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[#111827] text-[#111827] hover:bg-white';
+    'press flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-hairline bg-card text-ink';
   return (
     <div className="flex items-center justify-between">
+      {scrolled && (
+        <FloatingBackButton
+          label={t('rb.search.goBack')}
+          href={unwind ? undefined : '/?dashboard=1'}
+          onClick={unwind}
+        />
+      )}
       {/* Back goes to the Features menu (the reader with the Dashboard
           open), not the bare reader home — fixed destination, never
           router.back(). */}
       {unwind ? (
-        <button type="button" aria-label={t('rb.search.goBack')} onClick={unwind} className={backClass}>
+        <button
+          type="button"
+          aria-label={scrolled ? undefined : t('rb.search.goBack')}
+          aria-hidden={scrolled || undefined}
+          tabIndex={scrolled ? -1 : undefined}
+          data-testid="header-back"
+          onClick={unwind}
+          className={backClass}
+        >
           {backChevron}
         </button>
       ) : (
         <Link
           href="/?dashboard=1"
-          aria-label={t('rb.search.goBack')}
+          aria-label={scrolled ? undefined : t('rb.search.goBack')}
+          aria-hidden={scrolled || undefined}
+          tabIndex={scrolled ? -1 : undefined}
+          data-testid="header-back"
           className={backClass}
         >
           {backChevron}
@@ -276,8 +305,8 @@ function HubTopBar({ unwind }: { unwind?: () => void }) {
         >
           <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="10" />
-            <circle cx="12" cy="8.5" r="3.2" fill="currentColor" stroke="none" />
-            <path d="M5.5 19.5c1.2-3.2 3.6-4.8 6.5-4.8s5.3 1.6 6.5 4.8" fill="currentColor" stroke="none" />
+            <circle cx="12" cy="9.5" r="3" />
+            <path d="M5.8 18.5c1.4-2.6 3.6-3.9 6.2-3.9s4.8 1.3 6.2 3.9" />
           </svg>
         </Link>
         <Link
@@ -285,7 +314,7 @@ function HubTopBar({ unwind }: { unwind?: () => void }) {
           aria-label={t('set.title')}
           className="flex h-10 w-10 items-center justify-center rounded-full text-[#111827] hover:bg-white"
         >
-          <ToolIcon name="settings" className="h-6 w-6" />
+          <OutlineIcon name="gear" />
         </Link>
       </span>
     </div>
@@ -324,11 +353,12 @@ function StreakCard({ streak, longestStreak, activity, addHref, bellHref }: {
     const d = new Date(friday.getFullYear(), friday.getMonth(), friday.getDate() + i);
     const key = localDateString(d);
     const isToday = key === localDateString(now);
-    const label = new Intl.DateTimeFormat(locale, { weekday: 'short' }).format(d);
+    const label = new Intl.DateTimeFormat(localeTag(locale), { weekday: 'short' }).format(d);
     return { label, date: key, active: (activity[key] ?? 0) > 0, future: d > now, isToday };
   });
   return (
-    <div className="flex items-stretch gap-3 rounded-2xl border border-[#E8EAED] bg-white p-4 shadow-sm">
+    <div className="gold-tint rounded-2xl p-5 shadow-card">
+      <div className="flex items-stretch gap-3">
       {/* Left: streak ring — flame inside a circular progress ring, day
           count below. The Fri–Thu week view (diamonds) is unchanged. */}
       <div className="flex w-14 shrink-0 flex-col items-center justify-center">
@@ -352,12 +382,12 @@ function StreakCard({ streak, longestStreak, activity, addHref, bellHref }: {
             <ToolIcon name="flame" className="h-7 w-7 text-[#FF8A00]" />
           </span>
         </span>
-        <p className="mt-1.5 whitespace-nowrap text-sm font-bold text-[#FF8A00]">
+        <p className="mt-1.5 whitespace-nowrap text-sm font-semibold text-ink">
           {streak} {streak === 1 ? t('common.day') : t('common.days')}
         </p>
       </div>
       {/* Middle: mint panel — day labels, diamonds, longest streak. */}
-      <div className="min-w-0 flex-1 rounded-xl bg-[#D9F7E8] px-3 py-2.5">
+      <div className="min-w-0 flex-1 rounded-xl bg-card px-3 py-2.5">
         <div className="flex items-start justify-between gap-1" role="img" aria-label={t('rb.dash.weekLabel')}>
           {days.map((d) => (
             <span
@@ -365,55 +395,41 @@ function StreakCard({ streak, longestStreak, activity, addHref, bellHref }: {
               className="flex flex-1 flex-col items-center gap-1.5"
               title={`${d.label} ${d.date}: ${d.active ? t('rb.dash.stPractised') : d.future ? t('rb.dash.stNotYet') : t('rb.dash.stNoPractice')}`}
             >
-              <span className={`text-[11px] font-semibold ${d.isToday ? 'font-bold text-[#1FA36B]' : 'text-[#5b8a6e]'}`}>{d.label}</span>
+              <span className={`text-[12px] ${d.isToday ? 'font-semibold text-[#15803D]' : 'text-muted'}`}>{d.label}</span>
               <span
-                className={`flex h-5 w-5 rotate-45 items-center justify-center rounded-[4px] ${
+                className={`flex h-7 w-7 items-center justify-center rounded-full ${
                   d.active
-                    ? 'bg-[#1FA36B]'
-                    : d.future
-                      ? 'border border-[#9DB8A8] bg-transparent'
-                      : 'bg-[#C4D8CB]'
+                    ? 'bg-[#57D798] text-[#102E26]'
+                    : 'border border-hairline bg-transparent'
                 }`}
               >
-                {d.active && (
-                  <ToolIcon name="check" className="h-3 w-3 -rotate-45 text-white" />
-                )}
+                {d.active && <ToolIcon name="check" className="h-4 w-4" />}
               </span>
             </span>
           ))}
         </div>
         <p className="mt-2 text-center text-xs">
-          <span className="text-[#5b8a6e]">{t('rb.dash.longestStreak')} </span>
-          <span className="font-bold text-[#1FA36B]">{longestStreak} {longestStreak === 1 ? t('common.day') : t('common.days')}</span>
+          <span className="text-muted">{t('rb.dash.longestStreak')} </span>
+          <span className="font-semibold" style={{ color: 'var(--gold-text)' }}>{longestStreak} {longestStreak === 1 ? t('common.day') : t('common.days')}</span>
         </p>
       </div>
       {/* Right: bell (reminders) + green plus (log a session), each with
           a VISIBLE label underneath (fix 2) — the icons alone had none. */}
-      <div className="flex w-14 shrink-0 flex-col items-center justify-between py-1">
-        <a
-          href={bellHref}
-          aria-label={t('rb.dash.reminders')}
-          className="flex flex-col items-center gap-0.5 text-[#1FA36B]"
-        >
-          <span className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-[#E4FFF2]">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
-              <path d="M13.7 21a2 2 0 0 1-3.4 0" />
-            </svg>
-          </span>
-          <span className="text-center text-[10px] font-semibold leading-tight">{t('rb.dash.reminders')}</span>
+      </div>
+      <div className="mt-3 flex items-center gap-2 border-t border-hairline pt-2">
+        <a href={bellHref} aria-label={t('rb.dash.reminders')} className="btn-t">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M18 8a6 6 0 1 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
+            <path d="M13.7 21a2 2 0 0 1-3.4 0" />
+          </svg>
+          {t('rb.dash.reminders')}
         </a>
-        <a
-          href={addHref}
-          aria-label={t('rb.dash.addSessionLink')}
-          className="flex flex-col items-center gap-0.5 text-[#1FA36B]"
-        >
-          <span className="flex h-8 w-8 items-center justify-center rounded-full border-2 border-[#1FA36B] hover:bg-[#E4FFF2]">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" aria-hidden="true">
-              <path d="M12 5v14M5 12h14" />
-            </svg>
-          </span>
-          <span className="text-center text-[10px] font-semibold leading-tight">{t('rb.dash.addSessionLink')}</span>
+        <a href={addHref} aria-label={t('rb.dash.addSessionLink')} className="btn-t">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 8v8M8 12h8" />
+          </svg>
+          {t('rb.dash.addSessionLink')}
         </a>
       </div>
     </div>
@@ -473,7 +489,7 @@ function TypeGoalCard({ type, goal, onTargetChange, onLog, onUndo, canUndo }: {
           type="button"
           onClick={() => onLog(type, 1)}
           disabled={met}
-          className="min-h-11 rounded-full border border-[#1FA36B] px-3 py-1.5 text-xs font-semibold text-[#1FA36B] hover:bg-[#E4FFF2] disabled:opacity-40"
+          className="min-h-11 rounded-full border border-[#15803D] px-3 py-1.5 text-xs font-semibold text-[#15803D] hover:bg-[#E4FFF2] disabled:opacity-40"
         >
           {t('prog.plusOne')}
         </button>
@@ -481,7 +497,7 @@ function TypeGoalCard({ type, goal, onTargetChange, onLog, onUndo, canUndo }: {
           type="button"
           onClick={() => onLog(type, 5)}
           disabled={met}
-          className="min-h-11 rounded-full border border-[#1FA36B] px-3 py-1.5 text-xs font-semibold text-[#1FA36B] hover:bg-[#E4FFF2] disabled:opacity-40"
+          className="min-h-11 rounded-full border border-[#15803D] px-3 py-1.5 text-xs font-semibold text-[#15803D] hover:bg-[#E4FFF2] disabled:opacity-40"
         >
           {t('prog.plusFive')}
         </button>
@@ -541,9 +557,9 @@ function MemGoalRow({ label, goalLabel, type, goal, onTargetChange, onLog, onUnd
           >
             <span>
               <span className="block text-base text-[#111827]">{goalLabel}</span>
-              <span className="mt-0.5 block text-xl font-bold text-[#1FA36B]">{value}</span>
+              <span className="mt-0.5 block text-xl font-bold text-[#15803D]">{value}</span>
             </span>
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#111827" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="m9 6 6 6-6 6" />
             </svg>
           </button>
@@ -569,11 +585,11 @@ function MistakesOverviewCard({ mistakes }: { mistakes: MistakeEntry[] }) {
   return (
     <Link
       href="/hifz/mistakes"
-      className="block rounded-2xl border border-[#E8EAED] bg-white p-5 shadow-sm hover:border-[#1FA36B] sm:p-6"
+      className="block rounded-2xl border border-[#E8EAED] bg-white p-5 shadow-sm hover:border-[#15803D] sm:p-6"
     >
       <span className="flex items-center justify-between gap-3">
         <span className="text-xl font-bold text-[#111827]">{t('mistakes.title')}</span>
-        <span aria-hidden="true" className="font-bold text-[#1FA36B]">→</span>
+        <span aria-hidden="true" className="font-bold text-[#15803D]">→</span>
       </span>
       <span className="mt-1 block text-sm text-[#6B7280]">
         {mistakes.length === 0 ? (
@@ -593,7 +609,7 @@ function MistakesOverviewCard({ mistakes }: { mistakes: MistakeEntry[] }) {
           </>
         )}
       </span>
-      <span className="mt-2 block text-sm font-semibold text-[#1FA36B]">{t('mistakes.viewOverview')}</span>
+      <span className="mt-2 block text-sm font-semibold text-[#15803D]">{t('mistakes.viewOverview')}</span>
     </Link>
   );
 }
@@ -605,6 +621,11 @@ export default function MyProgressClient() {
   const [notice, setNotice] = useState<string | null>(null);
   const t = useT();
   const [importMsg, setImportMsg] = useState<string | null>(null);
+  // v1.35: an encrypted backup picked here is held (still sealed)
+  // until its password is entered below — same unlock + replace
+  // flow as Settings → Your Data, instead of failing as "not JSON".
+  const [pendingVaultText, setPendingVaultText] = useState<string | null>(null);
+  const [vaultPw, setVaultPw] = useState('');
   const [offlineMsg, setOfflineMsg] = useState<string | null>(null);
   const [offlineSaving, setOfflineSaving] = useState(false);
   // Fix 5: live offline-save progress (attempted / total) so the button
@@ -617,6 +638,15 @@ export default function MyProgressClient() {
   // advance exactly. In-memory only, most recent tap only.
   const [lastLog, setLastLog] = useState<{ type: GoalType; count: number; prev: HifzProgress } | null>(null);
   const [swReady, setSwReady] = useState<boolean | null>(null);
+  // H-03 (v1.7): the packaged app has no service worker by design
+  // (PWAProvider skips registration under Capacitor), so the "Save
+  // surahs for offline use" button below would fetch 122 URLs and
+  // save nothing — its "Saved … airplane mode works" message would
+  // be false. In the app the section shows the honest offline
+  // picture (rb.dash.offlineAppNote) instead; the save flow stays
+  // for the website only. Set post-mount, like swReady, so the
+  // prerender matches.
+  const [isApp, setIsApp] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
   // Add Session (off-platform session / streak restore, screenshot 7).
   // Surah + range: the ayahs covered are ALWAYS the chosen range
@@ -674,6 +704,7 @@ export default function MyProgressClient() {
   const [testSessions, setTestSessions] = useState<TestSessionRecord[]>(() => loadTestSessions());
   const [unfinishedTest, setUnfinishedTest] = useState<InProgressTest | null>(() => loadInProgressTest());
   const [mushafPage, setMushafPage] = useState<number | null>(null);
+  const [mushafEdition, setMushafEdition] = useState<ReturnType<typeof currentEdition>>('madani-1405');
   useEffect(() => {
     try {
       const lr = localStorage.getItem('ili_last_read_v1');
@@ -682,8 +713,8 @@ export default function MyProgressClient() {
       if (b) setBookmarks(JSON.parse(b) as { surahNumber: number; verseNumber: number; surahName?: string }[]);
       const mp = localStorage.getItem('ili_mushaf_reader_pos_v1');
       if (mp) {
-        const parsed = JSON.parse(mp) as { page?: number };
-        if (typeof parsed.page === 'number') setMushafPage(parsed.page);
+        const parsed = JSON.parse(mp) as { page?: number; edition?: string };
+        if (typeof parsed.page === 'number') { setMushafPage(parsed.page); setMushafEdition(normalizeMushafEditionId(parsed.edition) ?? currentEdition()); }
       }
     } catch {
       /* ignore */
@@ -721,7 +752,7 @@ export default function MyProgressClient() {
       setProgress(loadProgress());
       setMistakes(loadMistakes());
       setSettings(loadSettings());
-      setNotice(getStorageNotice());
+      { const n0 = getStorageNotice(); setNotice(n0 ? t(n0) : null); }
       setTestSessions(loadTestSessions());
       setUnfinishedTest(loadInProgressTest());
       setGroups(loadChallenges());
@@ -751,6 +782,12 @@ export default function MyProgressClient() {
       /* ignore */
     }
     // Offline coach (§15.10): is the service worker actually controlling this page?
+    // H-03 (v1.7): also record whether this is the packaged app (no
+    // service worker by design) — see the isApp state above.
+    setIsApp(
+      typeof window !== 'undefined' &&
+        !!(window as unknown as { Capacitor?: unknown }).Capacitor,
+    );
     try {
       if ('serviceWorker' in navigator) {
         setSwReady(!!navigator.serviceWorker.controller);
@@ -814,7 +851,7 @@ export default function MyProgressClient() {
       };
     }),
     ...testSessions.map((s) => ({
-      at: s.at.slice(0, 10),
+      at: localDayOfIso(s.at),
       label: t('rb.dash.sessionTest').replace('{type}', s.type),
       detail: `${s.score}/${s.total} · ${s.mistakes} ${s.mistakes === 1 ? t('test.mistake') : t('test.mistakes')}`,
       href: '/hifz/test',
@@ -906,7 +943,7 @@ export default function MyProgressClient() {
     return weeks;
   })();
   const heatColor = (count: number) =>
-    count < 0 ? 'bg-transparent' : count === 0 ? 'bg-[#E8EAED]' : count <= 1 ? 'bg-[#bcd8c6]' : count <= 3 ? 'bg-[#7fb894]' : 'bg-[#1FA36B]';
+    count < 0 ? 'bg-transparent' : count === 0 ? 'bg-[#E8EAED]' : count <= 1 ? 'bg-[#bcd8c6]' : count <= 3 ? 'bg-[#7fb894]' : 'bg-[#15803D]';
 
   const changeTypeTarget = (type: GoalType, target: number) => {
     const next = setTypeGoalTarget(progress, type, target);
@@ -954,7 +991,7 @@ export default function MyProgressClient() {
         '/', '/hifz', '/hifz/recite', '/hifz/test', '/hifz/search',
         '/hifz/my-progress', '/hifz/challenges', '/hifz/juz-amma', '/hifz/plans',
         ...ALL_SURAHS.map(
-          (s) => `/api/quran/verses/by_chapter/${s.id}?fields=text_indopak,text_uthmani&translations=20&audio=7&per_page=all`,
+          (s) => `https://www.iloveislam.life/api/quran/verses/by_chapter/${s.id}?fields=text_indopak,text_uthmani&translations=20&audio=7&per_page=all`,
         ),
       ];
       let saved = 0;
@@ -992,36 +1029,91 @@ export default function MyProgressClient() {
       exportProgress(progress, mistakes, settings, {
         bookmarks: loadBookmarks(),
         challenges: loadChallenges(),
+        goals: loadGoals(),
+        readerPosition: readReaderSavedPos(847) as unknown as Record<string, unknown> | null,
+          localData: collectBackupLocalData(window.localStorage),
       }),
     );
     setExportMsg(t('rb.dash.downloadedOk').replace('{f}', filename));
   };
 
+  // v1.35 REPLACE restore, shared by the plain file and the
+  // encrypted unlock below (same flow as Settings → Your Data):
+  // the backup is validated first, then the user explicitly
+  // confirms the replace, and only then is anything written.
+  // Typed fields are a true replace — an empty/absent bookmarks /
+  // challenges / goals list or reader position in the backup
+  // CLEARS the current one, matching applyBackupLocalData's
+  // absent-key removal. Typed fields are written after localData
+  // so they win over its raw copies (ili_goals_v1 /
+  // ili_mushaf_reader_pos_v1).
+  const restoreBackupText = (text: string): boolean => {
+    const result = importProgress(text);
+    if (!result.ok) {
+      setImportMsg(t(result.error));
+      return false;
+    }
+    if (!window.confirm(t('backup.replaceConfirm'))) return false;
+    saveProgress(result.progress);
+    saveMistakes(result.mistakes);
+    saveSettings(result.settings);
+    applyBackupLocalData(result.localData, window.localStorage);
+    saveBookmarks(result.bookmarks);
+    saveChallenges(result.challenges);
+    saveGoals(result.goals as Goal[]);
+    if (result.readerPosition) writeReaderSavedPos(result.readerPosition as unknown as ReaderSavedPos);
+    else { try { window.localStorage.removeItem(READER_POS_KEY); } catch { /* ignore */ } }
+    // v1.24 Phase 2: mirror + apply imported language/theme at once
+    // (the Settings → Your Data import already did; this path left
+    // the old language/theme painted until reload).
+    mirrorAllToIdb();
+    syncPrefsFromStorage();
+    setImportMsg(
+      t('rb.dash.importedOk') +
+        (result.bookmarks.length > 0 ? ' ' + t('rb.dash.bookmarksRestored').replace('{n}', String(result.bookmarks.length)) : '') +
+        (result.challenges.length > 0 ? ' ' + t('rb.dash.challengesRestored').replace('{n}', String(result.challenges.length)) : ''),
+    );
+    reload();
+    return true;
+  };
+
   const doImport = (file: File) => {
     const reader = new FileReader();
     reader.onload = () => {
-      const result = importProgress(String(reader.result ?? ''));
-      if (!result.ok) {
-        setImportMsg(result.error);
+      const text = String(reader.result ?? '');
+      // Encrypted backup (ili-vault-v1 or Labs ili-local-backup-1):
+      // hold it sealed and ask for its password below — nothing is
+      // written until unlock + validation + replace-confirm pass.
+      if (isVault(text) || isLabsBackup(text)) {
+        setPendingVaultText(text);
+        setVaultPw('');
+        setImportMsg(t('studio.vault'));
         return;
       }
-      saveProgress(result.progress);
-      saveMistakes(result.mistakes);
-      saveSettings(result.settings);
-      // Stage 5 (§6): bookmarks + challenges ride in the export when
-      // present. An older export has none — importing it leaves the
-      // current bookmarks and challenges untouched, never wipes them.
-      if (result.bookmarks.length > 0) saveBookmarks(result.bookmarks);
-      if (result.challenges.length > 0) saveChallenges(result.challenges);
-      setImportMsg(
-        t('rb.dash.importedOk') +
-          (result.bookmarks.length > 0 ? ' ' + t('rb.dash.bookmarksRestored').replace('{n}', String(result.bookmarks.length)) : '') +
-          (result.challenges.length > 0 ? ' ' + t('rb.dash.challengesRestored').replace('{n}', String(result.challenges.length)) : ''),
-      );
-      reload();
+      setPendingVaultText(null);
+      restoreBackupText(text);
     };
     reader.onerror = () => setImportMsg(t('rb.dash.fileUnreadable'));
     reader.readAsText(file);
+  };
+
+  const doVaultUnlock = async () => {
+    if (!pendingVaultText) return;
+    let text: string;
+    try {
+      text = isLabsBackup(pendingVaultText)
+        ? await unlockLabsBackup(pendingVaultText, vaultPw)
+        : await unlockBackup(pendingVaultText, vaultPw);
+    } catch (err) {
+      // Distinct error per failure (wrong password / damaged /
+      // too large / short password), never one generic message.
+      setImportMsg(t(backupErrorMessageKey(err)));
+      return;
+    }
+    if (restoreBackupText(text)) {
+      setPendingVaultText(null);
+      setVaultPw('');
+    }
   };
 
   const doAddSession = () => {
@@ -1033,7 +1125,7 @@ export default function MyProgressClient() {
       // ayahs) and never touches the streak, so backdated entries
       // cannot fabricate streak days. A future date is refused.
       if (!addDate || addDate > todayStr) {
-        setAddMsg('Choose today or a past date — a future date can’t be logged.');
+        setAddMsg(t('prog.futureDate'));
         return;
       }
       // Surah + range: clamped to the surah, and the ayahs covered are
@@ -1079,7 +1171,7 @@ export default function MyProgressClient() {
         // and the ayahs are recorded per-ayah on their own date
         // (markManualPractice never moves practice backwards).
         next = markManualPractice(next, surah.id, from, to, addType, addDate);
-        msg = `Session added for ${addDate} — recorded in your history. Older days don’t change your streak; only yesterday can restore a missed day.`;
+        msg = t('prog.sessionAddedPast').replace('{date}', addDate);
       }
       saveProgress(next);
       setProgress(next);
@@ -1161,7 +1253,7 @@ export default function MyProgressClient() {
       {/* 5-tab progress hub — Dashboard / Goals / Memorization / Activity / Community.
           m6: the strip scrolls at 390px, so it fades at the right edge as a
           scroll cue (and the tabs are a touch tighter). */}
-      <div role="tablist" aria-label={t('rb.dash.progressSections')} className="flex gap-1 overflow-x-auto border-b border-[#E8EAED] [-ms-overflow-style:none] [scrollbar-width:none] [mask-image:linear-gradient(to_right,black_88%,transparent_100%)] [&::-webkit-scrollbar]:hidden">
+      <div role="tablist" aria-label={t('rb.dash.progressSections')} className="flex gap-1 overflow-x-auto border-b border-[#E8EAED] [-ms-overflow-style:none] [scrollbar-width:none] [mask-image:linear-gradient(to_right,black_97%,transparent_100%)] [&::-webkit-scrollbar]:hidden">
         {TABS.map((tb) => (
           <button
             key={tb.id}
@@ -1169,10 +1261,10 @@ export default function MyProgressClient() {
             role="tab"
             aria-selected={tab === tb.id}
             onClick={() => setTab(tb.id)}
-            className={`shrink-0 border-b-[3px] px-2.5 py-2 text-[15px] ${
+            className={`flex min-h-[48px] shrink-0 items-center border-b-[3px] px-2.5 text-[15px] ${
               tab === tb.id
-                ? 'border-black font-bold text-black'
-                : 'border-transparent font-medium text-[#6B7280] hover:text-[#111827]'
+                ? 'border-[#0B6B3A] font-semibold text-[#15803D]'
+                : 'border-transparent font-medium text-muted'
             }`}
           >
             {t(tb.label)}
@@ -1239,7 +1331,7 @@ export default function MyProgressClient() {
                   setNameDraft(settings.displayName ?? '');
                   setEditingName(true);
                 }}
-                className="mt-1 text-sm font-semibold text-[#1FA36B] underline"
+                className="mt-1 inline-flex min-h-11 items-center text-sm font-semibold text-[#15803D] underline"
               >
                 {settings.displayName ? t('rb.dash.editName') : t('rb.dash.addName')}
               </button>
@@ -1259,7 +1351,7 @@ export default function MyProgressClient() {
                   {resolved.today}
                 </span>
                 {' — '}
-                <Link href="/hifz/plans" className="font-semibold text-[#1FA36B] underline">
+                <Link href="/hifz/plans" className="font-semibold text-[#15803D] underline">
                   {t('plan.viewPlan')}
                 </Link>
               </p>
@@ -1274,9 +1366,9 @@ export default function MyProgressClient() {
             bellHref="/hifz/settings?section=reminders"
           />
 
-          {/* Free-features promo — our own simple mosque icon (never
+          {/* Features promo — our own simple mosque icon (never
               Tarteel's artwork) and our own line; nothing is upsold,
-              everything is free. BB: the button opens the Features menu
+              BB: the button opens the Features menu
               (the reader with the Dashboard open), where all 14 features
               live — not Settings. */}
           <section aria-label={t('rb.dash.exploreFree')} className="rounded-2xl border border-[#E8EAED] bg-white p-5 text-center shadow-sm sm:p-6">
@@ -1286,26 +1378,23 @@ export default function MyProgressClient() {
             <p className="mt-3 text-lg font-bold leading-snug text-[#111827]">{t('rb.dash.memBetter')}</p>
             <Link
               href="/?dashboard=1"
-              className="mt-4 flex min-h-12 w-full items-center justify-center rounded-full bg-gradient-to-r from-[#38BDF8] to-[#34D399] px-5 py-3 text-base font-bold text-[#102E26] hover:brightness-105"
+              className="btn-p mt-4 w-full"
             >{t('rb.dash.exploreAllFree')}</Link>
             <p className="mt-2 text-xs text-[#6B7280]">{t('rb.dash.settingsPromoNote').replace('{feature}', t('set.detectMistakes')).replace('{settings}', t('set.title')).replace('{recitation}', t('set.recitation'))}</p>
           </section>
 
-          {/* Highlights — Testing Mode on a dark card, like the reference.
-              No copied artwork: the decoration is plain CSS shapes. */}
+          {/* Highlights — Testing Mode in the one deep-green promo pattern. */}
           <section aria-label={t('rb.dash.highlights')}>
-            <h2 className="text-xl font-bold text-[#111827]">{t('rb.dash.highlights')}</h2>
-            <Link href="/hifz/test" className="relative mt-3 block overflow-hidden rounded-2xl bg-[#111827] p-5 text-white shadow-sm">
-              <span aria-hidden="true" className="pointer-events-none absolute -right-6 -top-10 h-32 w-32 rounded-full bg-[#38BDF8]/25 blur-xl" />
-              <span aria-hidden="true" className="pointer-events-none absolute -bottom-8 right-16 h-24 w-24 rounded-full bg-[#34D399]/25 blur-xl" />
-              <span aria-hidden="true" className="pointer-events-none absolute right-6 top-10 h-10 w-24 rotate-[-8deg] rounded-full bg-[#F472B6]/30 blur-md" />
-              <span className="relative text-xs font-semibold text-white/70">{t('rb.dash.testingModeLabel')}</span>
-              <p className="relative mt-10 text-lg font-bold">{t('rb.dash.newFeature')}</p>
-              <p className="relative mt-1 max-w-[260px] text-sm leading-relaxed text-white/80">{t('rb.dash.testRandom')}</p>
-              <p className="relative mt-3 text-sm font-bold tracking-wide text-white/90">
-                {t('rb.dash.testYourselfNow')} <span aria-hidden="true">↗</span>
-              </p>
-            </Link>
+            <h2 className="text-xl font-semibold text-ink">{t('rb.dash.highlights')}</h2>
+            <div className="mt-3">
+              <PromoCard
+                eyebrow={t('rb.dash.testingModeLabel')}
+                title={t('rb.dash.newFeature')}
+                body={t('rb.dash.testRandom')}
+                ctaLabel={t('rb.dash.testYourselfNow')}
+                href="/hifz/test"
+              />
+            </div>
           </section>
 
           {/* Mistakes overview — live counts, links to /hifz/mistakes. */}
@@ -1328,7 +1417,7 @@ export default function MyProgressClient() {
             <button
               type="button"
               onClick={() => { setGoalsCreateSignal((n) => n + 1); setTab('goals'); }}
-              className="mt-3 flex min-h-14 w-full items-center justify-center gap-3 rounded-2xl border border-[#E8EAED] bg-white px-4 py-3 text-sm font-bold text-[#111827] shadow-sm hover:border-[#1FA36B]"
+              className="btn-s mt-3 w-full"
             >
               {t('rb.dash.startNewGoal')}
               <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#57D798] text-[#102E26]" aria-hidden="true">
@@ -1395,7 +1484,7 @@ export default function MyProgressClient() {
               <p className="mt-1 text-sm text-[#6B7280]">
                 {t('rb.dash.strongestPractised').replace('{n}', String(strongestWeek.ayahsPractised)).replace('{ayahs}', strongestWeek.ayahsPractised === 1 ? t('common.ayah') : t('common.ayahs'))}
               </p>
-              <Link href={`/hifz/${strongestWeek.slug}`} className="mt-3 inline-block font-semibold text-[#1FA36B] underline">{t('rb.dash.openIt')} →</Link>
+              <Link href={`/hifz/${strongestWeek.slug}`} className="mt-3 inline-block font-semibold text-[#15803D] underline">{t('rb.dash.openIt')} →</Link>
             </>
           ) : (
             <p className="mt-2 text-sm text-[#6B7280]">{t('rb.dash.nothingStrongest')}</p>
@@ -1412,7 +1501,7 @@ export default function MyProgressClient() {
                 {peeked.length > 0 ? t('rb.dash.peekedDue').replace('{n}', String(peeked.length)) + ' ' : ''}
                 {due.length > 0 ? t('rb.dash.dueBySchedule').replace('{n}', String(due.length)) : ''}
               </p>
-              <button type="button" onClick={() => { setTab('memorization'); setScrollToId('revision'); }} className="mt-3 inline-block font-semibold text-[#1FA36B] underline">{t('rb.dash.seeRevision')} →</button>
+              <button type="button" onClick={() => { setTab('memorization'); setScrollToId('revision'); }} className="mt-3 inline-block font-semibold text-[#15803D] underline">{t('rb.dash.seeRevision')} →</button>
             </>
           ) : (
             <p className="mt-2 text-sm text-[#6B7280]">{t('rb.dash.nothingDue')}</p>
@@ -1431,7 +1520,7 @@ export default function MyProgressClient() {
               <h2 id="continue-heading" className="text-xl font-bold text-[#111827]">{t('prog.continue')}</h2>
               <p className="mt-1 text-sm text-[#6B7280]">
                 {t('prog.lastRead')} <strong>{lastRead.name}</strong> —{' '}
-                {new Date(lastRead.at).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })}.
+                {new Date(lastRead.at).toLocaleDateString(localeTag(), { weekday: 'long', month: 'long', day: 'numeric' })}.
               </p>
               <Link href={`/hifz/${lastRead.slug}`} className="mt-3 inline-block rounded-full bg-[#57D798] px-4 py-2 text-sm font-bold text-[#102E26] hover:brightness-105">
                 {t('prog.continueReading').replace('{name}', lastRead.name)}
@@ -1444,7 +1533,7 @@ export default function MyProgressClient() {
               <p className="mt-1 text-sm text-[#6B7280]">
                 {t('rb.dash.mushafPage')} {mushafPage} — {t('rb.dash.lastPlace')}
               </p>
-              <Link href={`/hifz/mushaf?page=${mushafPage}`} className="mt-3 inline-block rounded-full bg-[#57D798] px-4 py-2 text-sm font-bold text-[#102E26] hover:brightness-105">
+              <Link href={mushafHref({ page: mushafPage, fromEdition: mushafEdition })} className="mt-3 inline-block rounded-full bg-[#57D798] px-4 py-2 text-sm font-bold text-[#102E26] hover:brightness-105">
                 {t('bm.openMushaf')}
               </Link>
             </>
@@ -1462,9 +1551,9 @@ export default function MyProgressClient() {
                   const bs = getSurahById(b.surahNumber);
                   return (
                     <li key={i} className="flex flex-wrap items-center gap-2 rounded-lg bg-[#F4F5F7] px-3 py-2">
-                      <span>{bs ? bs.name : b.surahName ?? `Surah ${b.surahNumber}`} {b.surahNumber}:{b.verseNumber}</span>
+                      <span>{bs ? bs.name : b.surahName ?? t('goal.surahNamed').replace('{name}', String(b.surahNumber))} {b.surahNumber}:{b.verseNumber}</span>
                       {bs && (
-                        <Link href={`/hifz/${bs.slug}?ayah=${b.verseNumber}`} className="ml-auto font-semibold text-[#1FA36B] underline">
+                        <Link href={`/hifz/${bs.slug}?ayah=${b.verseNumber}`} className="ml-auto font-semibold text-[#15803D] underline">
                           {t('prog.open')}
                         </Link>
                       )}
@@ -1475,7 +1564,7 @@ export default function MyProgressClient() {
               {bookmarks.filter((b) => typeof b.surahNumber === 'number').length > 10 && (
                 <p className="mt-2 text-xs text-[#6B7280]">{t('prog.showingBookmarks').replace('{n}', String(bookmarks.filter((b) => typeof b.surahNumber === 'number').length))}</p>
               )}
-              <Link href="/hifz/bookmarks" className="mt-3 inline-block font-semibold text-[#1FA36B] underline">{t('rb.dash.viewAllBookmarks')} →</Link>
+              <Link href="/hifz/bookmarks" className="mt-3 inline-block font-semibold text-[#15803D] underline">{t('rb.dash.viewAllBookmarks')} →</Link>
             </div>
           )}
         </section>
@@ -1501,9 +1590,9 @@ export default function MyProgressClient() {
           >
             <span>
               <span className="block text-base text-[#111827]">{t('rb.dash.memCompletion')}</span>
-              <span className="mt-0.5 block text-xl font-bold text-[#1FA36B]">{memorisedPct}%</span>
+              <span className="mt-0.5 block text-xl font-bold text-[#15803D]">{memorisedPct}%</span>
             </span>
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#111827" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="m9 6 6 6-6 6" />
             </svg>
           </a>
@@ -1527,7 +1616,7 @@ export default function MyProgressClient() {
           {ALL_SURAHS.map((s) => {
             const st = strengths.find((x) => x.surah === s.id);
             const pct = st?.strengthPct ?? 0;
-            const bg = pct === 0 ? '#E8EAED' : pct < 25 ? '#bcd8c6' : pct < 50 ? '#7fb894' : pct < 100 ? '#1FA36B' : '#102E26';
+            const bg = pct === 0 ? '#E8EAED' : pct < 25 ? '#bcd8c6' : pct < 50 ? '#7fb894' : pct < 100 ? '#15803D' : '#102E26';
             return (
               <Link
                 key={s.id}
@@ -1552,7 +1641,7 @@ export default function MyProgressClient() {
         {strengths.length === 0 ? (
           <p className="mt-2 text-sm text-[#6B7280]">
             {t('rb.dash.noStrengthYet')}{' '}
-            <Link href="/hifz/juz-amma" className="font-semibold text-[#1FA36B] underline">{t('rb.dash.startJuzAmma')} →</Link>
+            <Link href="/hifz/juz-amma" className="font-semibold text-[#15803D] underline">{t('rb.dash.startJuzAmma')} →</Link>
           </p>
         ) : (
           <ul className="mt-4 space-y-3">
@@ -1562,10 +1651,10 @@ export default function MyProgressClient() {
                   <Link href={`/hifz/${s.slug}`} className="font-semibold text-[#111827] hover:underline">
                     {s.name} <span className="font-normal text-[#6B7280]">· {t('prog.strengthLine').replace('{m}', String(s.memorised)).replace('{l}', String(s.learning)).replace('{n}', String(s.ayahCount))}</span>
                   </Link>
-                  <span className="font-bold text-[#1FA36B]">{s.strengthPct}%</span>
+                  <span className="font-bold text-[#15803D]">{s.strengthPct}%</span>
                 </div>
                 <div className="mt-1 flex h-2 overflow-hidden rounded-full bg-[#E8EAED]" aria-hidden="true">
-                  <div className="h-full bg-[#1FA36B]" style={{ width: `${(s.memorised / s.ayahCount) * 100}%` }} />
+                  <div className="h-full bg-[#15803D]" style={{ width: `${(s.memorised / s.ayahCount) * 100}%` }} />
                   <div className="h-full bg-[#7fb894]" style={{ width: `${(s.learning / s.ayahCount) * 100}%` }} />
                 </div>
               </li>
@@ -1594,13 +1683,13 @@ export default function MyProgressClient() {
                 return (
                   <li key={`peek-${item.surah}:${item.ayah}`} className="flex flex-wrap items-center gap-2 rounded-xl border border-[#FFB800]/60 bg-[#F4F5F7] px-3 py-2 text-sm">
                     <span>
-                      {surah ? surah.name : `Surah ${item.surah}`} {item.surah}:{item.ayah} ·{' '}
+                      {surah ? surah.name : t('goal.surahNamed').replace('{name}', String(item.surah))} {item.surah}:{item.ayah} ·{' '}
                       {t('rb.dash.peekedWord')} {item.peekCount} {item.peekCount === 1 ? t('common.time') : t('common.times')}
                       {item.daysSincePeek === 0 ? t('rb.dash.todaySuffix') : t('rb.dash.daysAgo').replace('{n}', String(item.daysSincePeek)).replace('{unit}', item.daysSincePeek === 1 ? t('common.day') : t('common.days'))}
                     </span>
                     <Link
                       href={surah ? `/hifz/recite?surah=${surah.slug}&ayah=${item.ayah}&from=my-progress` : '/hifz'}
-                      className="ml-auto font-semibold text-[#1FA36B] underline"
+                      className="ml-auto font-semibold text-[#15803D] underline"
                     >
                       {t('prog.reviseNow')}
                     </Link>
@@ -1619,13 +1708,13 @@ export default function MyProgressClient() {
               return (
                 <li key={`${item.surah}:${item.ayah}`} className="flex flex-wrap items-center gap-2 rounded-xl bg-[#F4F5F7] px-3 py-2 text-sm">
                   <span>
-                    {surah ? surah.name : `Surah ${item.surah}`} {item.surah}:{item.ayah} ·{' '}
+                    {surah ? surah.name : t('goal.surahNamed').replace('{name}', String(item.surah))} {item.surah}:{item.ayah} ·{' '}
                     {item.status === 'memorised' ? t('common.memorised') : t('common.learning')} · {t('prog.lastPractised')}{' '}
                     {item.daysSincePractised} {item.daysSincePractised === 1 ? t('prog.dayAgo') : t('prog.daysAgo')}
                   </span>
                   <Link
                     href={surah ? `/hifz/recite?surah=${surah.slug}&ayah=${item.ayah}&from=my-progress` : '/hifz'}
-                    className="ml-auto font-semibold text-[#1FA36B] underline"
+                    className="ml-auto font-semibold text-[#15803D] underline"
                   >
                     {t('prog.reviseNow')}
                   </Link>
@@ -1645,7 +1734,7 @@ export default function MyProgressClient() {
         {memorised.length === 0 ? (
           <p className="mt-2 text-sm text-[#6B7280]">
             {t('rb.dash.nothingMemorisedYet')}{' '}
-            <Link href="/hifz/juz-amma" className="font-semibold text-[#1FA36B] underline">{t('rb.dash.startJuzAmma')} →</Link>
+            <Link href="/hifz/juz-amma" className="font-semibold text-[#15803D] underline">{t('rb.dash.startJuzAmma')} →</Link>
           </p>
         ) : (
           <ul className="mt-3 flex flex-wrap gap-2">
@@ -1656,9 +1745,9 @@ export default function MyProgressClient() {
                 <li key={key}>
                   <Link
                     href={surah ? `/hifz/${surah.slug}/${s}-${a}` : '/hifz'}
-                    className="inline-flex min-h-11 items-center justify-center rounded-full bg-[#E4FFF2] px-3 py-1.5 text-sm font-semibold text-[#1FA36B] hover:underline"
+                    className="inline-flex min-h-11 items-center justify-center rounded-full bg-[#E4FFF2] px-3 py-1.5 text-sm font-semibold text-[#15803D] hover:underline"
                   >
-                    {surah ? surah.name : `Surah ${s}`} {key}
+                    {surah ? surah.name : t('goal.surahNamed').replace('{name}', String(s))} {key}
                   </Link>
                 </li>
               );
@@ -1678,7 +1767,7 @@ export default function MyProgressClient() {
               type="button"
               aria-pressed={mistakeFilter === f}
               onClick={() => setMistakeFilter(f)}
-              className={`min-h-11 rounded-full px-4 py-1.5 text-sm font-semibold capitalize ${mistakeFilter === f ? 'bg-[#102E26] text-white' : 'border border-[#E8EAED] hover:border-[#1FA36B]'}`}
+              className={`min-h-11 rounded-full px-4 py-1.5 text-sm font-semibold capitalize ${mistakeFilter === f ? 'bg-[#102E26] text-white' : 'border border-[#E8EAED] hover:border-[#15803D]'}`}
             >
               {f === 'all' ? t('prog.filterAll') : f === 'incorrect' ? t('prog.filterIncorrect') : t('prog.filterMissed')}
             </button>
@@ -1729,18 +1818,18 @@ export default function MyProgressClient() {
                           type="button"
                           role="listitem"
                           aria-pressed={isSelected}
-                          aria-label={t('rb.dash.weakSpotBarLabel').replace('{word}', w.word).replace('{ref}', `${surah ? surah.name : `Surah ${w.surah}`} ${w.surah}:${w.ayah}`).replace('{n}', String(w.attempts)).replace('{times}', w.attempts === 1 ? t('common.time') : t('common.times'))}
+                          aria-label={t('rb.dash.weakSpotBarLabel').replace('{word}', w.word).replace('{ref}', `${surah ? surah.name : t('goal.surahNamed').replace('{name}', String(w.surah))} ${w.surah}:${w.ayah}`).replace('{n}', String(w.attempts)).replace('{times}', w.attempts === 1 ? t('common.time') : t('common.times'))}
                           onClick={() =>
                             setSelectedWeak(isSelected ? null : { surah: w.surah, ayah: w.ayah, word: w.word })
                           }
-                          className={`block w-full rounded-xl px-3 py-2 text-left ${isSelected ? 'bg-[#E4FFF2] ring-2 ring-[#1FA36B]' : 'bg-[#F4F5F7] hover:bg-[#E8EAED]'}`}
+                          className={`block w-full rounded-xl px-3 py-2 text-left ${isSelected ? 'bg-[#E4FFF2] ring-2 ring-[#15803D]' : 'bg-[#F4F5F7] hover:bg-[#E8EAED]'}`}
                         >
                           <span className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
                             <span>
                               <span dir="rtl" lang="ar" className={`font-quran text-lg ${wash(w.attempts)}`}>{w.word}</span>
                               {' '}
                               <span className="text-[#6B7280]">
-                                {surah ? surah.name : `Surah ${w.surah}`} {w.surah}:{w.ayah}
+                                {surah ? surah.name : t('goal.surahNamed').replace('{name}', String(w.surah))} {w.surah}:{w.ayah}
                                 {w.ayahs > 1 ? ` · ${w.ayahs} ${t('common.ayahs')}` : ''}
                               </span>
                             </span>
@@ -1750,7 +1839,7 @@ export default function MyProgressClient() {
                           </span>
                           <span className="mt-1.5 block h-3 overflow-hidden rounded-full bg-[#E8EAED]" aria-hidden="true">
                             <span
-                              className="block h-full rounded-full bg-[#1FA36B]"
+                              className="block h-full rounded-full bg-[#15803D]"
                               style={{ width: `${Math.max(4, (w.attempts / maxAttempts) * 100)}%` }}
                             />
                           </span>
@@ -1770,10 +1859,10 @@ export default function MyProgressClient() {
                     if (!w) return null;
                     const surah = getSurahById(w.surah);
                     return (
-                      <div className="mt-3 rounded-xl border border-[#1FA36B] bg-white p-4 text-sm">
+                      <div className="mt-3 rounded-xl border border-[#15803D] bg-white p-4 text-sm">
                         <p className="font-bold text-[#111827]">
                           <span dir="rtl" lang="ar" className="font-quran text-xl">{w.word}</span>
-                          {' '}· {surah ? surah.name : `Surah ${w.surah}`} {w.surah}:{w.ayah}
+                          {' '}· {surah ? surah.name : t('goal.surahNamed').replace('{name}', String(w.surah))} {w.surah}:{w.ayah}
                         </p>
                         <p className="mt-1 text-[#6B7280]">
                           {t('rb.dash.missedTimes').replace('{n}', String(w.attempts)).replace('{times}', w.attempts === 1 ? t('common.time') : t('common.times'))}
@@ -1784,7 +1873,7 @@ export default function MyProgressClient() {
                           {surah && (
                             <Link
                               href={practiseHref(surah.slug, w.ayah, w.wordIndex, w.word, 'my-progress')}
-                              className="inline-flex min-h-11 items-center justify-center rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1FA36B]"
+                              className="inline-flex min-h-11 items-center justify-center rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#15803D]"
                             >
                               {t('prog.practiseWord')}
                             </Link>
@@ -1795,7 +1884,7 @@ export default function MyProgressClient() {
                               markWordCorrected(w.word);
                               setSelectedWeak(null);
                             }}
-                            className="inline-flex min-h-11 items-center justify-center rounded-full border border-[#1FA36B] px-4 py-2 text-sm font-semibold text-[#1FA36B] hover:bg-[#E4FFF2]"
+                            className="inline-flex min-h-11 items-center justify-center rounded-full border border-[#15803D] px-4 py-2 text-sm font-semibold text-[#15803D] hover:bg-[#E4FFF2]"
                           >
                             {t('rb.dash.markCorrected')}
                           </button>
@@ -1805,7 +1894,7 @@ export default function MyProgressClient() {
                   })()}
                   <Link
                     href="/hifz/test"
-                    className="inline-flex min-h-11 items-center justify-center mt-3 inline-block rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1FA36B]"
+                    className="inline-flex min-h-11 items-center justify-center mt-3 inline-block rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#15803D]"
                   >
                     {t('prog.practiseMistakes')}
                   </Link>
@@ -1825,14 +1914,14 @@ export default function MyProgressClient() {
                   const when = new Date(m.date);
                   const whenLabel = Number.isNaN(when.getTime())
                     ? ''
-                    : when.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) +
+                    : when.toLocaleDateString(localeTag(), { month: 'short', day: 'numeric' }) +
                       ' · ' +
-                      when.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+                      when.toLocaleTimeString(localeTag(), { hour: 'numeric', minute: '2-digit' });
                   return (
                     <li key={`${m.surah}:${m.ayah}:${m.word}:${idx}`} className="flex flex-wrap items-center gap-2 rounded-xl bg-[#F4F5F7] px-3 py-2 text-sm">
                       <span dir="rtl" lang="ar" className="font-quran text-lg">{m.word}</span>
                       <span>
-                        {surah ? surah.name : `Surah ${m.surah}`} {m.surah}:{m.ayah}
+                        {surah ? surah.name : t('goal.surahNamed').replace('{name}', String(m.surah))} {m.surah}:{m.ayah}
                         {typeof m.wordIndex === 'number' ? ` · ${t('rb.dash.wordNum').replace('{n}', String(m.wordIndex + 1))}` : ''} ·{' '}
                         {mistakeTypeLabelT(m.type, t)} · {m.attempts}{' '}
                         {m.attempts === 1 ? t('common.time') : t('common.times')}
@@ -1841,8 +1930,8 @@ export default function MyProgressClient() {
                         {whenLabel ? ` · ${whenLabel}` : ''}
                       </span>
                       {m.corrected && (
-                        <span className="rounded-full bg-[#E4FFF2] px-2 py-0.5 text-xs font-bold text-[#1FA36B]">
-                          {t('rb.dash.correctedLabel')}{m.correctedAt ? ` · ${new Date(m.correctedAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}` : ''}
+                        <span className="rounded-full bg-[#E4FFF2] px-2 py-0.5 text-xs font-bold text-[#15803D]">
+                          {t('rb.dash.correctedLabel')}{m.correctedAt ? ` · ${new Date(m.correctedAt).toLocaleDateString(localeTag(), { month: 'short', day: 'numeric' })}` : ''}
                         </span>
                       )}
                       <span className="ml-auto flex gap-2">
@@ -1862,7 +1951,7 @@ export default function MyProgressClient() {
                           );
                         })()}
                         {surah && (
-                          <Link href={practiseHref(surah.slug, m.ayah, m.wordIndex, m.word, 'my-progress')} className="font-semibold text-[#1FA36B] underline">
+                          <Link href={practiseHref(surah.slug, m.ayah, m.wordIndex, m.word, 'my-progress')} className="font-semibold text-[#15803D] underline">
                             {t('common.retry')}
                           </Link>
                         )}
@@ -1870,7 +1959,7 @@ export default function MyProgressClient() {
                           <button
                             type="button"
                             onClick={() => markOneCorrected(idx)}
-                            className="font-semibold text-[#1FA36B] underline"
+                            className="font-semibold text-[#15803D] underline"
                           >{t('rb.dash.markCorrected')}</button>
                         )}
                         {confirmClearIdx === idx ? (
@@ -1917,7 +2006,7 @@ export default function MyProgressClient() {
                   type="button"
                   onClick={() => setSaveAudio(!(settings.saveAudio ?? true))}
                   aria-pressed={settings.saveAudio ?? true}
-                  className={`min-h-11 rounded-full border px-4 py-2 text-sm font-semibold ${(settings.saveAudio ?? true) ? 'border-[#1FA36B] bg-[#E4FFF2] text-[#1FA36B]' : 'border-[#E8EAED] hover:border-[#1FA36B]'}`}
+                  className={`min-h-11 rounded-full border px-4 py-2 text-sm font-semibold ${(settings.saveAudio ?? true) ? 'border-[#15803D] bg-[#E4FFF2] text-[#15803D]' : 'border-[#E8EAED] hover:border-[#15803D]'}`}
                 >
                   {(settings.saveAudio ?? true) ? t('rb.dash.recOn') : t('rb.dash.recOff')}
                 </button>
@@ -1962,11 +2051,11 @@ export default function MyProgressClient() {
               return (
                 <li key={`${d.surah}:${d.ayah}`} className="flex flex-wrap items-center gap-2 rounded-xl bg-[#F4F5F7] px-3 py-2 text-sm">
                   <span>
-                    {surah ? surah.name : `Surah ${d.surah}`} {d.surah}:{d.ayah} ·{' '}
-                    {t('rb.dash.difficultRow').replace('{a}', String(d.attempts)).replace('{times}', d.attempts === 1 ? t('common.time') : t('common.times')).replace('{b}', String(d.words)).replace('{words}', d.words === 1 ? t('ins.wordOne') : t('ins.wordMany')).replace('{date}', new Date(d.lastMistake).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }))}
+                    {surah ? surah.name : t('goal.surahNamed').replace('{name}', String(d.surah))} {d.surah}:{d.ayah} ·{' '}
+                    {t('rb.dash.difficultRow').replace('{a}', String(d.attempts)).replace('{times}', d.attempts === 1 ? t('common.time') : t('common.times')).replace('{b}', String(d.words)).replace('{words}', d.words === 1 ? t('ins.wordOne') : t('ins.wordMany')).replace('{date}', new Date(d.lastMistake).toLocaleDateString(localeTag(), { month: 'short', day: 'numeric' }))}
                   </span>
                   {surah && (
-                    <Link href={`/hifz/recite?surah=${surah.slug}&ayah=${d.ayah}&from=my-progress`} className="ml-auto font-semibold text-[#1FA36B] underline">
+                    <Link href={`/hifz/recite?surah=${surah.slug}&ayah=${d.ayah}&from=my-progress`} className="ml-auto font-semibold text-[#15803D] underline">
                       {t('prog.reviseNow')}
                     </Link>
                   )}
@@ -1983,7 +2072,7 @@ export default function MyProgressClient() {
         {testSessions.length === 0 ? (
           <p className="mt-2 text-sm text-[#6B7280]">
             {t('rb.dash.noTestsYet')}{' '}
-            <Link href="/hifz/test" className="font-semibold text-[#1FA36B] underline">{t('rb.dash.takeFirstTest')} →</Link>
+            <Link href="/hifz/test" className="font-semibold text-[#15803D] underline">{t('rb.dash.takeFirstTest')} →</Link>
           </p>
         ) : (
           <>
@@ -2010,7 +2099,7 @@ export default function MyProgressClient() {
                   <span className="text-[#6B7280]">{testSessionTypeLabel(s.type, t)} · {testSessionScopeLabel(s.scope, t)}</span>
                   <span className="text-[#6B7280]">{s.mistakes === 1 ? t('rb.dash.oneMistake') : t('rb.dash.nMistakes').replace('{n}', String(s.mistakes))}</span>
                   <span className="ml-auto text-xs text-[#6B7280]">
-                    {new Date(s.at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}
+                    {new Date(s.at).toLocaleDateString(localeTag(), { month: 'short', day: 'numeric' })}
                   </span>
                 </li>
               ))}
@@ -2025,9 +2114,9 @@ export default function MyProgressClient() {
                       <li key={`${m.surah}:${m.ayah}`}>
                         <Link
                           href={surah ? `/hifz/recite?surah=${surah.slug}&ayah=${m.ayah}&from=my-progress` : '/hifz'}
-                          className="inline-flex min-h-11 items-center justify-center rounded-full bg-[#E4FFF2] px-3 py-1.5 text-sm font-semibold text-[#1FA36B] hover:underline"
+                          className="inline-flex min-h-11 items-center justify-center rounded-full bg-[#E4FFF2] px-3 py-1.5 text-sm font-semibold text-[#15803D] hover:underline"
                         >
-                          {surah ? surah.name : `Surah ${m.surah}`} {m.surah}:{m.ayah}
+                          {surah ? surah.name : t('goal.surahNamed').replace('{name}', String(m.surah))} {m.surah}:{m.ayah}
                         </Link>
                       </li>
                     );
@@ -2040,10 +2129,10 @@ export default function MyProgressClient() {
         {unfinishedTest && (
           <p className="mt-3 rounded-xl border border-[#FFB800] bg-[#F4F5F7] px-3 py-2 text-sm">
             <strong>{t('rb.dash.unfinishedTest')}</strong> {t('rb.dash.unfinishedDetail').replace('{a}', String(unfinishedTest.results.length)).replace('{b}', String(unfinishedTest.questions.length))}{' '}
-            <Link href="/hifz/test" className="font-semibold text-[#1FA36B] underline">{t('rb.dash.resumeIt')} →</Link>
+            <Link href="/hifz/test" className="font-semibold text-[#15803D] underline">{t('rb.dash.resumeIt')} →</Link>
           </p>
         )}
-        <Link href="/hifz/test" className="mt-3 inline-block font-semibold text-[#1FA36B] underline">{t('rb.dash.openTestMode')} →</Link>
+        <Link href="/hifz/test" className="mt-3 inline-block font-semibold text-[#15803D] underline">{t('rb.dash.openTestMode')} →</Link>
       </section>
 
         </div>
@@ -2070,9 +2159,9 @@ export default function MyProgressClient() {
             >
               <span>
                 <span className="block text-base text-[#111827]">{t('rb.dash.sessionHistory')}</span>
-                <span className="mt-0.5 block text-xl font-bold text-[#1FA36B]">{historyRows.length}</span>
+                <span className="mt-0.5 block text-xl font-bold text-[#15803D]">{historyRows.length}</span>
               </span>
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#111827" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={`transition-transform ${showHistory ? 'rotate-90' : ''}`}>
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={`transition-transform ${showHistory ? 'rotate-90' : ''}`}>
                 <path d="m9 6 6 6-6 6" />
               </svg>
             </button>
@@ -2090,14 +2179,14 @@ export default function MyProgressClient() {
                           <span className="font-semibold">{r.at}</span>
                           <span>{r.label}</span>
                           {r.badge && (
-                            <span className="rounded-full bg-[#E4FFF2] px-2 py-0.5 text-xs font-bold text-[#1FA36B]">{r.badge}</span>
+                            <span className="rounded-full bg-[#E4FFF2] px-2 py-0.5 text-xs font-bold text-[#15803D]">{r.badge}</span>
                           )}
                           <span className="text-[#6B7280]">{r.detail}</span>
                           {r.isCoach && (
                             <HistoryAudioShare audioId={r.audioId} />
                           )}
                           {r.href && (
-                            <Link href={r.href} className="ml-auto font-semibold text-[#1FA36B] underline">
+                            <Link href={r.href} className="ml-auto font-semibold text-[#15803D] underline">
                               {t('bm.open')}
                             </Link>
                           )}
@@ -2110,7 +2199,7 @@ export default function MyProgressClient() {
                       <button
                         type="button"
                         onClick={() => setHistoryLimit((n) => n + 15)}
-                        className="mt-3 min-h-11 rounded-full border border-[#1FA36B] px-4 py-2 text-sm font-semibold text-[#1FA36B] hover:bg-[#E4FFF2]"
+                        className="mt-3 min-h-11 rounded-full border border-[#15803D] px-4 py-2 text-sm font-semibold text-[#15803D] hover:bg-[#E4FFF2]"
                       >
                         {t('rb.dash.showMoreN').replace('{n}', String(historyRows.length - historyLimit))}
                       </button>
@@ -2118,7 +2207,7 @@ export default function MyProgressClient() {
                       <button
                         type="button"
                         onClick={() => setHistoryLimit(15)}
-                        className="mt-3 min-h-11 rounded-full border border-[#E8EAED] px-4 py-2 text-sm font-semibold hover:border-[#1FA36B]"
+                        className="mt-3 min-h-11 rounded-full border border-[#E8EAED] px-4 py-2 text-sm font-semibold hover:border-[#15803D]"
                       >
                         {t('rb.dash.showLess')}
                       </button>
@@ -2132,7 +2221,7 @@ export default function MyProgressClient() {
           {/* Mistakes overview — live counts, links to /hifz/mistakes. */}
           <MistakesOverviewCard mistakes={mistakes} />
 
-          {/* Achievements — free badges. Nothing earned yet shows the
+          {/* Achievements — badges. Nothing earned yet shows the
               honest empty line, like the reference. */}
           <section aria-labelledby="achievements-heading">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -2154,7 +2243,7 @@ export default function MyProgressClient() {
             )}
           </section>
 
-          {/* Activity Tracker — free, no lock: the real 12-week heatmap
+          {/* Activity Tracker: the real 12-week heatmap
               plus this week's challenge progress. */}
           <section aria-labelledby="tracker-heading" className="rounded-2xl border border-[#E8EAED] bg-white p-5 shadow-sm sm:p-6">
             <h2 id="tracker-heading" className="text-xl font-bold text-[#111827]">{t('rb.dash.activityTracker')}</h2>
@@ -2210,7 +2299,7 @@ export default function MyProgressClient() {
                 const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
                 const key = localDateString(d);
                 buckets.push({
-                  label: d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }),
+                  label: d.toLocaleDateString(localeTag(), { month: 'short', day: 'numeric' }),
                   value: activity[key] ?? 0,
                 });
               }
@@ -2260,7 +2349,7 @@ export default function MyProgressClient() {
             for (let i = 13; i >= 0; i--) {
               const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
               const key = localDateString(d);
-              buckets.push({ label: d.toLocaleDateString(undefined, { weekday: 'short' }), value: activity[key] ?? 0 });
+              buckets.push({ label: d.toLocaleDateString(localeTag(), { weekday: 'short' }), value: activity[key] ?? 0 });
             }
           } else if (chartRange === 'week') {
             for (let i = 7; i >= 0; i--) {
@@ -2280,7 +2369,7 @@ export default function MyProgressClient() {
               for (const [day, c] of Object.entries(activity)) {
                 if (day.startsWith(key)) v += c;
               }
-              buckets.push({ label: d.toLocaleDateString(undefined, { month: 'short' }), value: v });
+              buckets.push({ label: d.toLocaleDateString(localeTag(), { month: 'short' }), value: v });
             }
           }
           const max = Math.max(1, ...buckets.map((b) => b.value));
@@ -2360,12 +2449,12 @@ export default function MyProgressClient() {
               {accTrend.map((p) => (
                 <div key={p.date} className="flex flex-1 flex-col items-center gap-1">
                   <div
-                    className={`w-full rounded-t ${p.pct === null ? 'bg-[#E8EAED]' : 'bg-[#1FA36B]'}`}
+                    className={`w-full rounded-t ${p.pct === null ? 'bg-[#E8EAED]' : 'bg-[#15803D]'}`}
                     style={{ height: `${p.pct === null ? 2 : Math.max(8, p.pct)}%` }}
                     title={p.pct === null ? t('rb.dash.noSessionDay').replace('{date}', p.date) : t('rb.dash.dayAccuracyTitle').replace('{date}', p.date).replace('{pct}', String(p.pct)).replace('{correct}', String(p.correct)).replace('{total}', String(p.total))}
                   />
                   <span className="text-[10px] text-[#6B7280]">
-                    {new Date(`${p.date}T00:00:00`).toLocaleDateString(undefined, { day: 'numeric' })}
+                    {new Date(`${p.date}T00:00:00`).toLocaleDateString(localeTag(), { day: 'numeric' })}
                   </span>
                 </div>
               ))}
@@ -2391,7 +2480,7 @@ export default function MyProgressClient() {
               return (
                 <div key={`${d.surah}:${d.ayah}`}>
                   <p className="text-sm font-semibold text-[#111827]">
-                    {surah ? surah.name : `Surah ${d.surah}`} {d.surah}:{d.ayah} — {t('rb.dash.mistakesPerWeekBetter')}
+                    {surah ? surah.name : t('goal.surahNamed').replace('{name}', String(d.surah))} {d.surah}:{d.ayah} — {t('rb.dash.mistakesPerWeekBetter')}
                   </p>
                   <div className="mt-2 flex h-16 items-end gap-1" role="img" aria-label={t('rb.dash.weeklyMistakesLabel').replace('{ref}', `${d.surah}:${d.ayah}`)}>
                     {trend.map((x) => (
@@ -2561,7 +2650,7 @@ export default function MyProgressClient() {
           </button>
         </div>
         {addMsg && (
-          <p role="status" className="mt-3 text-sm font-semibold text-[#1FA36B]">{addMsg}</p>
+          <p role="status" className="mt-3 text-sm font-semibold text-[#15803D]">{addMsg}</p>
         )}
         {sessions.length > 0 && (
           <ul className="mt-3 space-y-1 text-sm">
@@ -2575,7 +2664,7 @@ export default function MyProgressClient() {
                 <li key={i} className="flex flex-wrap gap-2 rounded-lg bg-[#F4F5F7] px-3 py-2">
                   <span className="font-semibold">{sess.date}</span>
                   <span>{goalTypeLabel(sess.type as GoalType, t)}</span>
-                  <span className="rounded-full bg-[#E4FFF2] px-2 py-0.5 text-xs font-bold text-[#1FA36B]">{t('rb.dash.manualBadge')}</span>
+                  <span className="rounded-full bg-[#E4FFF2] px-2 py-0.5 text-xs font-bold text-[#15803D]">{t('rb.dash.manualBadge')}</span>
                   <span className="text-[#6B7280]">{sRange}{sess.ayahs} {sess.ayahs === 1 ? t('common.ayah') : t('common.ayahs')} · {t('test.minShort').replace('{n}', String(sess.minutes))}</span>
                 </li>
               );
@@ -2591,33 +2680,39 @@ export default function MyProgressClient() {
       <section aria-labelledby="offline-heading" className="rounded-2xl border border-[#E8EAED] bg-white p-5 shadow-sm sm:p-6">
         <h2 id="offline-heading" className="text-xl font-bold text-[#111827]">{t('prog.offline')}</h2>
         <p className="mt-1 text-sm text-[#6B7280]">
-          {swReady === true
-            ? t('rb.dash.offlineOn')
-            : swReady === false
-              ? t('rb.dash.offlineOff')
-              : t('rb.dash.checkingOffline')}
+          {isApp
+            ? t('rb.dash.offlineAppNote')
+            : swReady === true
+              ? t('rb.dash.offlineOn')
+              : swReady === false
+                ? t('rb.dash.offlineOff')
+                : t('rb.dash.checkingOffline')}
         </p>
-        <p className="mt-2 text-sm text-[#6B7280]">{t('rb.dash.savingNote')}</p>
-        <button
-          type="button"
-          onClick={saveForOffline}
-          disabled={offlineSaving}
-          className="mt-4 rounded-full bg-[#102E26] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#1FA36B] disabled:opacity-50"
-        >
-          {offlineSaving ? t('prog.saving') : t('prog.saveOffline')}
-        </button>
+        {!isApp && (
+          <>
+            <p className="mt-2 text-sm text-[#6B7280]">{t('rb.dash.savingNote')}</p>
+            <button
+              type="button"
+              onClick={saveForOffline}
+              disabled={offlineSaving}
+              className="mt-4 rounded-full bg-[#102E26] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#15803D] disabled:opacity-50"
+            >
+              {offlineSaving ? t('prog.saving') : t('prog.saveOffline')}
+            </button>
+          </>
+        )}
         {offlineSaving && offlineProgress && offlineProgress.total > 0 && (
           <div className="mt-3" role="status">
             <div className="h-2 overflow-hidden rounded-full bg-[#E8EAED]" role="progressbar" aria-valuenow={offlineProgress.done} aria-valuemin={0} aria-valuemax={offlineProgress.total} aria-label={t('prog.saveOffline')}>
-              <div className="h-full rounded-full bg-[#1FA36B] transition-all" style={{ width: `${Math.round((offlineProgress.done / offlineProgress.total) * 100)}%` }} />
+              <div className="h-full rounded-full bg-[#15803D] transition-all" style={{ width: `${Math.round((offlineProgress.done / offlineProgress.total) * 100)}%` }} />
             </div>
-            <p className="mt-1.5 text-sm font-semibold text-[#1FA36B]">
+            <p className="mt-1.5 text-sm font-semibold text-[#15803D]">
               {t('rb.dash.savingProgress').replace('{a}', String(offlineProgress.done)).replace('{b}', String(offlineProgress.total))}
             </p>
           </div>
         )}
         {offlineMsg && (
-          <p role="status" className="mt-3 text-sm font-semibold text-[#1FA36B]">{offlineMsg}</p>
+          <p role="status" className="mt-3 text-sm font-semibold text-[#15803D]">{offlineMsg}</p>
         )}
       </section>
 
@@ -2629,7 +2724,7 @@ export default function MyProgressClient() {
           <button
             type="button"
             onClick={doExport}
-            className="min-h-11 rounded-full bg-[#102E26] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#1FA36B]"
+            className="min-h-11 rounded-full bg-[#102E26] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#15803D]"
           >
             {t('prog.download')}
           </button>
@@ -2653,11 +2748,41 @@ export default function MyProgressClient() {
             }}
           />
         </div>
+        {pendingVaultText && (
+          <div className="mt-3 grid gap-2">
+            <p className="text-sm font-semibold text-[#B91C1C]">{t('backup.passwordWarning')}</p>
+            <div className="flex flex-wrap gap-2">
+              <input
+                type="password"
+                autoComplete="current-password"
+                value={vaultPw}
+                onChange={(e) => setVaultPw(e.target.value)}
+                placeholder={t('studio.vaultPassword')}
+                aria-label={t('studio.vaultPassword')}
+                className="min-h-11 rounded-full border border-[#102E26] px-4 py-2.5 text-sm text-[#111827]"
+              />
+              <button
+                type="button"
+                onClick={() => void doVaultUnlock()}
+                className="min-h-11 rounded-full bg-[#102E26] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#15803D]"
+              >
+                {t('prog.importBtn')}
+              </button>
+              <button
+                type="button"
+                onClick={() => { setPendingVaultText(null); setVaultPw(''); setImportMsg(null); }}
+                className="min-h-11 rounded-full border border-[#102E26] px-5 py-2.5 text-sm font-semibold text-[#111827] hover:bg-[#E4FFF2]"
+              >
+                {t('common.cancel')}
+              </button>
+            </div>
+          </div>
+        )}
         {importMsg && (
-          <p role="status" className="mt-3 text-sm font-semibold text-[#1FA36B]">{importMsg}</p>
+          <p role="status" className="mt-3 text-sm font-semibold text-[#15803D]">{importMsg}</p>
         )}
         {exportMsg && (
-          <p role="status" className="mt-3 text-sm font-semibold text-[#1FA36B]">{exportMsg}</p>
+          <p role="status" className="mt-3 text-sm font-semibold text-[#15803D]">{exportMsg}</p>
         )}
       </section>
 
@@ -2696,7 +2821,7 @@ export default function MyProgressClient() {
             <div className="mt-4 flex flex-col items-center gap-2">
               <a href="#community-join" className="inline-flex min-h-11 items-center justify-center rounded-full border-2 border-black bg-white px-6 py-2 text-sm font-bold text-black hover:bg-[#F4F5F7]">{t('rb.dash.joinGroup')}</a>
               <a href="#community-create" className="inline-flex min-h-11 items-center justify-center rounded-full border-2 border-black bg-white px-6 py-2 text-sm font-bold text-black hover:bg-[#F4F5F7]">{t('rb.dash.createGroup')}</a>
-              <Link href="/hifz/challenges" className="mt-1 inline-flex min-h-11 items-center justify-center text-sm font-semibold text-[#1FA36B] underline">{t('rb.dash.openChallenges')} →</Link>
+              <Link href="/hifz/challenges" className="mt-1 inline-flex min-h-11 items-center justify-center text-sm font-semibold text-[#15803D] underline">{t('rb.dash.openChallenges')} →</Link>
             </div>
             <p className="mt-3 text-xs leading-relaxed text-[#6B7280]">
               {t('rb.dash.groupsNoteShort')}

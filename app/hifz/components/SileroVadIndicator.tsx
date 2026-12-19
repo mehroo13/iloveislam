@@ -32,6 +32,7 @@
 import { useCallback, useRef, useState } from 'react';
 import { SileroVad, type SileroVadUiState } from '../lib/silero-vad';
 import { subscribeTakePcm16, type PreparedMicCapture } from '../lib/tilawa';
+import { formatNumber, useT, useUiLocale } from '../lib/i18n';
 
 export function useSileroVadTake(): {
   /** Current indicator state for this take. */
@@ -95,30 +96,32 @@ export default function SileroVadIndicator({
   state: SileroVadUiState;
   pauseCount: number;
 }) {
+  const t = useT();
+  const locale = useUiLocale();
   // A missing hint is not an error: hide it and let the take speak
   // for itself (the tracker lights + the live meter are still there).
   if (state === 'unavailable') return null;
   const dot =
     state === 'speaking'
-      ? 'bg-[#1FA36B]'
+      ? 'bg-[#15803D]'
       : state === 'paused'
         ? 'bg-[#D97706]'
         : 'bg-[#5b6b62]';
   const label =
     state === 'speaking'
-      ? 'Listening — reciting'
+      ? t('vad.speaking')
       : state === 'paused'
-        ? 'Paused — waiting for you to continue'
+        ? t('vad.paused')
         : state === 'loading'
-          ? 'Checking pauses…'
-          : 'Listening…';
+          ? t('vad.loading')
+          : t('vad.listening');
   return (
     <p role="status" className="mt-1 flex items-center justify-center gap-2 text-center text-xs text-[#5b6b62]">
       <span aria-hidden="true" className={`inline-block h-2 w-2 rounded-full ${dot} ${state === 'speaking' ? 'animate-pulse' : ''}`} />
       <span>
         {label}
         {state === 'paused' && pauseCount > 0
-          ? ` · ${pauseCount} pause${pauseCount === 1 ? '' : 's'} so far`
+          ? t(pauseCount === 1 ? 'vad.pausesOne' : 'vad.pausesMany').replace('{n}', formatNumber(pauseCount, locale))
           : ''}
       </span>
     </p>

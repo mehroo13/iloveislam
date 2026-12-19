@@ -28,7 +28,7 @@ export default function HubClient() {
   return (
     <>
       <header className="mt-4 text-center">
-        <p dir="rtl" lang="ar" className="font-quran text-3xl text-[#1FA36B] sm:text-4xl">
+        <p dir="rtl" lang="ar" className="font-quran text-3xl text-[#15803D] sm:text-4xl">
           خَيْرُكُمْ مَنْ تَعَلَّمَ الْقُرْآنَ وَعَلَّمَهُ
         </p>
         <h1 className="mt-3 text-3xl font-bold tracking-tight text-[#111827] sm:text-4xl">
@@ -82,7 +82,7 @@ export default function HubClient() {
             >
               <span className="block font-bold text-[#111827]">{t(c.labelKey)}</span>
               <span className="mt-1 block text-sm text-[#6B7280]">{t(c.noteKey)}</span>
-              <span className="mt-3 block text-sm font-bold text-[#1FA36B]">{t('hub.start')}</span>
+              <span className="mt-3 block text-sm font-bold text-[#15803D]">{t('hub.start')}</span>
             </Link>
           ))}
         </div>
@@ -105,7 +105,7 @@ export function HubMoreLinks() {
                 <span className="block font-semibold text-[#111827]">{t(l.labelKey)}</span>
                 <span className="block truncate text-sm text-[#6B7280]">{t(l.noteKey)}</span>
               </span>
-              <span aria-hidden="true" className="shrink-0 font-bold text-[#1FA36B]">→</span>
+              <span aria-hidden="true" className="shrink-0 font-bold text-[#15803D]">→</span>
             </Link>
           </li>
         ))}

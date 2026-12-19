@@ -22,7 +22,7 @@
 //     reviewing - that is deliberate, not an error. (10 focuses × N
 //     ayahs of combinations: even a 3-ayah surah's 27 review days in
 //     a 30-day plan are all distinct.)
-// All plans — 7-day, 30-day and the Juz Amma 90-day plan — are free, always.
+// Plans include 7-day, 30-day and the Juz Amma 90-day plan.
 // The Juz Amma 90-day plan below is unchanged from v1 (static table,
 // hand-checked once 2026-11-21); do not hand-edit it either.
 

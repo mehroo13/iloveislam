@@ -64,7 +64,7 @@ import { NextResponse } from 'next/server';
 import { getSurahById } from '@/app/hifz/surahs';
 import { layoutForEdition } from '@/app/hifz/lib/mushaf-layouts';
 import { mushafEditionById, type MushafEditionId } from '@/app/hifz/lib/mushaf-edition';
-import { normalizeArabic } from '@/app/hifz/lib/search-jump';
+import { normalizeArabic } from '@/app/hifz/lib/arabic-normalize';
 import { fetchKhattabSurah } from '@/app/hifz/lib/fetch';
 import { KHATTAB_TRANSLATION_ID } from '@/app/quran/lib';
 

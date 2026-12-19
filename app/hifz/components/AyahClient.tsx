@@ -16,9 +16,8 @@ import {
   type Verse,
 } from '../../quran/lib';
 import type { HifzSurah } from '../surahs';
-import { loadProgress, saveProgress, loadSettings, saveSettings, type HifzProgress } from '../progress';
+import { loadProgress, saveProgress, loadSettings, saveSettings, setAyahMemorised } from '../progress';
 import { useScriptPref, SCRIPT_LABELS } from '../lib/script';
-import { attributionFor } from '../lib/fetch';
 import ToolIcon from '../../components/ToolIcon';
 import TafsirBlock from './TafsirBlock';
 import SearchablePicker from './SearchablePicker';
@@ -27,6 +26,7 @@ import { useT } from '../lib/i18n';
 import type { WordInfo } from '../lib/fetch';
 import { pairWords } from '../lib/fetch';
 import { MODE_EVENT, saveMode, type HifzMode } from '../lib/mode';
+import { validateVerseByKey, isValidReciterId, isValidTranslationId, type StudyStatus } from '../lib/study-fetch';
 
 const TAFSIR_KEY = 'ili_hifz_tafsir_v1';
 /** Exported so the Tafsir screen writes the same key AyahClient reads. */
@@ -58,9 +58,16 @@ export default function AyahClient({
   const t = useT();
   const router = useRouter();
   const [verse, setVerse] = useState<Verse>(initialVerse);
+  const [wordsState, setWordsState] = useState<WordInfo[]>(initialWords);
   const [translationId, setTranslationId] = useState(KHATTAB_TRANSLATION_ID);
   const [reciterId, setReciterId] = useState(7);
   const [tafsirId, setTafsirId] = useState(TAFSIR_ID);
+  // v1.27 study status + loaded-audio identity (play disabled
+  // while loaded reciter != selected reciter).
+  const [studyStatus, setStudyStatus] = useState<StudyStatus>(initialVerse.text_indopak ? 'ready' : 'loading');
+  const [loadedReciterId, setLoadedReciterId] = useState<number | null>(initialVerse.text_indopak ? 7 : null);
+  const studyGenRef = useRef(0);
+  const studyAbortRef = useRef<AbortController | null>(null);
   const translationGroups = useMemo(() => groupByLanguage(TRANSLATIONS), []);
   const tafsirGroups = useMemo(() => groupByLanguage(TAFSIRS), []);
   const [viewMode, setViewMode] = useState<ViewMode>('translation');
@@ -166,7 +173,7 @@ export default function AyahClient({
   const translation = cleanTranslationText(verse.translations?.[0]?.text ?? '');
   const translationName = TRANSLATIONS.find((t) => t.id === translationId)?.name ?? 'Dr. Mustafa Khattab, The Clear Quran';
   const reciterName = RECITERS.find((r) => r.id === reciterId)?.name ?? 'Mishary Alafasy';
-  const words = pairWords(verse.text_indopak, initialWords);
+  const words = pairWords(verse.text_indopak, wordsState);
   /* Ref so the sequential-playback callbacks above always see the current
      word list even though they were created on an earlier render. */
   const wordsRef = useRef(words);
@@ -212,32 +219,53 @@ export default function AyahClient({
 
   const refetch = useCallback(
     async (tId: number, rId: number) => {
+      // v1.27: validated by_key fetch — ids checked, verse_key
+      // must match the request, translation picked by
+      // resource_id, abort + stale-generation guard, status
+      // machine with localized retry below.
+      if (!isValidTranslationId(tId) || !isValidReciterId(rId)) {
+        setStudyStatus('failed');
+        return;
+      }
+      const generation = ++studyGenRef.current;
+      studyAbortRef.current?.abort();
+      const controller = new AbortController();
+      studyAbortRef.current = controller;
+      setStudyStatus('loading');
       try {
-        // Khattab (131) is not a v4 resource: fetch the verse with
-        // the default translation for its shape + audio, then
-        // substitute the Khattab text from its own route.
         const res = await fetch(
           `${API}/verses/by_key/${key}?fields=text_indopak,text_uthmani&translations=${tId === KHATTAB_TRANSLATION_ID ? 20 : tId}&audio=${rId}`,
+          { signal: controller.signal },
         );
-        if (!res.ok) return;
-        const data = await res.json();
-        if (!data.verse) return;
-        const verse = data.verse as Verse;
-        if (tId === KHATTAB_TRANSLATION_ID) {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data: unknown = await res.json();
+        const rawVerse = (data as { verse?: Verse }).verse;
+        if (tId === KHATTAB_TRANSLATION_ID && rawVerse) {
           try {
-            const kRes = await fetch(`/api/quran/khattab/${key.split(':')[0]}`);
+            const kRes = await fetch(
+              `https://www.iloveislam.life/api/quran/khattab/${key.split(':')[0]}`,
+              { signal: controller.signal },
+            );
             if (kRes.ok) {
               const kData = (await kRes.json()) as { translations?: Record<number, string> };
-              const text = kData.translations?.[verse.verse_number];
-              if (typeof text === 'string' && text.length > 0) verse.translations = [{ text }];
+              const text = kData.translations?.[rawVerse.verse_number];
+              rawVerse.translations =
+                typeof text === 'string' && text.trim() ? [{ text }] : [];
             }
-          } catch {
-            /* keep the default translation as the fallback */
+          } catch (err) {
+            if (controller.signal.aborted) throw err;
           }
         }
-        setVerse(verse);
+        if (studyGenRef.current !== generation) return; // stale
+        const checked = validateVerseByKey(data, key, tId);
+        setStudyStatus(checked.status);
+        if (checked.status === 'ready' && checked.verse) {
+          setVerse(checked.verse);
+          setLoadedReciterId(rId);
+        }
       } catch {
-        /* keep the server-rendered verse */
+        if (studyGenRef.current !== generation) return;
+        setStudyStatus(controller.signal.aborted ? 'cancelled' : 'failed');
       }
     },
     [key],
@@ -258,6 +286,46 @@ export default function AyahClient({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [translationId, reciterId]);
+
+  // CAPACITOR (packaged app, static export): the server page prerenders
+  // this screen as a shell (empty initial verse text), so fetch the verse
+  // + words on mount. Same API-proxy paths as refetch — never the direct
+  // upstream host (it fails on some networks).
+  useEffect(() => {
+    if (initialVerse.text_indopak) return;
+    let alive = true;
+    (async () => {
+      try {
+        const st = loadSettings();
+        const tId = TRANSLATIONS.some((x) => x.id === st.translationId) ? st.translationId : KHATTAB_TRANSLATION_ID;
+        const rId = RECITERS.some((r) => r.id === st.reciterId) ? st.reciterId : 7;
+        await refetch(tId, rId);
+      } catch { /* keep placeholder; the picker-change effect retries */ }
+      try {
+        const res = await fetch(`${API}/verses/by_key/${key}?fields=text_indopak,text_uthmani&words=true`);
+        if (res.ok) {
+          const data = await res.json();
+          const raw = (data as { verse?: { words?: Record<string, unknown>[] } } | null)?.verse?.words;
+          if (Array.isArray(raw) && alive) {
+            setWordsState(
+              raw
+                .filter((w) => w.char_type_name === 'word')
+                .map((w) => ({
+                  position: Number(w.position ?? 0),
+                  translation: String((w.translation as { text?: string } | undefined)?.text ?? ''),
+                  transliteration: String((w.transliteration as { text?: string } | undefined)?.text ?? ''),
+                  audioUrl: typeof w.audio_url === 'string' ? w.audio_url : undefined,
+                })),
+            );
+          }
+        }
+      } catch { /* keep empty words; the wbw section shows "unavailable" */ }
+    })();
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const playAudio = () => {
     const audio = audioRef.current;
@@ -338,8 +406,8 @@ export default function AyahClient({
       setBookmarked(!bookmarked);
       showBookmarkToast(
         bookmarked
-          ? `Bookmark removed — ${surah.name} ${surah.id}:${ayah}.`
-          : `Bookmarked ✓ — ${surah.name} ${surah.id}:${ayah} saved to your bookmarks.`,
+          ? t('bookmark.removed').replace('{name}', surah.name).replace('{ref}', `${surah.id}:${ayah}`)
+          : t('bookmark.added').replace('{name}', surah.name).replace('{ref}', `${surah.id}:${ayah}`),
       );
     } catch {
       /* ignore */
@@ -348,18 +416,8 @@ export default function AyahClient({
 
   const toggleMemorised = () => {
     try {
-      const p = loadProgress();
-      const prev = p.ayahs[key];
-      const now = new Date().toISOString();
-      const next: HifzProgress = {
-        ...p,
-        ayahs: {
-          ...p.ayahs,
-          [key]: memorised
-            ? { status: 'learning', correctStreak: 0, lastPractised: now, attempts: (prev?.attempts ?? 0) + 1 }
-            : { status: 'memorised', correctStreak: 3, lastPractised: now, attempts: (prev?.attempts ?? 0) + 1 },
-        },
-      };
+      // setAyahMemorised preserves learnedAt/peek history (SSM v1.12).
+      const next = setAyahMemorised(loadProgress(), surah.id, ayah, !memorised);
       saveProgress(next);
       setMemorised(!memorised);
     } catch {
@@ -374,7 +432,7 @@ export default function AyahClient({
       {bookmarkToast && (
         <p
           role="status"
-          className="fixed bottom-4 left-1/2 z-50 w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 rounded-full bg-[#102E26] px-4 py-2.5 text-center text-sm font-semibold text-white shadow-lg"
+          className="safe-bottom-4 fixed left-1/2 z-50 w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 rounded-full bg-[#102E26] px-4 py-2.5 text-center text-sm font-semibold text-white shadow-lg"
         >
           {bookmarkToast}
         </p>
@@ -403,16 +461,28 @@ export default function AyahClient({
           <button
             type="button"
             onClick={playAudio}
-            disabled={!verse.audio?.url}
-            className="min-h-11 rounded-full bg-[#1FA36B] px-4 py-2 text-sm font-semibold text-white hover:bg-[#102E26] disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1FA36B]"
+            disabled={!verse.audio?.url || loadedReciterId !== reciterId || studyStatus === 'loading'}
+            className="min-h-12 min-w-12 rounded-full bg-[#15803D] px-4 py-2 text-sm font-semibold text-white hover:bg-[#102E26] disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
           >
             {playing ? t('wbw.playing') : `${t('ayah.listen')} ${reciterName}`}
           </button>
+          {(studyStatus === 'missing' || studyStatus === 'failed') && (
+            <span role="alert" className="inline-flex flex-wrap items-center gap-2 text-sm text-red-700">
+              {studyStatus === 'missing' ? t('reader.translationFailed') : t('surah.reloadError')}
+              <button
+                type="button"
+                onClick={() => void refetch(translationId, reciterId)}
+                className="min-h-12 rounded-full border border-red-200 px-4 py-2 font-semibold hover:border-red-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-400"
+              >
+                {t('common.retry')}
+              </button>
+            </span>
+          )}
           <button
             type="button"
             onClick={toggleBookmark}
             aria-pressed={bookmarked}
-            className="min-h-11 rounded-full border border-[#E5E7EB] px-3.5 py-2 text-sm font-semibold hover:border-[#1FA36B]"
+            className="min-h-11 rounded-full border border-[#E5E7EB] px-3.5 py-2 text-sm font-semibold hover:border-[#15803D]"
           >
             {bookmarked ? t('ayah.bookmarked') : t('ayah.bookmark')}
           </button>
@@ -420,13 +490,13 @@ export default function AyahClient({
             type="button"
             onClick={toggleMemorised}
             aria-pressed={memorised}
-            className={`min-h-11 rounded-full border px-3.5 py-2 text-sm font-semibold ${memorised ? 'border-[#1FA36B] bg-[#E4FFF2] text-[#1FA36B]' : 'border-[#E5E7EB] hover:border-[#1FA36B]'}`}
+            className={`min-h-11 rounded-full border px-3.5 py-2 text-sm font-semibold ${memorised ? 'border-[#15803D] bg-[#E4FFF2] text-[#15803D]' : 'border-[#E5E7EB] hover:border-[#15803D]'}`}
           >
             {memorised ? t('ayah.memorisedUnmark') : t('ayah.markMemorised')}
           </button>
           <Link
             href={`/hifz/recite?surah=${surah.slug}&ayah=${ayah}&from=ayah%3A${surah.slug}%3A${ayah}`}
-            className="inline-flex min-h-11 items-center rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1FA36B] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1FA36B]"
+            className="inline-flex min-h-11 items-center rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#15803D] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
           >
             {t('ayah.reciteAyah')}
           </Link>
@@ -447,7 +517,7 @@ export default function AyahClient({
                 type="button"
                 aria-pressed={viewMode === id}
                 onClick={() => setViewMode(id)}
-                className={`min-h-11 rounded-full px-3 py-1.5 text-sm font-semibold ${viewMode === id ? 'bg-[#102E26] text-white' : 'border border-[#E5E7EB] hover:border-[#1FA36B]'}`}
+                className={`min-h-11 rounded-full px-3 py-1.5 text-sm font-semibold ${viewMode === id ? 'bg-[#102E26] text-white' : 'border border-[#E5E7EB] hover:border-[#15803D]'}`}
               >
                 {label}
               </button>
@@ -505,9 +575,6 @@ export default function AyahClient({
             {t('surah.uthmaniNote')}
           </p>
         )}
-        <p className="mt-3 text-xs leading-relaxed text-[#5b6b62]">
-          {TRANSLATIONS.length} {t('ayah.translationsCount')} · {TAFSIRS.length} {t('ayah.tafsirsCount')} · {RECITERS.length} {t('ayah.recitationsCount')} — {t('ayah.allFree')}. {attributionFor(translationId, tafsirId)}
-        </p>
 
         {/* Tafsir (SEO Finding 6): the server-fetched default-tafsir text
             is ALWAYS in the DOM — hidden outside Tafsir mode — so it is
@@ -519,7 +586,7 @@ export default function AyahClient({
         <div className={viewMode === 'tafsir' ? 'mt-4' : 'mt-4 hidden'}>
           {tafsirId === TAFSIR_ID && initialTafsir ? (
             <div className="rounded-xl bg-[#FFFBF2] border border-[#E5E7EB] p-4">
-              <p className="text-xs font-bold uppercase tracking-wide text-[#1FA36B]">Tafsir Ibn Kathir (Abridged)</p>
+              <p className="text-xs font-bold uppercase tracking-wide text-[#15803D]">Tafsir Ibn Kathir (Abridged)</p>
               <p className="mt-2 whitespace-pre-line text-sm leading-relaxed text-[#1C2420]/85">{initialTafsir}</p>
             </div>
           ) : viewMode === 'tafsir' ? (
@@ -536,7 +603,7 @@ export default function AyahClient({
             <button
               type="button"
               onClick={wbwSeqPlaying ? stopWbwSeq : playAllWords}
-              className="min-h-11 rounded-full bg-[#1FA36B] px-4 py-1.5 text-sm font-semibold text-white hover:bg-[#102E26] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1FA36B]"
+              className="min-h-11 rounded-full bg-[#15803D] px-4 py-1.5 text-sm font-semibold text-white hover:bg-[#102E26] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
             >
               {wbwSeqPlaying ? t('common.stop') : t('ayah.playAll')}
             </button>
@@ -559,13 +626,17 @@ export default function AyahClient({
                     type="button"
                     aria-label={`${t('wbw.hearIt')} — ${w.transliteration || w.arabic}`}
                     onClick={() => {
+                      // v1.24: single-word audio shares wbwAudioRef so
+                      // a rapid second tap stops the first word —
+                      // never two word clips overlapping.
                       stopWbwSeq();
                       const audio = new Audio(`${AUDIO_BASE}${w.audioUrl}`);
+                      wbwAudioRef.current = audio;
                       setPlayingWord(i);
-                      audio.play().catch(() => setPlayingWord(null));
-                      audio.addEventListener('ended', () => setPlayingWord(null), { once: true });
+                      audio.play().catch(() => { if (wbwAudioRef.current === audio) setPlayingWord(null); });
+                      audio.addEventListener('ended', () => { if (wbwAudioRef.current === audio) setPlayingWord(null); }, { once: true });
                     }}
-                    className="mt-1 rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-[#1FA36B] hover:underline"
+                    className="mt-1 rounded-full bg-white px-2 py-0.5 text-[11px] font-semibold text-[#15803D] hover:underline"
                   >
                     {playingWord === i ? t('wbw.playing') : t('wbw.hearIt')}
                   </button>
@@ -584,7 +655,7 @@ export default function AyahClient({
           here (the old inline coach was deleted 2026-11-30). */}
       <Link
         href={`/hifz/recite?surah=${surah.slug}&ayah=${ayah}&from=ayah%3A${surah.slug}%3A${ayah}`}
-        className="min-h-11 mt-6 inline-flex items-center gap-2 rounded-full bg-[#102E26] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#1FA36B]"
+        className="min-h-11 mt-6 inline-flex items-center gap-2 rounded-full bg-[#102E26] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#15803D]"
       >
         <ToolIcon name="mic" className="h-4 w-4" /> {t('ayah.reciteWithCoach')}
       </Link>
@@ -592,14 +663,14 @@ export default function AyahClient({
       {/* Prev / next ayah */}
       <nav aria-label={t('ayah.prevNext')} className="mt-8 flex flex-wrap justify-between gap-2">
         {prevKey ? (
-          <Link href={`/hifz/${surah.slug}/${prevKey.replace(':', '-')}`} className="inline-flex min-h-11 items-center justify-center rounded-full border border-[#E5E7EB] bg-white px-4 py-2 text-sm font-semibold hover:border-[#1FA36B]">
+          <Link href={`/hifz/${surah.slug}/${prevKey.replace(':', '-')}`} className="inline-flex min-h-11 items-center justify-center rounded-full border border-[#E5E7EB] bg-white px-4 py-2 text-sm font-semibold hover:border-[#15803D]">
             ← {t('ayah.prevAyah')} ({prevKey})
           </Link>
         ) : (
           <span />
         )}
         {nextKey ? (
-          <Link href={`/hifz/${surah.slug}/${nextKey.replace(':', '-')}`} className="inline-flex min-h-11 items-center justify-center rounded-full border border-[#E5E7EB] bg-white px-4 py-2 text-sm font-semibold hover:border-[#1FA36B]">
+          <Link href={`/hifz/${surah.slug}/${nextKey.replace(':', '-')}`} className="inline-flex min-h-11 items-center justify-center rounded-full border border-[#E5E7EB] bg-white px-4 py-2 text-sm font-semibold hover:border-[#15803D]">
             {t('ayah.nextAyah')} ({nextKey}) →
           </Link>
         ) : (

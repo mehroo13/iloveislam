@@ -17,9 +17,10 @@ import {
 import { ALL_SURAHS, type HifzSurah } from '../surahs';
 import { getTopic } from '../topics';
 import { useScriptPref, SCRIPT_LABELS } from '../lib/script';
-import { attributionFor, pairWordRows } from '../lib/fetch';
+import { pairWordRows } from '../lib/fetch';
 import {
   loadProgress, saveProgress, loadSettings, saveSettings, markAttempt,
+  setAyahMemorised,
   type HifzProgress,
 } from '../progress';
 import {
@@ -33,6 +34,8 @@ import SearchablePicker from './SearchablePicker';
 import WordByWord from './WordByWord';
 import { TajweedGuide, HiddenWords, tajweedClass } from './SharedSheets';
 import { useT, t as tr, getUiLocale } from '../lib/i18n';
+import { OutlineIcon } from './HifzShared';
+import { fetchChapterStudy, type StudyStatus } from '../lib/study-fetch';
 
 type ViewMode = 'arabic' | 'translation' | 'tafsir';
 const PAGE_SIZE = 25;
@@ -98,6 +101,12 @@ export default function SurahClient({
   const [verses, setVerses] = useState<Verse[]>(initialVerses);
   const t = useT();
   const [versesError, setVersesError] = useState('');
+  // v1.27 study status machine + loaded-audio identity: Play is
+  // disabled while the loaded audio's reciter != selected reciter.
+  const [studyStatus, setStudyStatus] = useState<StudyStatus>(initialVerses.length > 0 ? 'ready' : 'loading');
+  const [loadedReciterId, setLoadedReciterId] = useState<number | null>(initialVerses.length > 0 ? 7 : null);
+  const studyGenRef = useRef(0);
+  const studyAbortRef = useRef<AbortController | null>(null);
   const [viewMode, setViewMode] = useState<ViewMode>('translation');
   const [translationId, setTranslationId] = useState(20);
   const [reciterId, setReciterId] = useState(7);
@@ -164,6 +173,13 @@ export default function SurahClient({
         setHiddenAyahs(new Set(initialVerses.map((v) => v.verse_number)));
       }
       if (ayah >= 1 && ayah <= surah.ayahCount) setCoachAyahIndex(ayah - 1);
+      // CAPACITOR (packaged app, static export): ?page= is no longer
+      // read server-side, so read it on mount like the other params.
+      const pg = Number(q.get('page') ?? '');
+      if (Number.isFinite(pg) && pg >= 1) {
+        const totalPages = Math.max(1, Math.ceil(surah.ayahCount / PAGE_SIZE));
+        setPage(Math.min(Math.floor(pg), totalPages));
+      }
       const pos = loadListenPosition();
       if (pos && pos.surah === surah.id) setSavedListenPos(pos.ayah);
     } catch {
@@ -323,41 +339,36 @@ export default function SurahClient({
 
   /* ---------- refetch when translation / reciter changes ---------- */
   const refetchVerses = useCallback(async (tId: number, rId: number) => {
-    try {
-      // Audit C1: the default translation is Khattab (131), which is
-      // NOT a Quran.com v4 resource — asking v4 for translations=131
-      // returns verses with NO translation text, so the Read view
-      // showed the "Translation: Dr. Mustafa Khattab…" label with no
-      // English under any ayah. Fetch the verse shape with the default
-      // translation (as AyahClient does) and substitute the Khattab
-      // text from its own route; a failed substitution keeps the
-      // default translation rather than blanking the view.
-      const res = await fetch(
-        `${API}/verses/by_chapter/${surah.id}?fields=text_indopak,text_uthmani&translations=${tId === KHATTAB_TRANSLATION_ID ? 20 : tId}&audio=${rId}&per_page=all`,
-      );
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      const verses = (data.verses as Verse[]) ?? [];
-      if (tId === KHATTAB_TRANSLATION_ID) {
-        try {
-          const kRes = await fetch(`/api/quran/khattab/${surah.id}`);
-          if (kRes.ok) {
-            const kData = (await kRes.json()) as { translations?: Record<number, string> };
-            for (const v of verses) {
-              const text = kData.translations?.[v.verse_number];
-              if (typeof text === 'string' && text.length > 0) v.translations = [{ text }];
-            }
-          }
-        } catch {
-          /* keep the default translation as the fallback */
-        }
-      }
-      setVerses(verses);
+    // v1.27: validated study fetch — abort the previous job,
+    // stale generations never land, incomplete/missing is its
+    // own status with a localized retry, and verses only swap
+    // in when the whole chapter proves itself.
+    const generation = ++studyGenRef.current;
+    studyAbortRef.current?.abort();
+    const controller = new AbortController();
+    studyAbortRef.current = controller;
+    setStudyStatus('loading');
+    const result = await fetchChapterStudy({
+      apiBase: API,
+      surahId: surah.id,
+      ayahCount: surah.ayahCount,
+      translationId: tId,
+      reciterId: rId,
+      signal: controller.signal,
+    });
+    if (studyGenRef.current !== generation) return; // stale job
+    setStudyStatus(result.status);
+    if (result.status === 'ready') {
+      setVerses(result.verses);
+      setLoadedReciterId(result.loadedReciterId);
       setVersesError('');
-    } catch {
+    } else if (result.status === 'missing') {
+      setVersesError(tr('reader.translationFailed', getUiLocale()));
+    } else if (result.status === 'failed') {
       setVersesError(tr('surah.reloadError', getUiLocale()));
     }
-  }, [surah.id]);
+    // cancelled: keep whatever is on screen, honestly.
+  }, [surah.id, surah.ayahCount]);
 
   const firstRender = useRef(true);
   useEffect(() => {
@@ -374,6 +385,20 @@ export default function SurahClient({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [translationId, reciterId]);
+
+  // CAPACITOR (packaged app, static export): the server page prerenders
+  // this screen as a shell (empty initial verses), so fetch them on
+  // mount. The client already shows its loading state while empty.
+  useEffect(() => {
+    if (initialVerses.length > 0) return;
+    try {
+      const s = loadSettings();
+      const tId = TRANSLATIONS.some((x) => x.id === s.translationId) ? s.translationId : KHATTAB_TRANSLATION_ID;
+      const rId = RECITERS.some((r) => r.id === s.reciterId) ? s.reciterId : 7;
+      void refetchVerses(tId, rId);
+    } catch { /* refetchVerses sets versesError on failure */ }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   /* ---------- bookmarks / memorised ---------- */
   const isBookmarked = (ayah: number) =>
@@ -397,8 +422,8 @@ export default function SurahClient({
     });
     showBookmarkToast(
       exists
-        ? `Bookmark removed — ${surah.name} ${surah.id}:${ayah}.`
-        : `Bookmarked ✓ — ${surah.name} ${surah.id}:${ayah} saved to your bookmarks.`,
+        ? t('bookmark.removed').replace('{name}', surah.name).replace('{ref}', `${surah.id}:${ayah}`)
+        : t('bookmark.added').replace('{name}', surah.name).replace('{ref}', `${surah.id}:${ayah}`),
     );
   };
 
@@ -407,19 +432,9 @@ export default function SurahClient({
   const toggleMemorised = (ayah: number) => {
     try {
       const p = loadProgress();
-      const key = `${surah.id}:${ayah}`;
-      const prev = p.ayahs[key];
-      const now = new Date().toISOString();
-      const next: HifzProgress = {
-        ...p,
-        ayahs: {
-          ...p.ayahs,
-          [key]:
-            prev?.status === 'memorised'
-              ? { status: 'learning', correctStreak: 0, lastPractised: now, attempts: (prev.attempts ?? 0) + 1 }
-              : { status: 'memorised', correctStreak: 3, lastPractised: now, attempts: (prev?.attempts ?? 0) + 1 },
-        },
-      };
+      const prev = p.ayahs[`${surah.id}:${ayah}`];
+      // setAyahMemorised preserves learnedAt/peek history (SSM v1.12).
+      const next = setAyahMemorised(p, surah.id, ayah, prev?.status !== 'memorised');
       saveProgress(next);
       setProgress(next);
     } catch {
@@ -1002,7 +1017,7 @@ export default function SurahClient({
       {bookmarkToast && (
         <p
           role="status"
-          className="fixed bottom-4 left-1/2 z-50 w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 rounded-full bg-[#102E26] px-4 py-2.5 text-center text-sm font-semibold text-white shadow-lg"
+          className="safe-bottom-4 fixed left-1/2 z-50 w-[calc(100%-2rem)] max-w-sm -translate-x-1/2 rounded-full bg-[#102E26] px-4 py-2.5 text-center text-sm font-semibold text-white shadow-lg"
         >
           {bookmarkToast}
         </p>
@@ -1011,7 +1026,7 @@ export default function SurahClient({
       {/* ---------- READER HEADER (variant A: hamburger · search · centred
            Chapter / Verse title + chevrons · bookmark · gear) ---------- */}
       <header className="mt-4 flex items-center gap-2 rounded-2xl border border-[#E5E7EB] bg-white px-2 py-2 shadow-sm sm:px-3" aria-label={t('surah.readerHeader')}>
-        <Link href="/hifz" aria-label={t('surah.menuLabel')} className="rounded-full p-2 text-lg font-bold hover:bg-[#FFFBF2]">☰</Link>
+        <Link href="/hifz" aria-label={t('surah.menuLabel')} className="press flex h-11 w-11 items-center justify-center rounded-full text-ink"><svg viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg></Link>
         {/* Search within this surah: the one search screen, scoped
             (?surah=N) — same screen, same behaviour, narrowed. */}
         <Link href={`/hifz/search?surah=${surah.id}`} aria-label={t('surah.searchLabel')} className="rounded-full p-2 text-lg font-bold hover:bg-[#FFFBF2]">⌕</Link>
@@ -1032,9 +1047,9 @@ export default function SurahClient({
           aria-pressed={isBookmarked(coachAyahIndex + 1)}
           className="rounded-full p-2 text-lg hover:bg-[#FFFBF2]"
         >
-          {isBookmarked(coachAyahIndex + 1) ? '🔖' : '📑'}
+          <OutlineIcon name="bookmark" className={`h-6 w-6 ${isBookmarked(coachAyahIndex + 1) ? 'text-[#15803D]' : 'text-ink'}`} />
         </button>
-        <Link href="/hifz/settings" aria-label={t('surah.settings')}  className="rounded-full p-2 text-lg hover:bg-[#FFFBF2]">⚙</Link>
+        <Link href="/hifz/settings" aria-label={t('surah.settings')} className="press flex h-11 w-11 items-center justify-center rounded-full text-ink"><OutlineIcon name="gear" /></Link>
       </header>
 
       {/* ---------- MODE SWITCHER: Reading / Recitation / Listening /
@@ -1058,7 +1073,7 @@ export default function SurahClient({
             (m === 'memorisation' && memoriseMode);
           if (m === 'test') {
             return (
-              <Link key={m} href="/hifz/test" className="inline-flex min-h-11 items-center justify-center rounded-full border border-[#E5E7EB] bg-white px-4 py-2 text-sm font-semibold hover:border-[#1FA36B]">
+              <Link key={m} href="/hifz/test" className="inline-flex min-h-11 items-center justify-center rounded-full border border-[#E5E7EB] bg-white px-4 py-2 text-sm font-semibold hover:border-[#15803D]">
                 {label}
               </Link>
             );
@@ -1080,7 +1095,7 @@ export default function SurahClient({
                     startListen();
                   }
                 }}
-                className={`rounded-full min-h-11 px-4 py-2 text-sm font-semibold ${active ? 'bg-[#102E26] text-white' : 'border border-[#E5E7EB] bg-white hover:border-[#1FA36B]'}`}
+                className={`rounded-full min-h-11 px-4 py-2 text-sm font-semibold ${active ? 'bg-[#102E26] text-white' : 'border border-[#E5E7EB] bg-white hover:border-[#15803D]'}`}
               >
                 {label}
               </button>
@@ -1109,7 +1124,7 @@ export default function SurahClient({
                   saveMode('reading');
                 }
               }}
-              className={`rounded-full min-h-11 px-4 py-2 text-sm font-semibold ${active ? 'bg-[#102E26] text-white' : 'border border-[#E5E7EB] bg-white hover:border-[#1FA36B]'}`}
+              className={`rounded-full min-h-11 px-4 py-2 text-sm font-semibold ${active ? 'bg-[#102E26] text-white' : 'border border-[#E5E7EB] bg-white hover:border-[#15803D]'}`}
             >
               {label}
             </button>
@@ -1185,7 +1200,7 @@ export default function SurahClient({
               onClick={() => setHideMarkers((h) => !h)}
               aria-pressed={hideMarkers}
               title={t('mem.hideNumbersTitle')}
-              className={`min-h-11 rounded-full border px-3.5 py-1.5 text-sm font-semibold ${hideMarkers ? 'border-[#FFB800] bg-[#FFFBF2] text-[#102E26]' : 'border-[#E5E7EB] hover:border-[#1FA36B]'}`}
+              className={`min-h-11 rounded-full border px-3.5 py-1.5 text-sm font-semibold ${hideMarkers ? 'border-[#FFB800] bg-[#FFFBF2] text-[#102E26]' : 'border-[#E5E7EB] hover:border-[#15803D]'}`}
             >
               {hideMarkers ? t('mem.numbersHidden') : t('mem.hideNumbers')}
             </button>
@@ -1208,7 +1223,7 @@ export default function SurahClient({
                   setRangeRevealed(0);
                 }
               }}
-              className="min-h-11 rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1FA36B]"
+              className="min-h-11 rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#15803D]"
             >
               {hideMode === 'ayah' ? t('mem.hideAyahsRange') : t('mem.hideWordsRange')}
             </button>
@@ -1233,7 +1248,7 @@ export default function SurahClient({
                 setRevealedAyah({});
                 setRangeRevealed(rangeWordTotal);
               }}
-              className="min-h-11 rounded-full border border-[#E5E7EB] px-4 py-2 text-sm font-semibold hover:border-[#1FA36B]"
+              className="min-h-11 rounded-full border border-[#E5E7EB] px-4 py-2 text-sm font-semibold hover:border-[#15803D]"
             >
               {t('mem.revealAll')}
             </button>
@@ -1254,7 +1269,7 @@ export default function SurahClient({
                 }
                 setRangeRevealed(0);
               }}
-              className="min-h-11 rounded-full border border-[#E5E7EB] px-4 py-2 text-sm font-semibold hover:border-[#1FA36B]"
+              className="min-h-11 rounded-full border border-[#E5E7EB] px-4 py-2 text-sm font-semibold hover:border-[#15803D]"
             >
               {t('mem.startOver')}
             </button>
@@ -1309,8 +1324,8 @@ export default function SurahClient({
               type="button"
               aria-pressed={viewMode === id}
               onClick={() => setViewMode(id)}
-              className={`rounded-full min-h-11 px-3.5 py-1.5 text-sm font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1FA36B] ${
-                viewMode === id ? 'bg-[#102E26] text-white' : 'border border-[#E5E7EB] hover:border-[#1FA36B]'
+              className={`rounded-full min-h-11 px-3.5 py-1.5 text-sm font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D] ${
+                viewMode === id ? 'bg-[#102E26] text-white' : 'border border-[#E5E7EB] hover:border-[#15803D]'
               }`}
             >
               {label}
@@ -1322,8 +1337,8 @@ export default function SurahClient({
             options and the four pickers open on demand. The summary shows
             the current choices so the reader still knows what is active. */}
         <details className="mt-3">
-          <summary className="flex min-h-11 cursor-pointer list-none flex-wrap items-center gap-2 rounded-full border border-[#E5E7EB] bg-[#FFFBF2] px-4 py-2 text-sm font-semibold text-[#102E26] hover:border-[#1FA36B]">
-            <span aria-hidden="true">⚙</span> {t('surah.settings')}
+          <summary className="flex min-h-11 cursor-pointer list-none flex-wrap items-center gap-2 rounded-full border border-[#E5E7EB] bg-[#FFFBF2] px-4 py-2 text-sm font-semibold text-[#102E26] hover:border-[#15803D]">
+            <OutlineIcon name="gear" className="h-5 w-5" /> {t('surah.settings')}
             <span className="font-normal text-[#5b6b62]">
               {translationName} · {reciterName} · {SCRIPT_LABELS[script]}
             </span>
@@ -1334,7 +1349,7 @@ export default function SurahClient({
             onClick={() => setAdaptive((a) => !a)}
             aria-pressed={adaptive}
             title={t('surah.adaptiveTitle')}
-            className={`rounded-full min-h-11 px-3.5 py-1.5 text-sm font-semibold ${adaptive ? 'bg-[#102E26] text-white' : 'border border-[#E5E7EB] hover:border-[#1FA36B]'}`}
+            className={`rounded-full min-h-11 px-3.5 py-1.5 text-sm font-semibold ${adaptive ? 'bg-[#102E26] text-white' : 'border border-[#E5E7EB] hover:border-[#15803D]'}`}
           >
             {adaptive ? t('surah.adaptiveOn') : t('surah.adaptive')}
           </button>
@@ -1343,14 +1358,14 @@ export default function SurahClient({
             onClick={() => setTajweedOn((t) => !t)}
             aria-pressed={tajweedOn}
             title={t('surah.tajweedTitle')}
-            className={`rounded-full min-h-11 px-3.5 py-1.5 text-sm font-semibold ${tajweedOn ? 'bg-[#102E26] text-white' : 'border border-[#E5E7EB] hover:border-[#1FA36B]'}`}
+            className={`rounded-full min-h-11 px-3.5 py-1.5 text-sm font-semibold ${tajweedOn ? 'bg-[#102E26] text-white' : 'border border-[#E5E7EB] hover:border-[#15803D]'}`}
           >
             {tajweedOn ? t('surah.tajweedOn') : t('surah.tajweed')}
           </button>
           <button
             type="button"
             onClick={() => setShowTajweedGuide(true)}
-            className="rounded-full border border-[#E5E7EB] min-h-11 min-w-11 px-3 py-1.5 text-sm font-semibold hover:border-[#1FA36B]"
+            className="rounded-full border border-[#E5E7EB] min-h-11 min-w-11 px-3 py-1.5 text-sm font-semibold hover:border-[#15803D]"
             aria-label={t('surah.aboutTajweed')}
           >
             ⓘ
@@ -1360,7 +1375,7 @@ export default function SurahClient({
             onClick={() => setHideMarkers((h) => !h)}
             aria-pressed={hideMarkers}
             title={t('surah.hideMarkersTitle')}
-            className={`rounded-full min-h-11 px-3.5 py-1.5 text-sm font-semibold ${hideMarkers ? 'bg-[#102E26] text-white' : 'border border-[#E5E7EB] hover:border-[#1FA36B]'}`}
+            className={`rounded-full min-h-11 px-3.5 py-1.5 text-sm font-semibold ${hideMarkers ? 'bg-[#102E26] text-white' : 'border border-[#E5E7EB] hover:border-[#15803D]'}`}
           >
             {hideMarkers ? t('surah.markersHidden') : t('surah.hideMarkers')}
           </button>
@@ -1408,7 +1423,7 @@ export default function SurahClient({
             <select
               value={reciterId}
               onChange={(e) => setReciterId(Number(e.target.value))}
-              className="min-w-0 min-h-11 flex-1 rounded-lg border border-[#E5E7EB] bg-[#FFFBF2] px-2 py-2 text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1FA36B]"
+              className="min-w-0 min-h-11 flex-1 rounded-lg border border-[#E5E7EB] bg-[#FFFBF2] px-2 py-2 text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
             >
               {RECITERS.map((r) => (
                 <option key={r.id} value={r.id}>{r.name}</option>
@@ -1420,7 +1435,7 @@ export default function SurahClient({
             <select
               value={script}
               onChange={(e) => setScript(e.target.value as 'indopak' | 'uthmani')}
-              className="min-w-0 min-h-11 flex-1 rounded-lg border border-[#E5E7EB] bg-[#FFFBF2] px-2 py-2 text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1FA36B]"
+              className="min-w-0 min-h-11 flex-1 rounded-lg border border-[#E5E7EB] bg-[#FFFBF2] px-2 py-2 text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
             >
               {(Object.keys(SCRIPT_LABELS) as ('indopak' | 'uthmani')[]).map((s) => (
                 <option key={s} value={s}>{SCRIPT_LABELS[s]}</option>
@@ -1429,15 +1444,12 @@ export default function SurahClient({
           </label>
           <Link
             href={`/hifz/${surah.slug}/${surah.id}-1`}
-            className="ml-auto inline-block py-1 text-sm font-semibold text-[#1FA36B] underline"
+            className="ml-auto inline-block py-1 text-sm font-semibold text-[#15803D] underline"
           >
             {t('surah.openFirstAyah')}
           </Link>
         </div>
         </details>
-        <p className="mt-3 text-xs leading-relaxed text-[#5b6b62]">
-          {TRANSLATIONS.length} {t('ayah.translationsCount')} · {TAFSIRS.length} {t('ayah.tafsirsCount')} · {RECITERS.length} {t('ayah.recitationsCount')} — {t('ayah.allFree')}. {attributionFor(translationId, tafsirId)}
-        </p>
         {script === 'uthmani' && (
           <p className="mt-3 text-xs leading-relaxed text-[#5b6b62]">
             {t('surah.uthmaniNote')}
@@ -1448,9 +1460,9 @@ export default function SurahClient({
       {/* ---------- LISTEN ---------- */}
       <section aria-labelledby="listen-heading" className={`mt-6 rounded-2xl border bg-white p-5 shadow-sm sm:p-6 ${listenMode ? 'border-[#FFB800] ring-1 ring-[#FFB800]' : 'border-[#E5E7EB]'}`}>
         <h2 id="listen-heading" className="flex items-center gap-2 text-lg font-bold text-[#102E26]">
-          <ToolIcon name="ear" className="h-5 w-5 text-[#1FA36B]" /> {t('surah.listen')}
+          <ToolIcon name="ear" className="h-5 w-5 text-[#15803D]" /> {t('surah.listen')}
           {listenMode && (
-            <span className="rounded-full bg-[#E4FFF2] px-2.5 py-0.5 text-xs font-bold text-[#1FA36B]">{t('surah.listeningMode')}</span>
+            <span className="rounded-full bg-[#E4FFF2] px-2.5 py-0.5 text-xs font-bold text-[#15803D]">{t('surah.listeningMode')}</span>
           )}
         </h2>
         <p className="mt-1 text-sm text-[#5b6b62]">
@@ -1536,15 +1548,15 @@ export default function SurahClient({
               if (listenPlaying) stopListen();
               setListen((p) => ({ ...p, wordByWord: !p.wordByWord }));
             }}
-            className={`rounded-full border min-h-11 px-4 py-2 text-sm font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1FA36B] ${listen.wordByWord ? 'border-[#FFB800] bg-[#FFB800]/15 text-[#7A5C00]' : 'border-[#E5E7EB] bg-white hover:border-[#1FA36B]'}`}
+            className={`rounded-full border min-h-11 px-4 py-2 text-sm font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D] ${listen.wordByWord ? 'border-[#FFB800] bg-[#FFB800]/15 text-[#7A5C00]' : 'border-[#E5E7EB] bg-white hover:border-[#15803D]'}`}
           >
             {listen.wordByWord ? t('surah.wordByWordOn') : t('surah.wordByWord')}
           </button>
           <button
             type="button"
             onClick={listenPlaying ? stopListen : startListen}
-            disabled={verses.length === 0}
-            className="rounded-full bg-[#1FA36B] min-h-11 px-5 py-2 text-sm font-semibold text-white hover:bg-[#102E26] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1FA36B]"
+            disabled={verses.length === 0 || loadedReciterId !== reciterId || studyStatus === 'loading'}
+            className="rounded-full bg-[#15803D] min-h-12 px-5 py-2 text-sm font-semibold text-white hover:bg-[#102E26] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
           >
             {listenPlaying ? t('surah.stopListening') : t('surah.playAyahs').replace('{from}', String(Math.min(listen.fromAyah, listen.toAyah))).replace('{to}', String(Math.max(listen.fromAyah, listen.toAyah)))}
           </button>
@@ -1555,7 +1567,7 @@ export default function SurahClient({
           </p>
         )}
         {listenPlaying && playingKey && (
-          <p role="status" className="mt-3 text-sm font-semibold text-[#1FA36B]">
+          <p role="status" className="mt-3 text-sm font-semibold text-[#15803D]">
             {t('surah.playing').replace('{key}', playingKey).replace('{n}', String(listen.repeat)).replace('{s}', String(listen.speed))}
             {listen.wordByWord ? t('surah.playingWbw') : ''}
           </p>
@@ -1573,9 +1585,16 @@ export default function SurahClient({
           {t('surah.readHeading').replace('{name}', surah.name).replace('{n}', String(verses.length))}
         </h2>
         {versesError && (
-          <p role="alert" className="mt-3 rounded-xl border border-red-200 bg-white px-4 py-3 text-sm text-red-700">
-            {versesError}
-          </p>
+          <div role="alert" className="mt-3 rounded-xl border border-red-200 bg-white px-4 py-3 text-sm text-red-700">
+            <p>{versesError}</p>
+            <button
+              type="button"
+              onClick={() => void refetchVerses(translationId, reciterId)}
+              className="mt-2 min-h-12 rounded-full border border-red-200 px-4 py-2 font-semibold hover:border-red-400 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-400"
+            >
+              {t('common.retry')}
+            </button>
+          </div>
         )}
         {verses.length === 0 && !versesError && (
           <p className="mt-3 text-sm text-[#5b6b62]">{t('surah.loadingVerses')}</p>
@@ -1645,14 +1664,14 @@ export default function SurahClient({
                     <button
                       type="button"
                       onClick={() => toggleHiddenAyah(v.verse_number)}
-                      className="min-h-11 rounded-full border border-[#E5E7EB] px-3 py-1 text-xs font-bold hover:border-[#1FA36B]"
+                      className="min-h-11 rounded-full border border-[#E5E7EB] px-3 py-1 text-xs font-bold hover:border-[#15803D]"
                     >
                       {t('surah.showAyah')}
                     </button>
                   </span>
                 )}
                 {status === 'memorised' && (
-                  <span className="rounded-full bg-[#E4FFF2] px-2.5 py-1 text-xs font-bold text-[#1FA36B]">{t('common.memorised')}</span>
+                  <span className="rounded-full bg-[#E4FFF2] px-2.5 py-1 text-xs font-bold text-[#15803D]">{t('common.memorised')}</span>
                 )}
                 {status === 'learning' && (
                   <span className="rounded-full bg-[#FFFBF2] px-2.5 py-1 text-xs font-bold text-[#5b6b62]">{t('common.learning')}</span>
@@ -1700,9 +1719,9 @@ export default function SurahClient({
                 <button
                   type="button"
                   onClick={() => playVerseAudio(v)}
-                  disabled={!v.audio?.url}
+                  disabled={!v.audio?.url || loadedReciterId !== reciterId}
                   aria-label={t('surah.playVerse').replace('{key}', v.verse_key)}
-                  className="rounded-full bg-[#1FA36B] min-h-11 px-3.5 py-1.5 text-sm font-semibold text-white hover:bg-[#102E26] disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1FA36B]"
+                  className="rounded-full bg-[#15803D] min-h-12 min-w-12 px-3.5 py-1.5 text-sm font-semibold text-white hover:bg-[#102E26] disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
                 >
                   {isPlaying ? t('surah.playingNow') : t('surah.listen')}
                 </button>
@@ -1710,7 +1729,7 @@ export default function SurahClient({
                   type="button"
                   onClick={() => toggleWords(v.verse_key)}
                   aria-expanded={!!wordsOpen[v.verse_key]}
-                  className="inline-flex min-h-11 items-center justify-center rounded-full border border-[#E5E7EB] px-3.5 py-1.5 text-sm font-semibold hover:border-[#1FA36B] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1FA36B]"
+                  className="inline-flex min-h-11 items-center justify-center rounded-full border border-[#E5E7EB] px-3.5 py-1.5 text-sm font-semibold hover:border-[#15803D] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
                 >
                   {wordsOpen[v.verse_key] ? t('surah.hideWords') : t('surah.wordByWordBtn')}
                 </button>
@@ -1718,7 +1737,7 @@ export default function SurahClient({
                   type="button"
                   onClick={() => toggleBookmark(v.verse_number)}
                   aria-pressed={bookmarked}
-                  className={`rounded-full border min-h-11 px-3.5 py-1.5 text-sm font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1FA36B] ${bookmarked ? 'border-[#FFB800] bg-[#FFB800]/15 text-[#7A5C00]' : 'border-[#E5E7EB] hover:border-[#1FA36B]'}`}
+                  className={`rounded-full border min-h-11 px-3.5 py-1.5 text-sm font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D] ${bookmarked ? 'border-[#FFB800] bg-[#FFB800]/15 text-[#7A5C00]' : 'border-[#E5E7EB] hover:border-[#15803D]'}`}
                 >
                   {bookmarked ? t('surah.bookmarked') : t('surah.bookmark')}
                 </button>
@@ -1726,7 +1745,7 @@ export default function SurahClient({
                   type="button"
                   onClick={() => toggleHiddenAyah(v.verse_number)}
                   aria-pressed={hiddenAyahs.has(v.verse_number)}
-                  className={`rounded-full border min-h-11 px-3.5 py-1.5 text-sm font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1FA36B] ${hiddenAyahs.has(v.verse_number) ? 'border-[#FFB800] bg-[#FFFBF2] text-[#102E26]' : 'border-[#E5E7EB] hover:border-[#1FA36B]'}`}
+                  className={`rounded-full border min-h-11 px-3.5 py-1.5 text-sm font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D] ${hiddenAyahs.has(v.verse_number) ? 'border-[#FFB800] bg-[#FFFBF2] text-[#102E26]' : 'border-[#E5E7EB] hover:border-[#15803D]'}`}
                 >
                   {hiddenAyahs.has(v.verse_number) ? t('surah.hiddenTap') : t('surah.hideAyah')}
                 </button>
@@ -1734,20 +1753,20 @@ export default function SurahClient({
                   type="button"
                   onClick={() => toggleMemorised(v.verse_number)}
                   aria-pressed={status === 'memorised'}
-                  className={`rounded-full border min-h-11 px-3.5 py-1.5 text-sm font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1FA36B] ${status === 'memorised' ? 'border-[#1FA36B] bg-[#E4FFF2] text-[#1FA36B]' : 'border-[#E5E7EB] hover:border-[#1FA36B]'}`}
+                  className={`rounded-full border min-h-11 px-3.5 py-1.5 text-sm font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D] ${status === 'memorised' ? 'border-[#15803D] bg-[#E4FFF2] text-[#15803D]' : 'border-[#E5E7EB] hover:border-[#15803D]'}`}
                 >
                   {status === 'memorised' ? t('surah.memorisedTap') : t('surah.markMemorised')}
                 </button>
                 <Link
                   href={`/hifz/${surah.slug}/${surah.id}-${v.verse_number}`}
-                  className="inline-flex min-h-11 items-center justify-center rounded-full border border-[#E5E7EB] px-3.5 py-1.5 text-sm font-semibold hover:border-[#1FA36B] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1FA36B]"
+                  className="inline-flex min-h-11 items-center justify-center rounded-full border border-[#E5E7EB] px-3.5 py-1.5 text-sm font-semibold hover:border-[#15803D] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
                 >
                   {t('surah.ayahPage')}
                 </Link>
                 <button
                   type="button"
                   onClick={() => goRecite(v.verse_number, `surah:${surah.slug}`)}
-                  className="rounded-full border border-[#E5E7EB] min-h-11 px-3.5 py-1.5 text-sm font-semibold hover:border-[#1FA36B] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1FA36B]"
+                  className="rounded-full border border-[#E5E7EB] min-h-11 px-3.5 py-1.5 text-sm font-semibold hover:border-[#15803D] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
                 >
                   {t('surah.reciteAyah')}
                 </button>

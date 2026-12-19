@@ -19,7 +19,9 @@ import {
   type HifzProgress,
 } from '../progress';
 import ToolIcon from '../../components/ToolIcon';
-import { useT } from '../lib/i18n';
+import { useT, localeTag } from '../lib/i18n';
+import { currentEdition, mushafHref } from './MushafDeepLink';
+import { normalizeMushafEditionId } from '../lib/mushaf-edition';
 
 export function useHifzProgress(): HifzProgress | null {
   const [progress, setProgress] = useState<HifzProgress | null>(null);
@@ -67,9 +69,9 @@ export function SurahProgressBar({ surahId, ayahCount }: { surahId: number; ayah
         aria-valuemax={ayahCount}
         aria-label={`${memorised} ${t('common.of')} ${ayahCount} ${t('common.ayahs')} ${t('prog.memorisedWord')}`}
       >
-        <div className="h-full rounded-full bg-[#1FA36B]" style={{ width: `${Math.round(frac * 100)}%` }} />
+        <div className="h-full rounded-full bg-[#15803D]" style={{ width: `${Math.round(frac * 100)}%` }} />
       </div>
-      <p className="mt-1 text-xs text-[#5b6b62]">
+      <p className="mt-1 text-xs text-[#6B7280]">
         {progress === null
           ? t('prog.savedOnDevice')
           : memorised > 0 || learning > 0
@@ -89,8 +91,9 @@ export default function ProgressWidget() {
   // only; either may be absent for a new user.
   const [lastRead, setLastRead] = useState<{ name: string; slug: string } | null>(null);
   const [mushafPage, setMushafPage] = useState<number | null>(null);
+  const [mushafEdition, setMushafEdition] = useState<ReturnType<typeof currentEdition>>('madani-1405');
   useEffect(() => {
-    setNotice(getStorageNotice());
+    { const n0 = getStorageNotice(); setNotice(n0 ? t(n0) : null); }
     try {
       const lr = localStorage.getItem('ili_last_read_v1');
       if (lr) {
@@ -99,8 +102,8 @@ export default function ProgressWidget() {
       }
       const mp = localStorage.getItem('ili_mushaf_reader_pos_v1');
       if (mp) {
-        const parsed = JSON.parse(mp) as { page?: number };
-        if (typeof parsed?.page === 'number' && parsed.page >= 1 && parsed.page <= 604) setMushafPage(parsed.page);
+        const parsed = JSON.parse(mp) as { page?: number; edition?: string };
+        if (typeof parsed?.page === 'number' && parsed.page >= 1 && parsed.page <= 847) { setMushafPage(parsed.page); setMushafEdition(normalizeMushafEditionId(parsed.edition) ?? currentEdition()); }
       }
     } catch {
       /* storage unavailable — the Continue card still renders */
@@ -116,7 +119,7 @@ export default function ProgressWidget() {
         </p>
         <Link
           href="/hifz/juz-amma"
-          className="inline-flex min-h-11 items-center justify-center mt-4 inline-block rounded-full bg-[#102E26] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#1FA36B]"
+          className="inline-flex min-h-11 items-center justify-center mt-4 inline-block rounded-full bg-[#102E26] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#15803D]"
         >
           {t('prog.startJuz')}
         </Link>
@@ -147,7 +150,7 @@ export default function ProgressWidget() {
         </p>
         <Link
           href="/hifz/juz-amma"
-          className="inline-flex min-h-11 items-center justify-center mt-4 inline-block rounded-full bg-[#102E26] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#1FA36B]"
+          className="inline-flex min-h-11 items-center justify-center mt-4 inline-block rounded-full bg-[#102E26] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#15803D]"
         >
           {t('prog.startJuz')}
         </Link>
@@ -229,7 +232,7 @@ export default function ProgressWidget() {
           aria-valuemax={progress.dailyGoalMinutes}
           aria-label={t('prog.dailyGoal')}
         >
-          <div className="h-full rounded-full bg-[#1FA36B]" style={{ width: `${goalPct}%` }} />
+          <div className="h-full rounded-full bg-[#15803D]" style={{ width: `${goalPct}%` }} />
         </div>
       </div>
       {resolvedPlan && (
@@ -241,7 +244,7 @@ export default function ProgressWidget() {
       <div className="mt-4 flex flex-wrap gap-2">
         <Link
           href={nextHref}
-          className="inline-flex min-h-11 items-center justify-center rounded-full bg-[#102E26] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#1FA36B]"
+          className="inline-flex min-h-11 items-center justify-center rounded-full bg-[#102E26] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#15803D]"
         >
           {nextLabel}
         </Link>
@@ -259,15 +262,15 @@ export default function ProgressWidget() {
           {lastRead && (
             <Link
               href={`/hifz/${lastRead.slug}`}
-              className="inline-flex min-h-11 items-center justify-center rounded-full border border-[#102E26]/15 bg-[#FFFBF2] px-4 py-2 text-sm font-semibold text-[#102E26] hover:border-[#1FA36B]"
+              className="inline-flex min-h-11 items-center justify-center rounded-full border border-[#102E26]/15 bg-[#FFFBF2] px-4 py-2 text-sm font-semibold text-[#102E26] hover:border-[#15803D]"
             >
               {t('prog.continueReading').replace('{name}', lastRead.name)}
             </Link>
           )}
           {mushafPage !== null && (
             <Link
-              href={`/hifz/mushaf?page=${mushafPage}`}
-              className="inline-flex min-h-11 items-center justify-center rounded-full border border-[#102E26]/15 bg-[#FFFBF2] px-4 py-2 text-sm font-semibold text-[#102E26] hover:border-[#1FA36B]"
+              href={mushafHref({ page: mushafPage, fromEdition: mushafEdition })}
+              className="inline-flex min-h-11 items-center justify-center rounded-full border border-[#102E26]/15 bg-[#FFFBF2] px-4 py-2 text-sm font-semibold text-[#102E26] hover:border-[#15803D]"
             >
               {t('prog.continueMushaf').replace('{n}', String(mushafPage))}
             </Link>
@@ -280,7 +283,7 @@ export default function ProgressWidget() {
           <ul className="mt-2 space-y-1 text-sm text-[#5b6b62]">
             {recentDays.map(([day, n]) => (
               <li key={day} className="flex justify-between gap-3">
-                <span>{new Date(`${day}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}</span>
+                <span>{new Date(`${day}T12:00:00`).toLocaleDateString(localeTag(), { weekday: 'short', month: 'short', day: 'numeric' })}</span>
                 <span>
                   {n} {t('prog.ayahsPractised')}
                 </span>

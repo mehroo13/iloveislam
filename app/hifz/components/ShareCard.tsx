@@ -34,6 +34,7 @@ import {
   completedSurahs,
   currentStreakCount,
   localDateString,
+  localDayOfIso,
   type HifzProgress,
 } from '../progress';
 import { ALL_SURAHS, getSurahById } from '../surahs';
@@ -79,9 +80,8 @@ export function buildShareCardData(
   for (const [key, a] of Object.entries(progress.ayahs)) {
     if (a.status !== 'memorised') continue;
     memorisedTotal += 1;
-    // Same day convention as activityByDate / ayahsPractisedOn in
-    // progress.ts: the stored stamp's first 10 chars are the day.
-    if (a.lastPractised !== null && a.lastPractised.slice(0, 10) === today) {
+    // Local calendar day (v1.24 Phase 2 — not the UTC slice).
+    if (a.lastPractised !== null && localDayOfIso(a.lastPractised) === today) {
       const surah = Number(key.split(':')[0]);
       perSurahToday.set(surah, (perSurahToday.get(surah) ?? 0) + 1);
     }
@@ -133,7 +133,7 @@ const CARD_H = 1350;
 const COLOURS = {
   dark: '#102E26',
   deep: '#0B3D2C',
-  green: '#1FA36B',
+  green: '#15803D',
   lightGreen: '#E4FFF2',
   amber: '#FFB800',
   gold: '#C9A227',
@@ -202,8 +202,8 @@ export async function renderShareCardBlob(
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, CARD_W, CARD_H);
   const glow = ctx.createRadialGradient(CARD_W / 2, 120, 40, CARD_W / 2, 120, 520);
-  glow.addColorStop(0, 'rgba(31, 163, 107, 0.35)');
-  glow.addColorStop(1, 'rgba(31, 163, 107, 0)');
+  glow.addColorStop(0, 'rgba(21, 128, 61, 0.35)');
+  glow.addColorStop(1, 'rgba(21, 128, 61, 0)');
   ctx.fillStyle = glow;
   ctx.fillRect(0, 0, CARD_W, 560);
 
@@ -305,7 +305,7 @@ export async function renderShareCardBlob(
     ctx.drawImage(mosque, 0, 0, 640, 168, (CARD_W - 880) / 2, 1008, 880, 231);
   }
 
-  // Footer — site + free note, in the clean band below the skyline.
+  // Footer — site note, in the clean band below the skyline.
   ctx.fillStyle = COLOURS.white;
   ctx.font = '700 46px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
   ctx.fillText('iloveislam.life', CARD_W / 2, 1282);
@@ -499,7 +499,7 @@ export default function ShareCardSection({ progress }: { progress: HifzProgress 
                 // 'cancelled': the user backed out of the share sheet — stay silent.
               })();
             }}
-            className="min-h-11 rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1FA36B] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1FA36B]"
+            className="min-h-11 rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#15803D] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
           >
             {t('shareCard.share')}
           </button>
@@ -512,7 +512,7 @@ export default function ShareCardSection({ progress }: { progress: HifzProgress 
             downloadCardBlob(blob, shareCardFileName(data));
             setStatus(t('shareCard.downloaded'));
           }}
-          className="min-h-11 rounded-full border border-[#102E26] px-4 py-2 text-sm font-semibold text-[#102E26] hover:bg-[#E4FFF2] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1FA36B] disabled:opacity-40"
+          className="min-h-11 rounded-full border border-[#102E26] px-4 py-2 text-sm font-semibold text-[#102E26] hover:bg-[#E4FFF2] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D] disabled:opacity-40"
         >
           {t('shareCard.download')}
         </button>
@@ -524,7 +524,7 @@ export default function ShareCardSection({ progress }: { progress: HifzProgress 
               setStatus(ok ? t('shareCard.copied') : t('shareCard.copyFailed'));
             })();
           }}
-          className="min-h-11 rounded-full border border-[#102E26] px-4 py-2 text-sm font-semibold text-[#102E26] hover:bg-[#E4FFF2] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1FA36B]"
+          className="min-h-11 rounded-full border border-[#102E26] px-4 py-2 text-sm font-semibold text-[#102E26] hover:bg-[#E4FFF2] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
         >
           {t('shareCard.copyText')}
         </button>
@@ -534,7 +534,7 @@ export default function ShareCardSection({ progress }: { progress: HifzProgress 
       )}
       <p className="mt-2 text-center text-xs text-[#6B7280]">{t('shareCard.note')}</p>
       {status && (
-        <p role="status" className="mt-2 text-center text-sm font-semibold text-[#1FA36B]">
+        <p role="status" className="mt-2 text-center text-sm font-semibold text-[#15803D]">
           {status}
         </p>
       )}

@@ -19,17 +19,35 @@
 
 'use client';
 
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import Link from 'next/link';
 import {
   SUPPORTED_LOCALES,
   getStoredTheme,
   setUiLocale,
   setUiTheme,
+  formatDate,
+  formatNumber,
+  localeTag,
+  tPlural,
+  useT,
+  useUiLocale,
 } from '../lib/i18n';
 import { applyReaderTheme, READER_THEME_EVENT, getReaderTheme, type StoredTheme } from '../lib/reader-theme';
+import { saveDisplayPrefs } from '../lib/display-apply';
+import { DisplayButton } from './DisplaySheet';
 import { loadSettings, saveSettings } from '../progress';
-import { usePWA } from '../../components/PWAProvider';
-import { RECITERS, TAFSIRS, TRANSLATIONS, groupByLanguage, reciterName, tafsirName, translationName } from '../../quran/lib';
+import {
+  FULL_MODEL_BYTES,
+  isFullModelCached,
+  readEngineChoice,
+  readEngineTierChoice,
+  writeEngineAutoChoice,
+  writeEngineTierChoice,
+  type EngineModelChoice,
+} from '../lib/engine-tier';
+import { DEFAULT_TRANSLATION_ID } from '../progress';
+import { RECITERS, TAFSIRS, TRANSLATIONS, groupByLanguage, localizedCatalogueLang, reciterName, tafsirName, translationName } from '../../quran/lib';
 import { SOUND_EFFECTS, playSoundEffect, type SoundEffectId } from '../lib/sounds';
 import {
   ayahsForLines,
@@ -39,12 +57,38 @@ import {
   TEST_QUESTION_COUNTS,
   TEST_TIME_LIMITS,
 } from '../lib/test-settings';
-import { deleteAllSessionAudio, listSessionAudios } from '../lib/store';
-import MicDevicePicker from './MicDevicePicker';
+import { countSessionAudio, deleteAllSessionAudio, listSessionAudios } from '../lib/store';
+import { StudioButton, PlannerLaunch, readStudioPrefs, saveStudioPrefs } from './RecitationStudio';
+import { type HideOption } from '../lib/recitation-studio';
+import { isValidReminderTime } from '../lib/reminder-time';
+import {
+  readLiveReports, restoreDisputeLocally, type LiveReport,
+} from '../lib/ai-feedback';
+import {
+  FSRS_STORAGE_KEY, LEARNING_PROFILE_KEY, effectiveScheduler,
+  migrateWeakBook, parseFsrsBook, profileSummary, resolveLearningPrefs,
+  type LearningPrefs,
+} from '../lib/fsrs';
 import type { ReaderLayoutMode } from '../lib/layout-mode';
+import { readPageFlow, writePageFlow, type PageFlow } from '../lib/page-flow';
+import {
+  decideDownload,
+  getNetworkStatus,
+  networkStatusLabelKey,
+  subscribeNetworkChanges,
+  readDownloadOver,
+  writeDownloadOver,
+  type DownloadOver,
+} from '../lib/download-network';
+import type { MushafLinesPerPage } from '../lib/mushaf-edition';
 import type { MushafVerse } from '../lib/fetch';
 import type { QuranScript } from '../lib/script';
 import MushafPageFrame from './MushafPageFrame';
+import { ScaledFixedPage } from './MushafFixedPage';
+import { mushafDesignSpecFor } from '../lib/mushaf-fixed-layout';
+import { useExactScrollRestore } from '../lib/use-exact-scroll-restore';
+import { FLOATING_BACK_THRESHOLD_PX, FloatingBackButton } from './HifzShared';
+import { ATTRIBUTION } from '../lib/fetch';
 
 const INK = 'var(--reader-ink)';
 const MUTED = 'var(--reader-muted)';
@@ -59,7 +103,10 @@ export function IconChevronLeft() {
 
 function IconChevronRight() {
   return (
-    <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="#9CA3AF" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    /* v1.7 (item 13c): was hardcoded stroke #9CA3AF — 2.54:1 on
+       white in light mode. currentColor inherits the row's ink,
+       which is theme-aware in every theme. */
+    <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M9 5l7 7-7 7" />
     </svg>
   );
@@ -67,7 +114,10 @@ function IconChevronRight() {
 
 function IconCheck() {
   return (
-    <svg viewBox="0 0 24 24" className="h-5 w-5 shrink-0" fill="none" stroke="#16A34A" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    /* v1.7 (item 13c): was hardcoded stroke #15803D. currentColor
+       inherits the row's ink — the check's meaning is its shape,
+       not its colour. */
+    <svg viewBox="0 0 24 24" className="h-5 w-5 shrink-0" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M4.5 12.5l5 5 10-11" />
     </svg>
   );
@@ -87,22 +137,67 @@ export function SubScreen({
   onBack: () => void;
   children: ReactNode;
 }) {
+  const t = useT();
+  // Exact nested-screen position (v1.13): opening a deeper screen
+  // and coming back lands at the same pixel position.
+  const {
+    ref: scrollerRef,
+    onScroll: saveScroll,
+    save: saveScrollNow,
+  } = useExactScrollRestore(`ili_settings_sub_scroll_v1:${title}`, true);
+  // v1.14 floating back: this shell's header is fixed over an
+  // internal scroller, so once the content scrolls the title fades
+  // out and the floating back chip (same save + onBack) is the only
+  // chrome left — header height never changes, so the scroller and
+  // its exact restore position cannot jump. The header copy drops
+  // its label/tab stop while floating, keeping one accessible back.
+  const [scrolled, setScrolled] = useState(false);
+  useEffect(() => {
+    // A restored position past the threshold shows floating at once,
+    // even before the first scroll event.
+    const el = scrollerRef.current;
+    if (el) setScrolled(el.scrollTop > FLOATING_BACK_THRESHOLD_PX);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const goBack = () => {
+    saveScrollNow();
+    onBack();
+  };
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <header className="flex shrink-0 items-center gap-3 px-4 pb-3 pt-1">
+      {scrolled && <FloatingBackButton label={t('set.backToSettings')} onClick={goBack} />}
+      <header className="safe-pt-4 safe-px-4 flex shrink-0 items-center gap-3 px-4 pb-3">
         <button
           type="button"
-          aria-label="Back to Settings"
-          onClick={onBack}
-          className="flex h-7 w-7 items-center justify-center rounded-full border border-[#D1D5DB] bg-white"
+          aria-label={scrolled ? undefined : t('set.backToSettings')}
+          aria-hidden={scrolled || undefined}
+          tabIndex={scrolled ? -1 : undefined}
+          data-testid="header-back"
+          onClick={goBack}
+          className="hit-48-28 flex h-7 w-7 items-center justify-center rounded-full border border-[#D1D5DB] bg-white"
         >
           <IconChevronLeft />
         </button>
-        <h2 className="text-[18px] font-bold leading-none" style={{ color: INK }}>
+        <h2
+          className="text-[18px] font-bold leading-none transition-opacity duration-200"
+          style={{ color: INK, opacity: scrolled ? 0 : 1 }}
+          aria-hidden={scrolled || undefined}
+        >
           {title}
         </h2>
       </header>
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 pb-8">{children}</div>
+      <div
+        ref={scrollerRef}
+        onScroll={(e) => {
+          saveScroll();
+          const next = e.currentTarget.scrollTop > FLOATING_BACK_THRESHOLD_PX;
+          setScrolled((prev) => (prev === next ? prev : next));
+        }}
+        data-testid="settings-sub-scroller"
+        className="safe-pb-8 min-h-0 flex-1 overflow-y-auto px-4"
+      >
+        {children}
+      </div>
     </div>
   );
 }
@@ -125,7 +220,7 @@ export function Note({ children }: { children: ReactNode }) {
 }
 
 function Divider() {
-  return <div className="ml-12 mr-4 border-t border-[#EFEFEF]" />;
+  return <div className="ms-12 me-4 border-t border-[#EFEFEF]" />;
 }
 
 /** A label + green switch row. */
@@ -143,8 +238,8 @@ export function ToggleRow({
   testId?: string;
 }) {
   return (
-    <div className="flex w-full items-center gap-3 px-4 py-[14px]">
-      <span className="min-w-0 flex-1">
+    <div className="flex min-h-12 w-full items-center gap-3 px-4 py-[14px]">
+      <span className="settings-overflow-wrap min-w-0 flex-1">
         <span className="block text-[15px]" style={{ color: INK }}>
           {label}
         </span>
@@ -161,12 +256,12 @@ export function ToggleRow({
         aria-label={label}
         data-testid={testId}
         onClick={() => onChange(!value)}
-        className="relative h-6 w-11 shrink-0 rounded-full transition-colors"
-        style={{ backgroundColor: value ? '#16A34A' : '#D1D5DB' }}
+        className="ili-switch relative h-6 w-11 shrink-0 rounded-full transition-colors"
+        style={{ backgroundColor: value ? '#15803D' : '#72827a' }}
       >
         <span
-          className="absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all"
-          style={{ left: value ? '22px' : '2px' }}
+          className="absolute top-0.5 h-5 w-5 rounded-full toggle-knob shadow transition-all"
+          style={{ insetInlineStart: value ? '22px' : '2px' }}
         />
       </button>
     </div>
@@ -180,20 +275,23 @@ export function RadioRow({
   selected,
   onSelect,
   testId,
+  disabled,
 }: {
   label: string;
   sub?: string;
   selected: boolean;
   onSelect: () => void;
   testId?: string;
+  disabled?: boolean;
 }) {
   return (
     <button
       type="button"
       onClick={onSelect}
+      disabled={disabled}
       aria-pressed={selected}
       data-testid={testId}
-      className="flex w-full items-center gap-3 px-4 py-[14px] text-left"
+      className="flex min-h-12 w-full items-center gap-3 px-4 py-[14px] text-start focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#15803D] disabled:opacity-50"
     >
       <span className="min-w-0 flex-1">
         <span className="block text-[15px]" style={{ color: INK }}>
@@ -227,7 +325,7 @@ export function ChevronRow({
       type="button"
       onClick={onClick}
       data-testid={testId}
-      className="flex w-full items-center gap-3 px-4 py-[14px] text-left"
+      className="flex min-h-12 w-full items-center gap-3 px-4 py-[14px] text-start focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#15803D]"
     >
       <span className="min-w-0 flex-1">
         <span className="block text-[15px]" style={{ color: INK }}>
@@ -244,9 +342,306 @@ export function ChevronRow({
   );
 }
 
+/** A non-interactive summary row (v1.28 adoption 7): the current
+ *  translation/tafsir is information, not a fake button with a
+ *  no-op onSelect. Same look as RadioRow, no control semantics. */
+export function SummaryRow({
+  label,
+  sub,
+  testId,
+}: {
+  label: string;
+  sub?: string;
+  testId?: string;
+}) {
+  return (
+    <div data-testid={testId} className="flex min-h-12 w-full items-center gap-3 px-4 py-[14px] text-start">
+      <span className="settings-overflow-wrap min-w-0 flex-1">
+        <span className="block text-[15px]" style={{ color: INK }}>
+          {label}
+        </span>
+        {sub && (
+          <span className="mt-0.5 block text-[12.5px] leading-snug" style={{ color: MUTED }}>
+            {sub}
+          </span>
+        )}
+      </span>
+      <IconCheck />
+    </div>
+  );
+}
+
 /* ---------------------------------------------------------------- */
 /*  Recitation                                                       */
 /* ---------------------------------------------------------------- */
+
+/**
+ * Recitation model picker (v1.12, Mehran 2026-12-14): Lite is the
+ * default — bundled in the app, fast, works offline at once, no
+ * first-use download. Full is optional: choosing it downloads the
+ * 68 MB model once through the normal engine loader
+ * (lib/tilawa.ts loadEngine — same cache, same SHA checks) and
+ * keeps it on the device. The choice is persisted the moment Full
+ * is tapped (so leaving this screen mid-download, or the app being
+ * closed, still honours the explicit choice — the next mic use
+ * finishes the download); if the download fails, the loader falls
+ * back to bundled Lite, the choice reverts to Lite, and the failure
+ * stays visible here with tap-to-retry. The mic is never bricked
+ * by a failed optional download. Switching back to Lite is instant
+ * and never deletes the cached Full model, so switching to Full
+ * again later needs no re-download.
+ */
+export function RecitationModelPicker() {
+  const t = useT();
+  const [choice, setChoice] = useState<'auto' | EngineModelChoice>(() => readEngineChoice());
+  const [fullState, setFullState] = useState<
+    'checking' | 'not-downloaded' | 'downloading' | 'ready' | 'failed'
+  >('checking');
+  const [percent, setPercent] = useState<number | null>(null);
+  // Downloaded for this session but the device could not save it
+  // (Cache API unavailable): Full works now, re-downloads next launch.
+  const [fullNotSaved, setFullNotSaved] = useState(false);
+  const aliveRef = useRef(true);
+  /** AbortController for the in-flight Full download (Cancel
+   * button). Aborting cancels this screen's wait even when it
+   * JOINED a shared load another screen started; the shared
+   * download itself continues only while another caller waits. */
+  const fullAbortRef = useRef<AbortController | null>(null);
+  const fullDownloadingRef = useRef(false);
+  useEffect(() => {
+    aliveRef.current = true;
+    void isFullModelCached().then((cached) => {
+      if (!aliveRef.current) return;
+      setFullState((prev) =>
+        prev === 'checking' ? (cached ? 'ready' : 'not-downloaded') : prev,
+      );
+    });
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
+
+  const chooseLite = () => {
+    writeEngineTierChoice('lite');
+    setChoice('lite');
+  };
+  const chooseAuto = async () => {
+    // Automatic never downloads Full; it uses Full only if already
+    // cached and a measured take was fast, otherwise Lite.
+    writeEngineAutoChoice(await isFullModelCached());
+    setChoice('auto');
+  };
+
+  const [modelPrompt, setModelPrompt] = useState(false);
+  const cancelFullDownload = () => {
+    fullAbortRef.current?.abort();
+  };
+
+  const chooseFull = async (confirmedMetered = false) => {
+    if (fullState === 'downloading' || fullDownloadingRef.current) return;
+    // v1.18: the 68 MB model obeys Download-over like every
+    // other large download. Cached model needs no network.
+    if (!confirmedMetered && fullState !== 'ready') {
+      const decision = decideDownload({
+        pref: readDownloadOver(),
+        status: await getNetworkStatus(),
+        kind: 'model',
+      });
+      if (!decision.allowed) {
+        if (decision.needsPrompt) setModelPrompt(true);
+        else setFullState('failed');
+        return;
+      }
+    }
+    setModelPrompt(false);
+    writeEngineTierChoice('full');
+    setChoice('full');
+    setFullState('downloading');
+    setPercent(null);
+    setFullNotSaved(false);
+    fullDownloadingRef.current = true;
+    const abort = new AbortController();
+    fullAbortRef.current = abort;
+    try {
+      // Dynamic import: the engine adapter stays out of the
+      // Settings bundle until the user actually picks Full.
+      // Joining a load already in flight (reader idle warm, coach)
+      // still reports progress and honours this signal: loadEngine
+      // multiplexes progress to joiners and rejects a cancelled
+      // joiner without killing the shared download for others.
+      const { loadEngine } = await import('../lib/tilawa');
+      const engine = await loadEngine({
+        tier: 'full',
+        signal: abort.signal,
+        onProgress: (prog) => {
+          if (aliveRef.current && !abort.signal.aborted) {
+            setPercent(Math.round(prog.overallFraction * 100));
+          }
+        },
+      });
+      // Cancelled while joining a shared load that still resolved
+      // for another caller: the user's cancel stands — do not mark
+      // Full chosen/ready off a load they walked away from.
+      if (abort.signal.aborted) {
+        if (readEngineTierChoice() === 'full') writeEngineTierChoice('lite');
+        if (aliveRef.current) {
+          setChoice(readEngineTierChoice());
+          setFullState('checking');
+          void isFullModelCached().then((cached) => {
+            if (aliveRef.current) setFullState(cached ? 'ready' : 'not-downloaded');
+          });
+        }
+        return;
+      }
+      if (engine.downgraded || engine.effectiveTier !== 'full') {
+        // The download failed and bundled Lite is serving. Revert
+        // the persisted choice (unless the user already switched
+        // back to Lite while it downloaded) and say so plainly.
+        if (readEngineTierChoice() === 'full') writeEngineTierChoice('lite');
+        if (aliveRef.current) {
+          setChoice(readEngineTierChoice());
+          setFullState('failed');
+        }
+        return;
+      }
+      if (aliveRef.current) {
+        // Respect a switch back to Lite made during the download:
+        // the model is ready either way, the choice is theirs.
+        setChoice(readEngineTierChoice());
+        setFullState('ready');
+        setFullNotSaved(engine.storageDegraded);
+      }
+    } catch (err) {
+      const cancelled =
+        abort.signal.aborted ||
+        (err instanceof Error && err.name === 'AbortError');
+      if (readEngineTierChoice() === 'full') writeEngineTierChoice('lite');
+      if (aliveRef.current) {
+        setChoice(readEngineTierChoice());
+        if (cancelled) {
+          // A user cancel is not a failure: back to the honest
+          // cached/not-downloaded state, no error copy.
+          setFullState('checking');
+          void isFullModelCached().then((cached) => {
+            if (aliveRef.current) setFullState(cached ? 'ready' : 'not-downloaded');
+          });
+        } else {
+          setFullState('failed');
+        }
+      }
+    } finally {
+      fullDownloadingRef.current = false;
+      if (fullAbortRef.current === abort) fullAbortRef.current = null;
+      if (aliveRef.current) setPercent(null);
+    }
+  };
+
+  const fullSub =
+    fullState === 'downloading'
+      ? percent !== null
+        ? t('set.modelFullDownloading').replace('{percent}', String(percent))
+        : t('set.modelFullDownloadingPlain')
+      : fullState === 'ready'
+        ? fullNotSaved
+          ? t('set.modelFullNotSaved')
+          : t('set.modelFullReady')
+        : fullState === 'not-downloaded' || fullState === 'failed'
+          ? t('set.modelFullNotDownloaded')
+          : undefined;
+
+  return (
+    <div className="mt-4">
+      <Card>
+        <div className="flex w-full flex-col gap-1 px-4 py-[14px]">
+          <span className="text-[15px] font-semibold" style={{ color: INK }}>
+            {t('set.model')}
+          </span>
+        </div>
+        <Divider />
+        <RadioRow
+          label={t('studio.auto')}
+          sub={t('set.modelNote')}
+          selected={choice === 'auto'}
+          onSelect={() => void chooseAuto()}
+          testId="settings-model-auto"
+        />
+        <Divider />
+        <RadioRow
+          label={t('set.modelLite')}
+          sub={t('set.modelLiteSub')}
+          selected={choice === 'lite'}
+          onSelect={chooseLite}
+          testId="settings-model-lite"
+        />
+        <Divider />
+        <RadioRow
+          label={t('set.modelFull')}
+          sub={fullSub}
+          selected={choice === 'full'}
+          onSelect={() => void chooseFull()}
+          testId="settings-model-full"
+        />
+      </Card>
+      {fullState === 'downloading' && (
+        <button
+          type="button"
+          data-testid="model-download-cancel"
+          onClick={cancelFullDownload}
+          className="mt-2 min-h-12 rounded-full border border-[#D1D5DB] bg-white px-4 py-2 text-sm font-semibold text-[#111827]"
+        >
+          {t('common.cancel')}
+        </button>
+      )}
+      {modelPrompt && (
+        <div
+          role="alertdialog"
+          aria-label={t('dl.overMobileTitle')}
+          className="mt-2 rounded-lg border border-[#FDE68A] bg-[#FFFBEB] px-3 py-2"
+        >
+          <p className="text-[13px] leading-relaxed text-[#374151]">
+            {t('dl.modelMobileWarn').replace('{size}', formatBytes(FULL_MODEL_BYTES))}
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            <button
+              type="button"
+              data-testid="model-download-now"
+              onClick={() => void chooseFull(true)}
+              className="min-h-12 rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white"
+            >
+              {t('dl.downloadNow')}
+            </button>
+            <button
+              type="button"
+              data-testid="model-wait-wifi"
+              onClick={() => setModelPrompt(false)}
+              className="min-h-12 rounded-full border border-[#E8EAED] bg-white px-4 py-2 text-sm font-semibold text-[#111827]"
+            >
+              {t('dl.waitWifi')}
+            </button>
+            <button
+              type="button"
+              data-testid="model-prompt-cancel"
+              onClick={() => setModelPrompt(false)}
+              className="min-h-12 rounded-full px-4 py-2 text-sm font-semibold text-[#6B7280]"
+            >
+              {t('common.cancel')}
+            </button>
+          </div>
+        </div>
+      )}
+      {fullState === 'failed' && (
+        <p
+          role="status"
+          className="mt-2 rounded-lg border border-[#FDE68A] bg-[#FFFBEB] px-3 py-2 text-[13px] font-semibold"
+          style={{ color: '#92400E' }}
+        >
+          {t('set.modelFullFailed')}
+        </p>
+      )}
+      <Note>{t('set.modelNote')}</Note>
+    </div>
+  );
+}
 
 export function RecitationScreen({
   onBack,
@@ -257,55 +652,52 @@ export function RecitationScreen({
   detectMistakes: boolean;
   onToggleDetectMistakes: (v: boolean) => void;
 }) {
+  const t = useT();
   return (
-    <SubScreen title="Recitation" onBack={onBack}>
+    <SubScreen title={t('set.recitation')} onBack={onBack}>
       <div className="mt-2 rounded-[12px] border border-[#E5E7EB] bg-white px-4 py-3 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
         <p className="text-[14px] font-bold" style={{ color: INK }}>
-          Recite with the microphone
+          {t('set.reciteWithMic')}
         </p>
         <p className="mt-1 text-[13px] leading-snug" style={{ color: MUTED }}>
-          Tap the mic button on any page to recite from memory or from the text. To hear the
-          passage instead, tap the play button — that is Listening, in the next screen.
+          {t('set.reciteWithMicNote')}
         </p>
       </div>
       <div className="mt-4">
         <Card>
           <ToggleRow
-            label="Detect mistakes"
-            sub="The coach flags words you miss or say differently, shows them in red, and saves them to your mistake history."
+            label={t('set.detectMistakes')}
+            sub={t('set.detectMistakesSub')}
             value={detectMistakes}
             onChange={onToggleDetectMistakes}
             testId="settings-detect-mistakes"
           />
         </Card>
-        <Note>
-          {detectMistakes
-            ? 'With detection off, the coach only follows along — it highlights the words as you recite them but never flags a mistake and never saves one.'
-            : 'Mistake detection is off. The coach follows along only, and Mistake Feedback has nothing to react to — turn detection back on to flag mistakes again.'}
-        </Note>
+        {!detectMistakes && <Note>{t('set.detectionOffNote2')}</Note>}
       </div>
       <div className="mt-4">
         <Card>
           <div className="flex w-full flex-col gap-1 px-4 py-[14px]">
             <span className="text-[15px] font-semibold" style={{ color: INK }}>
-              Microphone
+              {t('set.microphone')}
             </span>
             <span className="text-[13px] leading-snug" style={{ color: MUTED }}>
-              Recitation uses your device&rsquo;s microphone — the one your system has selected,
-              including a connected headset. When more than one microphone is available, pick
-              one here; the next recitation uses it.
+              {t('set.micAutoNote')}
             </span>
-            <MicDevicePicker showSingleNotice className="mt-2 flex flex-col items-start gap-1 text-xs" />
           </div>
         </Card>
         <Note>
-          To test volume, clipping and background noise, open{' '}
-          <a href="/hifz/diagnostics" className="font-semibold underline">
-            Diagnostics
-          </a>{' '}
-          and run the microphone test.
+          {t('set.micTestNoteA')}{' '}
+          <Link href="/hifz/diagnostics" className="font-semibold underline">
+            {t('set.diagnosticsLink')}
+          </Link>{' '}
+          {t('set.micTestNoteB')}
         </Note>
       </div>
+      <div className="mt-4"><StudioButton /></div>
+      <PlannerLaunch />
+      <div className="mt-3"><DisplayButton /></div>
+      <RecitationModelPicker />
     </SubScreen>
   );
 }
@@ -331,29 +723,29 @@ export function ListeningScreen({
   onPlaySpeedChange: (v: number) => void;
   onOpenReciters: () => void;
 }) {
+  const t = useT();
   return (
-    <SubScreen title="Listening" onBack={onBack}>
+    <SubScreen title={t('set.listening')} onBack={onBack}>
       <div className="mt-2 rounded-[12px] border border-[#E5E7EB] bg-white px-4 py-3 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
         <p className="text-[14px] font-bold" style={{ color: INK }}>
-          Listen to the passage
+          {t('set.listenPassage')}
         </p>
         <p className="mt-1 text-[13px] leading-snug" style={{ color: MUTED }}>
-          Tap the play button on any page to hear it read aloud, with each word lighting up as
-          it sounds. Pick the reciter and the speed below.
+          {t('set.listenNote')}
         </p>
       </div>
       <div className="mt-4">
         <Card>
           <div className="flex w-full items-center gap-3 px-4 py-[14px]">
-            <span className="min-w-0 flex-1 truncate text-[15px]" style={{ color: INK }}>
-              Reciter
+            <span className="settings-overflow-wrap min-w-0 flex-1 text-[15px]" style={{ color: INK }}>
+              {t('set.reciterRow')}
             </span>
             <select
               value={reciterId}
               onChange={(e) => onChooseReciter(Number(e.target.value))}
-              aria-label="Reciter for Listen"
+              aria-label={t('set.reciterAria')}
               data-testid="settings-listening-reciter"
-              className="max-w-[170px] shrink-0 rounded-lg border border-[#D1D5DB] bg-white px-2 py-1.5 text-[14px] outline-none"
+              className="min-h-12 max-w-[170px] shrink-0 rounded-lg border border-[#D1D5DB] bg-white px-2 py-1.5 text-[14px] outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
               style={{ color: INK }}
             >
               {RECITERS.map((r) => (
@@ -364,17 +756,17 @@ export function ListeningScreen({
             </select>
           </div>
           <Divider />
-          <ChevronRow label="Manage downloads" sub="See all reciters and pick the Listen voice." onClick={onOpenReciters} />
+          <ChevronRow label={t('set.recitersRow')} sub={t('set.seeAllReciters')} onClick={onOpenReciters} />
         </Card>
-        <Note>The reciter you pick here is the voice the reader plays.</Note>
+        <Note>{t('set.reciterVoiceNote')}</Note>
       </div>
       <div className="mt-4">
         <Card>
           <div className="px-4 py-[14px]">
             <p className="text-[15px]" style={{ color: INK }}>
-              Play speed
+              {t('set.playSpeed')}
             </p>
-            <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Play speed">
+            <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label={t('set.playSpeed')}>
               {PLAY_SPEEDS.map((s) => (
                 <button
                   key={s}
@@ -382,10 +774,10 @@ export function ListeningScreen({
                   aria-pressed={playSpeed === s}
                   data-testid={`settings-play-speed-${s}`}
                   onClick={() => onPlaySpeedChange(s)}
-                  className="h-9 min-w-[52px] rounded-full px-3 text-[13px] font-bold"
+                  className="min-h-12 min-w-[52px] rounded-full px-3 text-[13px] font-bold focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
                   style={
                     playSpeed === s
-                      ? { backgroundColor: '#16A34A', color: '#FFFFFF' }
+                      ? { backgroundColor: '#15803D', color: '#FFFFFF' }
                       : { backgroundColor: '#F3F4F6', color: INK }
                   }
                 >
@@ -395,7 +787,7 @@ export function ListeningScreen({
             </div>
           </div>
         </Card>
-        <Note>The speed applies to Listen playback in the reader, right away.</Note>
+        <Note>{t('set.speedNote')}</Note>
       </div>
     </SubScreen>
   );
@@ -414,10 +806,11 @@ export function RecitersScreen({
   reciterId: number;
   onChooseReciter: (id: number) => void;
 }) {
+  const t = useT();
   return (
-    <SubScreen title="Reciters" onBack={onBack}>
+    <SubScreen title={t('set.recitersRow')} onBack={onBack}>
       <p className="mt-2 px-1.5 text-[13px] font-bold" style={{ color: INK }}>
-        Available Downloads
+        {t('set.available')}
       </p>
       <div className="mt-2">
         <Card>
@@ -433,11 +826,7 @@ export function RecitersScreen({
             </div>
           ))}
         </Card>
-        <Note>
-          Tapping a reciter picks it as the voice for Listen in the reader. {RECITERS.length}{' '}
-          recitations — every reciter Quran.com offers for this app. The audio streams when you
-          play; it is not stored on the device.
-        </Note>
+        <Note>{t('set.reciterVoiceNote')}</Note>
       </div>
     </SubScreen>
   );
@@ -460,30 +849,49 @@ export function HiddenVersesScreen({
   hideMarkers: boolean;
   onToggleHideMarkers: (v: boolean) => void;
 }) {
+  const t = useT();
+  const [hideOption, setHideOption] = useState<HideOption>(() => readStudioPrefs().hide);
+  const [reveal, setReveal] = useState<boolean>(() => readStudioPrefs().reveal);
   return (
-    <SubScreen title="Hidden Verses" onBack={onBack}>
+    <SubScreen title={t('set.hiddenVersesRow')} onBack={onBack}>
       <div className="mt-2">
         <Card>
           <ToggleRow
-            label="Hide Verses"
-            sub="Blurs each ayah until you tap it, so you can test yourself from memory."
+            label={t('set.hideVerses')}
+            sub={t('set.hideVersesHint')}
             value={hideVerses}
             onChange={() => onToggleHideVerses()}
             testId="settings-hide-verses"
           />
           <Divider />
           <ToggleRow
-            label="Hide verse markers"
-            sub="Hides the numbered ayah-end markers, so nothing gives away where each ayah ends."
+            label={t('set.hideAyahMarkers')}
+            sub={t('set.hideMarkersSub')}
             value={hideMarkers}
             onChange={onToggleHideMarkers}
             testId="settings-hide-markers"
           />
         </Card>
+        <div className="mt-4">
+          <Card>
+            {([['all', 'studio.all'], ['alternate', 'studio.alternate'], ['first', 'studio.first'],
+              ['letter', 'studio.letter'], ['weak', 'studio.weak'], ['ayah', 'common.ayahCap'],
+              ['pick', 'studio.pick']] as Array<[HideOption, string]>).map(([v, label], i) => (
+              <div key={v}>
+                {i > 0 && <Divider />}
+                <RadioRow label={t(label)} selected={hideOption === v}
+                  onSelect={() => { setHideOption(v); saveStudioPrefs({ hide: v }); }}
+                  testId={`settings-hide-option-${v}`} />
+              </div>
+            ))}
+            <Divider />
+            <ToggleRow label={t('studio.reveal')} value={reveal}
+              onChange={(v) => { setReveal(v); saveStudioPrefs({ reveal: v }); }}
+              testId="settings-hide-reveal" />
+          </Card>
+        </div>
         <Note>
-          Hidden verses still count for the mic: the coach follows what you recite and reveals
-          the words as you say them. Your choice is saved — hidden verses stay hidden when you
-          come back.
+          {t('set.hiddenVersesNote')}
         </Note>
       </div>
     </SubScreen>
@@ -511,17 +919,18 @@ export function MarkingScreen({
   colorSimilar: boolean;
   onToggleColorSimilar: (v: boolean) => void;
 }) {
+  const t = useT();
   return (
-    <SubScreen title="Marking" onBack={onBack}>
+    <SubScreen title={t('set.markingRow')} onBack={onBack}>
       <div className="mt-2">
         <p className="px-1.5 text-[13px] font-bold" style={{ color: INK }}>
-          Tajweed
+          {t('common.tajweed')}
         </p>
         <div className="mt-2">
           <Card>
             <ToggleRow
-              label="Show Tajweed Colors"
-              sub="Colours the words by their tajweed rule. Display only — it never affects detection."
+              label={t('set.tajweedColors')}
+              sub={t('set.tajweedSub')}
               value={tajweedOn}
               onChange={onToggleTajweed}
               testId="settings-tajweed-colors"
@@ -529,13 +938,13 @@ export function MarkingScreen({
           </Card>
         </div>
         <p className="mt-4 px-1.5 text-[13px] font-bold" style={{ color: INK }}>
-          Mistakes
+          {t('rb.common.mistakes')}
         </p>
         <div className="mt-2">
           <Card>
             <ToggleRow
-              label="Highlight mistake history"
-              sub="Words you have missed twice or more stay marked in red with a dotted underline, so your weak spots stand out."
+              label={t('set.highlightMistakes')}
+              sub={t('set.highlightMistakesSub')}
               value={highlightMistakes}
               onChange={onToggleHighlightMistakes}
               testId="settings-highlight-mistakes"
@@ -543,21 +952,20 @@ export function MarkingScreen({
           </Card>
         </div>
         <p className="mt-4 px-1.5 text-[13px] font-bold" style={{ color: INK }}>
-          Similar Phrases
+          {t('set.similarPhrases')}
         </p>
         <div className="mt-2">
           <Card>
             <ToggleRow
-              label="Color similar phrases"
-              sub="Colours the words this ayah shares with a similar verse, so you can see where the wording repeats."
+              label={t('set.colorSimilar')}
+              sub={t('set.colorSimilarHint')}
               value={colorSimilar}
               onChange={onToggleColorSimilar}
               testId="settings-color-similar"
             />
           </Card>
           <Note>
-            Similarity comes from the app&apos;s own list of repeated phrases across the Quran —
-            verses that share whole phrases, not just single words.
+            {t('set.similarNote')}
           </Note>
         </div>
       </div>
@@ -570,6 +978,7 @@ export function MarkingScreen({
 /* ---------------------------------------------------------------- */
 
 export function LanguageScreen({ onBack }: { onBack: () => void }) {
+  const t = useT();
   const [selected, setSelected] = useState(() => {
     try {
       return loadSettings().language ?? 'en';
@@ -582,7 +991,7 @@ export function LanguageScreen({ onBack }: { onBack: () => void }) {
     setUiLocale(code);
   };
   return (
-    <SubScreen title="Language" onBack={onBack}>
+    <SubScreen title={t('set.language')} onBack={onBack}>
       <div className="mt-2">
         <Card>
           {SUPPORTED_LOCALES.map((l, i) => (
@@ -598,8 +1007,7 @@ export function LanguageScreen({ onBack }: { onBack: () => void }) {
           ))}
         </Card>
         <Note>
-          8 languages for now. Turkish, Spanish, German, Hausa and Portuguese are not translated
-          yet — each one needs the whole interface translated first.
+          {t('set.languageHint')}
         </Note>
       </div>
     </SubScreen>
@@ -610,13 +1018,19 @@ export function LanguageScreen({ onBack }: { onBack: () => void }) {
 /*  Theme                                                            */
 /* ---------------------------------------------------------------- */
 
-const THEME_OPTIONS: { id: StoredTheme; label: string; sub: string }[] = [
-  { id: 'auto', label: 'Auto (Light / Dark)', sub: 'Follows your phone or computer’s setting.' },
-  { id: 'light', label: 'Light', sub: 'Always the light theme.' },
-  { id: 'dark', label: 'Dark', sub: 'Always the dark theme.' },
+const THEME_OPTIONS: { id: StoredTheme; labelKey: string; subKey: string }[] = [
+  { id: 'auto', labelKey: 'set.themeAuto', subKey: 'set.themeAutoSub' },
+  { id: 'light', labelKey: 'set.themeLight', subKey: 'set.themeLightSub' },
+  { id: 'dark', labelKey: 'set.themeDark', subKey: 'set.themeDarkSub' },
+  /* v1.7 (item 35): sepia was offered only in the standalone
+     /hifz/settings picker, not here — the theme the user actually
+     reaches from the reader. Same row pattern as the other three;
+     the stored value, pre-paint script and CSS already supported it. */
+  { id: 'sepia', labelKey: 'set.themeSepia', subKey: 'set.themeSepiaSub' },
 ];
 
 export function ThemeScreen({ onBack }: { onBack: () => void }) {
+  const t = useT();
   const [stored, setStored] = useState<StoredTheme>(() => getStoredTheme());
   useEffect(() => {
     const sync = () => setStored(getStoredTheme());
@@ -629,20 +1043,21 @@ export function ThemeScreen({ onBack }: { onBack: () => void }) {
     // translated UI; applyReaderTheme (no persist) dispatches the
     // reader event and arms the system listener for 'auto'. Both
     // write the same document key, so the two theme paths agree.
+    saveDisplayPrefs({ theme: 'original', before: t });
     setUiTheme(t);
     applyReaderTheme(t, false);
     setStored(t);
   };
   return (
-    <SubScreen title="Theme" onBack={onBack}>
+    <SubScreen title={t('set.theme')} onBack={onBack}>
       <div className="mt-2">
         <Card>
           {THEME_OPTIONS.map((o, i) => (
             <div key={o.id}>
               {i > 0 && <Divider />}
               <RadioRow
-                label={o.label}
-                sub={o.sub}
+                label={t(o.labelKey)}
+                sub={t(o.subKey)}
                 selected={stored === o.id}
                 onSelect={() => choose(o.id)}
                 testId={`settings-theme-${o.id}`}
@@ -650,10 +1065,13 @@ export function ThemeScreen({ onBack }: { onBack: () => void }) {
             </div>
           ))}
         </Card>
+        <div className="mt-3"><DisplayButton /></div>
         <Note>
           {getReaderTheme() === 'dark'
-            ? 'The reader is showing the dark theme right now.'
-            : 'The reader is showing the light theme right now.'}
+            ? t('set.themeNowDark')
+            : getReaderTheme() === 'sepia'
+              ? t('set.themeNowSepia')
+              : t('set.themeNowLight')}
         </Note>
       </div>
     </SubScreen>
@@ -676,10 +1094,11 @@ export function SoundEffectPicker({
   onChange: (id: SoundEffectId) => void;
   testIdPrefix: string;
 }) {
+  const t = useT();
   return (
     <div className="px-4 py-[14px]">
       <p className="text-[15px]" style={{ color: INK }}>
-        Sound effect
+        {t('set.soundEffect')}
       </p>
       <div className="mt-2 flex flex-col">
         {SOUND_EFFECTS.map((s, i) => (
@@ -695,10 +1114,10 @@ export function SoundEffectPicker({
               >
                 <span className="min-w-0 flex-1">
                   <span className="block text-[15px]" style={{ color: INK }}>
-                    {s.name}
+                    {t(s.nameKey)}
                   </span>
                   <span className="mt-0.5 block text-[12.5px] leading-snug" style={{ color: MUTED }}>
-                    {s.blurb}
+                    {t(s.blurbKey)}
                   </span>
                 </span>
                 {value === s.id && <IconCheck />}
@@ -706,12 +1125,12 @@ export function SoundEffectPicker({
               <button
                 type="button"
                 onClick={() => playSoundEffect(s.id)}
-                aria-label={`Preview ${s.name}`}
+                aria-label={t('set.previewNamed').replace('{name}', t(s.nameKey))}
                 data-testid={`${testIdPrefix}-preview-${s.id}`}
                 className="shrink-0 rounded-full border border-[#D1D5DB] px-3 py-1.5 text-[12px] font-bold"
                 style={{ color: INK }}
               >
-                Preview
+                {t('set.preview')}
               </button>
             </div>
           </div>
@@ -778,6 +1197,7 @@ export function MistakeFeedbackScreen({
   onBack: () => void;
   onOpenRecitation: () => void;
 }) {
+  const t = useT();
   const [prefs, setPrefs] = useState(loadSoundPrefs);
   const [detectMistakes, setDetectMistakes] = useState(() => {
     try {
@@ -802,34 +1222,34 @@ export function MistakeFeedbackScreen({
     saveSoundPrefs(p);
   };
   return (
-    <SubScreen title="Mistake Feedback" onBack={onBack}>
+    <SubScreen title={t('set.mistakeFeedback')} onBack={onBack}>
       {!detectMistakes && (
         <div className="mt-2 rounded-[12px] border border-[#FDE68A] bg-[#FFFBEB] px-4 py-3">
           <p className="text-[14px] font-bold" style={{ color: '#92400E' }}>
-            Mistake Detection Is Disabled
+            {t('set.mistakeDisabled')}
           </p>
           <p className="mt-1 text-[13px] leading-snug" style={{ color: '#92400E' }}>
-            Turn mistake detection back on to get sound and vibration when the coach flags a word.
+            {t('set.turnDetectionOn')}
           </p>
           <button
             type="button"
             onClick={onOpenRecitation}
             data-testid="settings-mistake-feedback-open-recitation"
-            className="mt-3 h-10 rounded-full bg-[#16A34A] px-5 text-[13px] font-bold text-white"
+            className="mt-3 h-10 rounded-full bg-[#15803D] px-5 text-[13px] font-bold text-white"
           >
-            Open Recitation Settings
+            {t('set.openRecitation')}
           </button>
         </div>
       )}
       <div className="mt-4">
         <p className="px-1.5 text-[13px] font-bold" style={{ color: INK }}>
-          Sound
+          {t('set.sound')}
         </p>
         <div className="mt-2">
           <Card>
             <ToggleRow
-              label="Play a sound"
-              sub="A short sound each time the coach flags a word you miss or say differently."
+              label={t('set.playSound')}
+              sub={t('set.mistakeSoundHint')}
               value={prefs.mistakeSound}
               onChange={(v) => patch({ mistakeSound: v })}
               testId="settings-mistake-sound"
@@ -847,13 +1267,13 @@ export function MistakeFeedbackScreen({
           </Card>
         </div>
         <p className="mt-4 px-1.5 text-[13px] font-bold" style={{ color: INK }}>
-          Haptic
+          {t('set.haptic')}
         </p>
         <div className="mt-2">
           <Card>
             <ToggleRow
-              label="Vibrate my device"
-              sub="A short vibration with the sound when a mistake is flagged. (Android only — iPhones ignore vibration from a web page.)"
+              label={t('set.vibrateDevice')}
+              sub={t('set.mistakeVibrateHint')}
               value={prefs.mistakeVibrate}
               onChange={(v) => patch({ mistakeVibrate: v })}
               testId="settings-mistake-vibrate"
@@ -866,34 +1286,34 @@ export function MistakeFeedbackScreen({
 }
 
 export function SessionStartStopScreen({ onBack }: { onBack: () => void }) {
+  const t = useT();
   const [prefs, setPrefs] = useState(loadSoundPrefs);
   const patch = (p: Partial<typeof prefs>) => {
     setPrefs((prev) => ({ ...prev, ...p }));
     saveSoundPrefs(p);
   };
   return (
-    <SubScreen title="Session Start & Stop" onBack={onBack}>
+    <SubScreen title={t('set.sessionStartStop')} onBack={onBack}>
       <div className="mt-2">
         <Card>
           <ToggleRow
-            label="Play a sound"
-            sub="A short sound when a recitation session starts and when it stops."
+            label={t('set.playSound')}
+            sub={t('set.sessionSoundHint')}
             value={prefs.sessionSound}
             onChange={(v) => patch({ sessionSound: v })}
             testId="settings-session-sound"
           />
           <Divider />
           <ToggleRow
-            label="Vibrate my device"
-            sub="A short vibration with the sound at the start and the end of a session. (Android only — iPhones ignore vibration from a web page.)"
+            label={t('set.vibrateDevice')}
+            sub={t('set.sessionVibrateHint')}
             value={prefs.sessionVibrate}
             onChange={(v) => patch({ sessionVibrate: v })}
             testId="settings-session-vibrate"
           />
         </Card>
         <Note>
-          A session is one mic take in the reader or the coach — from the moment you tap the mic
-          until you stop it.
+          {t('set.sessionNote')}
         </Note>
       </div>
     </SubScreen>
@@ -901,34 +1321,34 @@ export function SessionStartStopScreen({ onBack }: { onBack: () => void }) {
 }
 
 export function DroppedConnectionScreen({ onBack }: { onBack: () => void }) {
+  const t = useT();
   const [prefs, setPrefs] = useState(loadSoundPrefs);
   const patch = (p: Partial<typeof prefs>) => {
     setPrefs((prev) => ({ ...prev, ...p }));
     saveSoundPrefs(p);
   };
   return (
-    <SubScreen title="Dropped Connection" onBack={onBack}>
+    <SubScreen title={t('set.droppedConnection')} onBack={onBack}>
       <div className="mt-2">
         <Card>
           <ToggleRow
-            label="Play a sound"
-            sub="A low buzz when the connection drops while you’re reciting, so you know the coach may have lost its place."
+            label={t('set.playSound')}
+            sub={t('set.droppedSoundHint')}
             value={prefs.droppedSound}
             onChange={(v) => patch({ droppedSound: v })}
             testId="settings-dropped-sound"
           />
           <Divider />
           <ToggleRow
-            label="Vibrate my device"
-            sub="A double vibration with the sound when the connection drops. (Android only — iPhones ignore vibration from a web page.)"
+            label={t('set.vibrateDevice')}
+            sub={t('set.droppedVibrateHint')}
             value={prefs.droppedVibrate}
             onChange={(v) => patch({ droppedVibrate: v })}
             testId="settings-dropped-vibrate"
           />
         </Card>
         <Note>
-          The recitation coach runs on the device, so a dropped connection doesn’t stop the
-          listening itself — this is only a heads-up that the network went away mid-take.
+          {t('set.droppedNote')}
         </Note>
       </div>
     </SubScreen>
@@ -936,6 +1356,7 @@ export function DroppedConnectionScreen({ onBack }: { onBack: () => void }) {
 }
 
 export function TestingModeScreen({ onBack }: { onBack: () => void }) {
+  const t = useT();
   const [prefs, setPrefs] = useState(loadSoundPrefs);
   const patch = (p: Partial<typeof prefs>) => {
     setPrefs((prev) => ({ ...prev, ...p }));
@@ -949,10 +1370,10 @@ export function TestingModeScreen({ onBack }: { onBack: () => void }) {
     setTestSettings(saveTestSettings(p));
   };
   return (
-    <SubScreen title="Testing Mode" onBack={onBack}>
+    <SubScreen title={t('set.testingModeRow')} onBack={onBack}>
       <div className="mt-2">
         <p className="px-1.5 text-[13px] font-bold" style={{ color: INK }}>
-          Questions
+          {t('set.questions')}
         </p>
         <div className="mt-2">
           <Card>
@@ -960,13 +1381,13 @@ export function TestingModeScreen({ onBack }: { onBack: () => void }) {
               <div key={n}>
                 {i > 0 && <Divider />}
                 <RadioRow
-                  label={`${n} questions`}
+                  label={t('test.questionsCount').replace('{n}', String(n))}
                   sub={
                     n === 5
-                      ? 'A quick check of what you know.'
+                      ? t('set.testQuick')
                       : n === 10
-                        ? 'A steady test of your range.'
-                        : 'A full test of your range.'
+                        ? t('set.testSteady')
+                        : t('set.testFull')
                   }
                   selected={testSettings.questionCount === n}
                   onSelect={() => patchTest({ questionCount: n })}
@@ -977,7 +1398,7 @@ export function TestingModeScreen({ onBack }: { onBack: () => void }) {
           </Card>
         </div>
         <p className="mt-4 px-1.5 text-[13px] font-bold" style={{ color: INK }}>
-          Question length
+          {t('set.questionLength')}
         </p>
         <div className="mt-2">
           <Card>
@@ -985,13 +1406,13 @@ export function TestingModeScreen({ onBack }: { onBack: () => void }) {
               <div key={l}>
                 {i > 0 && <Divider />}
                 <RadioRow
-                  label={`${l === 'short' ? 'Short' : l === 'medium' ? 'Medium' : 'Long'} — ${TEST_LINE_PRESETS[l]} lines`}
+                  label={t('set.lengthLabel').replace('{len}', t(l === 'short' ? 'set.lengthShort' : l === 'medium' ? 'set.lengthMedium' : 'set.lengthLong')).replace('{n}', String(TEST_LINE_PRESETS[l]))}
                   sub={
                     l === 'short'
-                      ? 'About 1 ayah per question.'
+                      ? t('set.aboutAyah1')
                       : l === 'medium'
-                        ? 'About 3 ayahs per question.'
-                        : 'About 7 ayahs per question.'
+                        ? t('set.aboutAyah3')
+                        : t('set.aboutAyah7')
                   }
                   selected={testSettings.questionLines === TEST_LINE_PRESETS[l]}
                   onSelect={() => patchTest({ questionLines: TEST_LINE_PRESETS[l] })}
@@ -1003,13 +1424,12 @@ export function TestingModeScreen({ onBack }: { onBack: () => void }) {
             <div className="flex items-center gap-3 px-4 py-[14px]">
               <span className="min-w-0 flex-1">
                 <span className="block text-[15px]" style={{ color: INK }}>
-                  Exact length
+                  {t('set.exactLength')}
                 </span>
                 <span className="mt-0.5 block text-[12.5px] leading-snug" style={{ color: MUTED }}>
-                  {testSettings.questionLines}{' '}
-                  {testSettings.questionLines === 1 ? 'line' : 'lines'} — about{' '}
-                  {ayahsForLines(testSettings.questionLines)}{' '}
-                  {ayahsForLines(testSettings.questionLines) === 1 ? 'ayah' : 'ayahs'} per question.
+                  {t('set.exactLengthNote')
+                    .replace('{lines}', testSettings.questionLines === 1 ? t('common.lineOne') : t('common.linesN').replace('{n}', String(testSettings.questionLines)))
+                    .replace('{ayahs}', ayahsForLines(testSettings.questionLines) === 1 ? t('common.ayahOne') : t('common.ayahsN').replace('{n}', String(ayahsForLines(testSettings.questionLines))))}
                 </span>
               </span>
               <input
@@ -1022,16 +1442,16 @@ export function TestingModeScreen({ onBack }: { onBack: () => void }) {
                     questionLines: Math.min(15, Math.max(1, Number(e.target.value) || 1)),
                   })
                 }
-                aria-label="Question length in lines"
+                aria-label={t('set.questionLengthAria')}
                 data-testid="settings-test-lines-slider"
                 className="w-28 shrink-0"
-                style={{ accentColor: '#16A34A' }}
+                style={{ accentColor: '#15803D' }}
               />
             </div>
           </Card>
         </div>
         <p className="mt-4 px-1.5 text-[13px] font-bold" style={{ color: INK }}>
-          Time limit
+          {t('set.timeLimit')}
         </p>
         <div className="mt-2">
           <Card>
@@ -1039,11 +1459,11 @@ export function TestingModeScreen({ onBack }: { onBack: () => void }) {
               <div key={m}>
                 {i > 0 && <Divider />}
                 <RadioRow
-                  label={m === 0 ? 'No time limit' : `${m} minutes`}
+                  label={m === 0 ? t('set.noTimeLimit') : `${m} ${t('common.minutes')}`}
                   sub={
                     m === 0
-                      ? 'The test runs until you finish all the questions.'
-                      : 'The test ends when the time runs out.'
+                      ? t('set.testRunsUntil')
+                      : t('set.testEndsTime')
                   }
                   selected={testSettings.timeLimitMinutes === m}
                   onSelect={() => patchTest({ timeLimitMinutes: m })}
@@ -1054,17 +1474,16 @@ export function TestingModeScreen({ onBack }: { onBack: () => void }) {
           </Card>
         </div>
         <Note>
-          These are remembered for your next test. Changing them here — or on the test page —
-          keeps both in step.
+          {t('set.testRememberedNote')}
         </Note>
         <p className="mt-4 px-1.5 text-[13px] font-bold" style={{ color: INK }}>
-          Sound
+          {t('set.sound')}
         </p>
         <div className="mt-2">
           <Card>
             <ToggleRow
-              label="Play a sound"
-              sub="A short sound each time you finish a question in a test."
+              label={t('set.playSound')}
+              sub={t('set.testSoundSub')}
               value={prefs.testSound}
               onChange={(v) => patch({ testSound: v })}
               testId="settings-test-sound"
@@ -1082,13 +1501,13 @@ export function TestingModeScreen({ onBack }: { onBack: () => void }) {
           </Card>
         </div>
         <p className="mt-4 px-1.5 text-[13px] font-bold" style={{ color: INK }}>
-          Haptic
+          {t('set.haptic')}
         </p>
         <div className="mt-2">
           <Card>
             <ToggleRow
-              label="Vibrate my device"
-              sub="A short vibration with the sound when a question is finished. (Android only — iPhones ignore vibration from a web page.)"
+              label={t('set.vibrateDevice')}
+              sub={t('set.testVibrateSub')}
               value={prefs.testVibrate}
               onChange={(v) => patch({ testVibrate: v })}
               testId="settings-test-vibrate"
@@ -1096,8 +1515,7 @@ export function TestingModeScreen({ onBack }: { onBack: () => void }) {
           </Card>
         </div>
         <Note>
-          Start a test from the Testing Mode card at the top of Settings, or the Practice tab in
-          the dashboard.
+          {t('set.startTestNote')}
         </Note>
       </div>
     </SubScreen>
@@ -1124,20 +1542,21 @@ function CatalogueGroup({
   onToggle: () => void;
   children: ReactNode;
 }) {
+  const t = useT();
   return (
     <div>
       <button
         type="button"
         onClick={onToggle}
         aria-expanded={expanded}
-        className="flex w-full items-center gap-3 px-4 py-[14px] text-left"
+        className="flex min-h-12 w-full items-center gap-3 px-4 py-[14px] text-start focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#15803D]"
       >
         <span className="min-w-0 flex-1">
           <span className="block text-[15px]" style={{ color: INK }}>
             {lang}
           </span>
           <span className="mt-0.5 block text-[12.5px] leading-snug" style={{ color: MUTED }}>
-            {count} {count === 1 ? noun : `${noun}s`}
+            {tPlural(noun === 'translation' ? 'set.translationCount' : 'set.tafsirCount', count)}
           </span>
         </span>
         <span
@@ -1162,10 +1581,14 @@ export function TranslationsScreen({
   translationId: number;
   onSelectTranslation: (id: number) => void;
 }) {
+  const t = useT();
+  const uiLocale = useUiLocale();
   const groups = useMemo(() => groupByLanguage(TRANSLATIONS), []);
   const langCount = useMemo(() => new Set(TRANSLATIONS.map((t) => t.lang)).size, []);
   const currentLang = TRANSLATIONS.find((t) => t.id === translationId)?.lang ?? 'English';
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set([currentLang]));
+  // v1.24: app-only wording — translation text needs a connection
+  // each time a surah opens (no website service-worker cache here).
   const toggleGroup = (lang: string) => {
     setExpanded((prev) => {
       const next = new Set(prev);
@@ -1175,38 +1598,36 @@ export function TranslationsScreen({
     });
   };
   return (
-    <SubScreen title="Translations" onBack={onBack}>
+    <SubScreen title={t('set.translationsRow')} onBack={onBack}>
       <p className="mt-2 px-1.5 text-[13px] font-bold" style={{ color: INK }}>
-        Downloaded
+        {t('set.selected')}
       </p>
       <div className="mt-2">
         <Card>
-          <RadioRow
+          <SummaryRow
             label={translationName(translationId)}
-            sub="The translation the reader shows in Translation mode."
-            selected
-            onSelect={() => {}}
+            sub={t('set.translationSub')}
             testId={`settings-translation-${translationId}`}
           />
         </Card>
       </div>
       <p className="mt-4 px-1.5 text-[13px] font-bold" style={{ color: INK }}>
-        Available Downloads
+        {t('set.available')}
       </p>
       <div className="mt-2">
         <Card>
           {groups.map((g, gi) => (
             <div key={g.lang}>
-              {gi > 0 && <div className="ml-12 mr-4 border-t border-[#EFEFEF]" />}
+              {gi > 0 && <div className="ms-12 me-4 border-t border-[#EFEFEF]" />}
               <CatalogueGroup
-                lang={g.lang}
+                lang={localizedCatalogueLang(g.lang, localeTag(uiLocale))}
                 count={g.items.length}
                 noun="translation"
                 expanded={expanded.has(g.lang)}
                 onToggle={() => toggleGroup(g.lang)}
               >
                 {g.items.map((t) => (
-                  <div key={t.id} className="pl-4">
+                  <div key={t.id} className="ps-4">
                     <RadioRow
                       label={t.name}
                       selected={translationId === t.id}
@@ -1220,11 +1641,7 @@ export function TranslationsScreen({
           ))}
         </Card>
         <Note>
-          {TRANSLATIONS.length} translations in {langCount} languages — every translation
-          Quran.com offers for this app, plus Dr. Mustafa Khattab (The Clear Quran), which comes
-          from the open quran-api dataset. Tapping one makes it the reader’s translation at once;
-          the first time you open a surah with it, the text is saved on the device for a week, so
-          it still reads offline.
+          {t('set.translationsNote').replace('{n}', String(TRANSLATIONS.length)).replace('{langs}', String(langCount))}
         </Note>
       </div>
     </SubScreen>
@@ -1240,6 +1657,8 @@ export function TafsirScreen({
   tafsirId: number;
   onSelectTafsir: (id: number) => void;
 }) {
+  const t = useT();
+  const uiLocale = useUiLocale();
   const groups = useMemo(() => groupByLanguage(TAFSIRS), []);
   const langCount = useMemo(() => new Set(TAFSIRS.map((t) => t.lang)).size, []);
   const currentLang = TAFSIRS.find((t) => t.id === tafsirId)?.lang ?? 'English';
@@ -1253,38 +1672,36 @@ export function TafsirScreen({
     });
   };
   return (
-    <SubScreen title="Tafsir" onBack={onBack}>
+    <SubScreen title={t('set.tafsirRow')} onBack={onBack}>
       <p className="mt-2 px-1.5 text-[13px] font-bold" style={{ color: INK }}>
-        Downloaded
+        {t('set.selected')}
       </p>
       <div className="mt-2">
         <Card>
-          <RadioRow
+          <SummaryRow
             label={tafsirName(tafsirId)}
-            sub="The tafsir the reader shows for a verse."
-            selected
-            onSelect={() => {}}
+            sub={t('set.tafsirSub')}
             testId={`settings-tafsir-${tafsirId}`}
           />
         </Card>
       </div>
       <p className="mt-4 px-1.5 text-[13px] font-bold" style={{ color: INK }}>
-        Available Downloads
+        {t('set.available')}
       </p>
       <div className="mt-2">
         <Card>
           {groups.map((g, gi) => (
             <div key={g.lang}>
-              {gi > 0 && <div className="ml-12 mr-4 border-t border-[#EFEFEF]" />}
+              {gi > 0 && <div className="ms-12 me-4 border-t border-[#EFEFEF]" />}
               <CatalogueGroup
-                lang={g.lang}
+                lang={localizedCatalogueLang(g.lang, localeTag(uiLocale))}
                 count={g.items.length}
                 noun="tafsir"
                 expanded={expanded.has(g.lang)}
                 onToggle={() => toggleGroup(g.lang)}
               >
                 {g.items.map((t) => (
-                  <div key={t.id} className="pl-4">
+                  <div key={t.id} className="ps-4">
                     <RadioRow
                       label={t.name}
                       selected={tafsirId === t.id}
@@ -1298,9 +1715,7 @@ export function TafsirScreen({
           ))}
         </Card>
         <Note>
-          {TAFSIRS.length} tafsirs in {langCount} languages — every tafsir Quran.com offers for
-          this app. Tapping one makes it the reader’s tafsir: tap any ayah number in the reader
-          to read its tafsir, or open Tafsir view on a surah page.
+          {t('set.tafsirsNote').replace('{n}', String(TAFSIRS.length)).replace('{langs}', String(langCount))}
         </Note>
       </div>
     </SubScreen>
@@ -1312,6 +1727,7 @@ export function TafsirScreen({
 /* ---------------------------------------------------------------- */
 
 export function RemindersScreen({ onBack }: { onBack: () => void }) {
+  const t = useT();
   const [enabled, setEnabled] = useState(() => {
     try {
       return loadSettings().streakReminder === true;
@@ -1321,7 +1737,8 @@ export function RemindersScreen({ onBack }: { onBack: () => void }) {
   });
   const [time, setTime] = useState(() => {
     try {
-      return loadSettings().streakReminderTime ?? '19:00';
+      const stored = loadSettings().streakReminderTime;
+      return isValidReminderTime(stored) ? stored : '19:00';
     } catch {
       return '19:00';
     }
@@ -1348,23 +1765,27 @@ export function RemindersScreen({ onBack }: { onBack: () => void }) {
         const p = await Notification.requestPermission();
         setPermission(p);
       } catch {
-        /* permission prompt unavailable */
+        // Permission prompt failed: surface the localized denied
+        // note below instead of an unhandled rejection.
+        setPermission('denied');
       }
     }
     setEnabled(v);
     save(v, time);
   };
   const changeTime = (v: string) => {
+    // HH:MM validation (v1.28): an invalid/partial time is never saved.
+    if (!isValidReminderTime(v)) return;
     setTime(v);
     save(enabled, v);
   };
   return (
-    <SubScreen title="Reminders" onBack={onBack}>
+    <SubScreen title={t('set.reminders')} onBack={onBack}>
       <div className="mt-2">
         <Card>
           <ToggleRow
-            label="Streak Reminder"
-            sub="One reminder a day at your chosen time, only on days you haven’t practised yet."
+            label={t('set.streakReminder')}
+            sub={t('set.streakReminderSub')}
             value={enabled}
             onChange={(v) => void toggle(v)}
             testId="settings-streak-reminder"
@@ -1374,15 +1795,15 @@ export function RemindersScreen({ onBack }: { onBack: () => void }) {
               <Divider />
               <div className="flex w-full items-center gap-3 px-4 py-[14px]">
                 <span className="min-w-0 flex-1 text-[15px]" style={{ color: INK }}>
-                  Remind me at
+                  {t('set.remindMeAt')}
                 </span>
                 <input
                   type="time"
                   value={time}
                   onChange={(e) => changeTime(e.target.value)}
-                  aria-label="Streak reminder time"
+                  aria-label={t('set.streakReminderTime')}
                   data-testid="settings-streak-reminder-time"
-                  className="shrink-0 rounded-lg border border-[#D1D5DB] bg-white px-2 py-1.5 text-[14px] outline-none"
+                  className="min-h-12 shrink-0 rounded-lg border border-[#D1D5DB] bg-white px-2 py-1.5 text-[14px] outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
                   style={{ color: INK }}
                 />
               </div>
@@ -1391,20 +1812,17 @@ export function RemindersScreen({ onBack }: { onBack: () => void }) {
         </Card>
         {enabled && permission === 'denied' && (
           <Note>
-            Notifications are blocked for this site, so the reminder can’t reach you. Allow them
-            in your browser’s site settings and it will work.
+            {t('set.notifBlockedNote')}
           </Note>
         )}
         {enabled && permission !== 'denied' && (
           <Note>
-            The reminder works while the app is open — the app can’t wake itself in the
-            background, so keep a tab open around that time.
+            {t('set.reminderOpenNote')}
           </Note>
         )}
         {!enabled && (
           <Note>
-            Per-goal reminders live on the Goals page, next to each goal. This one is for your
-            streak: a daily nudge to practise, so the streak never slips quietly.
+            {t('set.perGoalReminderNote')}
           </Note>
         )}
       </div>
@@ -1451,15 +1869,22 @@ export function MushafLayoutScreen({
   onBack,
   layoutMode,
   onSelectLayout,
+  pageFlow,
+  onSelectPageFlow,
   onOpenMushafType,
   page,
   pageVerses,
   script,
   tajweedOn,
+  linesPerPage,
+  onSelectLines,
+  translationId,
 }: {
   onBack: () => void;
   layoutMode: ReaderLayoutMode;
   onSelectLayout: (m: ReaderLayoutMode) => void;
+  pageFlow?: PageFlow;
+  onSelectPageFlow?: (f: PageFlow) => void;
   /** Opens the Mushaf Type screen (fourth refinement) on top of this
    *  screen — back returns here, then to Settings. */
   onOpenMushafType: () => void;
@@ -1468,38 +1893,44 @@ export function MushafLayoutScreen({
   pageVerses: MushafVerse[] | null;
   script: QuranScript;
   tajweedOn: boolean;
+  /** Lines per page (Settings only, v1.14): 13/15/16, default 15. */
+  linesPerPage?: MushafLinesPerPage;
+  onSelectLines?: (lines: MushafLinesPerPage) => void;
+  /** Selected translator (v1.28): the Translation option subtitle
+   *  names the actual pick, never a hard-coded Khattab. */
+  translationId?: number;
 }) {
+  const t = useT();
   const options: {
     id: ReaderLayoutMode;
     title: string;
     sub: string;
     icon: () => React.ReactNode;
   }[] = [
-    { id: 'text', title: 'Quran Text', sub: 'Resizable Quran Text', icon: IconDocLines },
+    { id: 'text', title: t('set.mushafPageOpt'), sub: t('set.mushafPageOptSub'), icon: IconDocLines },
     {
       id: 'translation',
-      title: 'Translation / Transliteration',
-      sub: 'Dr. Mustafa Khattab, The Clear Quran',
+      title: t('set.translationOpt'),
+      sub: translationName(translationId ?? DEFAULT_TRANSLATION_ID),
       icon: IconTranslate,
     },
   ];
   return (
-    <SubScreen title="Mushaf Layout" onBack={onBack}>
+    <SubScreen title={t('set.mushafLayoutRow')} onBack={onBack}>
       {/* "Switch Reading Layout" banner (our own words). */}
       <div className="mt-2 rounded-[12px] border border-[#E5E7EB] bg-white px-4 py-3 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
         <p className="text-[14px] font-bold" style={{ color: INK }}>
-          Switch Reading Layout
+          {t('set.switchLayout')}
         </p>
         <p className="mt-1 text-[13px] leading-snug" style={{ color: MUTED }}>
-          Read the Quran as flowing text you can resize, or with the translation under each verse.
-          The choice applies to the reader at once.
+          {t('set.switchLayoutNote')}
         </p>
       </div>
 
       <p className="mt-4 px-1 text-[13px] font-bold uppercase tracking-wide" style={{ color: INK }}>
-        Reading Layout
+        {t('set.readingLayout')}
       </p>
-      <div className="mt-2 space-y-3" role="radiogroup" aria-label="Reading layout">
+      <div className="mt-2 space-y-3" role="radiogroup" aria-label={t('set.readingLayout')}>
         {options.map((opt) => {
           const selected = layoutMode === opt.id;
           const Icon = opt.icon;
@@ -1511,17 +1942,17 @@ export function MushafLayoutScreen({
               aria-checked={selected}
               data-testid={`settings-layout-${opt.id}`}
               onClick={() => onSelectLayout(opt.id)}
-              className="flex w-full items-center gap-3 rounded-[12px] bg-white px-4 py-3.5 text-left"
+              className="flex min-h-12 w-full items-center gap-3 rounded-[12px] bg-white px-4 py-3.5 text-start focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
               style={{
                 border: selected ? '2px solid var(--reader-ink)' : '1px solid var(--reader-hairline)',
               }}
             >
               <Icon />
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-[17px] font-semibold leading-tight" style={{ color: INK }}>
+                <span className="settings-overflow-wrap block text-[17px] font-semibold leading-tight" style={{ color: INK }}>
                   {opt.title}
                 </span>
-                <span className="block truncate text-[14px] leading-snug" style={{ color: MUTED }}>
+                <span className="settings-overflow-wrap block text-[14px] leading-snug" style={{ color: MUTED }}>
                   {opt.sub}
                 </span>
               </span>
@@ -1537,44 +1968,116 @@ export function MushafLayoutScreen({
         })}
       </div>
 
+      {/* PAGE FLOW (v1.19): continuous scroll is the default;
+          one page at a time is a selectable option, never
+          auto-selected, no badge. Applies to the Mushaf Page
+          layout; Translation always scrolls. */}
+      <p className="mt-4 px-1 text-[13px] font-bold uppercase tracking-wide" style={{ color: INK }}>
+        {t('set.pageFlow')}
+      </p>
+      <div className="mt-2">
+        <Card>
+          <RadioRow
+            label={t('set.continuousScroll')}
+            sub={t('set.continuousScrollSub')}
+            selected={(pageFlow ?? readPageFlow()) === 'continuous'}
+            onSelect={() => {
+              if (onSelectPageFlow) onSelectPageFlow('continuous');
+              else writePageFlow('continuous');
+            }}
+            testId="settings-page-flow-continuous"
+          />
+          <Divider />
+          <RadioRow
+            label={t('set.onePageAtTime')}
+            sub={t('set.onePageAtTimeSub')}
+            selected={(pageFlow ?? readPageFlow()) === 'page'}
+            onSelect={() => {
+              if (onSelectPageFlow) onSelectPageFlow('page');
+              else writePageFlow('page');
+            }}
+            testId="settings-page-flow-page"
+          />
+        </Card>
+      </div>
+
       {/* MUSHAF LAYOUT AND FONT — opens the Mushaf Type screen. */}
       <div className="mt-4">
         <Card>
           <ChevronRow
-            label="Mushaf Layout and Font"
-            sub="Choose the different Mushaf you wish to use."
+            label={t('set.mushafLayoutFont')}
+            sub={t('set.chooseMushafSub')}
             onClick={onOpenMushafType}
           />
         </Card>
       </div>
 
-      {/* Preview — the REAL page the reader is on, rendered by the
-          same MushafPageFrame the reader uses (same 15 lines,
-          medallions, tajweed colours). Not a picture of a page. */}
+      {/* LINES PER PAGE (v1.14, Settings only): 13/15/16 complete
+          printed pages. 15 is the default for every script; 13 and
+          16 are the real Indo-Pak prints — Madani is a real 15-line
+          print only, so picking 13/16 opens the Indo-Pak mushaf.
+          The open mushaf changes at once (same ayah). */}
       <p className="mt-4 px-1 text-[13px] font-bold uppercase tracking-wide" style={{ color: INK }}>
-        Preview
+        {t('set.linesPerPage')}
+      </p>
+      <div className="mt-2 flex gap-2" role="radiogroup" aria-label={t('set.linesPerPage')}>
+        {([13, 15, 16] as MushafLinesPerPage[]).map((n) => {
+          const selected = (linesPerPage ?? 15) === n;
+          return (
+            <button
+              key={n}
+              type="button"
+              role="radio"
+              aria-checked={selected}
+              data-testid={`settings-lines-${n}`}
+              onClick={() => onSelectLines?.(n)}
+              className="min-h-12 flex-1 rounded-[12px] px-3 py-2.5 text-[15px] font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
+              style={{
+                color: selected ? '#FFFFFF' : INK,
+                backgroundColor: selected ? 'var(--reader-ink)' : '#FFFFFF',
+                border: selected ? '2px solid var(--reader-ink)' : '1px solid var(--reader-hairline)',
+              }}
+            >
+              {t('set.linesCount').replace('{n}', String(n))}
+            </button>
+          );
+        })}
+      </div>
+      <p className="mt-2 px-1 text-[13px] leading-snug" style={{ color: MUTED }}>
+        {t('set.linesNote')}
+      </p>
+
+      {/* Preview — the REAL page the reader is on, rendered by the
+          same fixed-layout engine the reader uses and scaled as a
+          whole to the card (v1.15: never unscaled, so lines cannot
+          wrap at phone width). Not a picture of a page. */}
+      <p className="mt-4 px-1 text-[13px] font-bold uppercase tracking-wide" style={{ color: INK }}>
+        {t('set.preview')}
       </p>
       <p className="mt-1 px-1 text-[13px] leading-snug" style={{ color: MUTED }}>
-        Page {page}, as the reader shows it.
+        {t('set.previewPageNote').replace('{page}', String(page))}
       </p>
       <div className="mt-2 overflow-hidden rounded-[12px] border border-[#E5E7EB] bg-white shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
         {pageVerses && pageVerses.length > 0 ? (
-          <div className="px-2 py-3">
-            <MushafPageFrame
-              page={page}
-              verses={pageVerses}
-              script={script}
-              compactText={false}
-              hidden={false}
-              revealed={0}
-              frequentMistakes={EMPTY_SET}
-              mistakeMarkingOn={false}
-              tajweedOn={tajweedOn}
-            />
+          <div className="px-2 py-3" data-settings-mushaf-preview>
+            <ScaledFixedPage spec={mushafDesignSpecFor(script, linesPerPage ?? 15)}>
+              <MushafPageFrame
+                page={page}
+                verses={pageVerses}
+                script={script}
+                linesPerPage={linesPerPage ?? 15}
+                compactText={false}
+                hidden={false}
+                revealed={0}
+                frequentMistakes={EMPTY_SET}
+                mistakeMarkingOn={false}
+                tajweedOn={tajweedOn}
+              />
+            </ScaledFixedPage>
           </div>
         ) : (
           <p className="px-4 py-6 text-[14px]" style={{ color: MUTED }}>
-            Loading the page preview…
+            {t('set.loadingPreview')}
           </p>
         )}
       </div>
@@ -1593,6 +2096,57 @@ function formatBytes(n: number): string {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+/** "Download over" radio + current connection (v1.18), shared
+ *  store with the offline packs screen. */
+export function DownloadOverControl() {
+  const t = useT();
+  const [value, setValue] = useState<DownloadOver>('wifi');
+  const [label, setLabel] = useState<string | null>(null);
+  useEffect(() => {
+    setValue(readDownloadOver());
+    void getNetworkStatus().then((s) => setLabel(t(networkStatusLabelKey(s)))).catch(() => {});
+    // v1.24: keep the status label live (Wi-Fi <-> mobile changes
+    // while this screen is open), with cleanup on unmount.
+    return subscribeNetworkChanges((s) => setLabel(t(networkStatusLabelKey(s))));
+  }, [t]);
+  const choose = (v: DownloadOver) => {
+    setValue(v);
+    writeDownloadOver(v);
+  };
+  return (
+    <div>
+      <Card>
+        <div className="flex w-full flex-col gap-1 px-4 py-[14px]">
+          <span className="text-[15px] font-semibold" style={{ color: INK }}>
+            {t('dl.downloadOver')}
+          </span>
+          {label && (
+            <span className="text-[13px]" style={{ color: MUTED }} data-network-status>
+              {label}
+            </span>
+          )}
+        </div>
+        <Divider />
+        <RadioRow
+          label={t('dl.wifiOnly')}
+          sub={t('dl.wifiOnlySub')}
+          selected={value === 'wifi'}
+          onSelect={() => choose('wifi')}
+          testId="download-over-wifi"
+        />
+        <Divider />
+        <RadioRow
+          label={t('dl.wifiOrMobile')}
+          sub={t('dl.wifiOrMobileSub')}
+          selected={value === 'any'}
+          onSelect={() => choose('any')}
+          testId="download-over-any"
+        />
+      </Card>
+    </div>
+  );
+}
+
 export function DataUsageScreen({
   onBack,
   saveAudio,
@@ -1602,6 +2156,7 @@ export function DataUsageScreen({
   saveAudio: boolean;
   onToggleSaveAudio: (v: boolean) => void;
 }) {
+  const t = useT();
   const [numbers, setNumbers] = useState<null | {
     usage: number;
     quota: number;
@@ -1648,49 +2203,55 @@ export function DataUsageScreen({
     };
   }, []);
   return (
-    <SubScreen title="Data Usage" onBack={onBack}>
+    <SubScreen title={t('set.dataUsage')} onBack={onBack}>
       <div className="mt-2">
         <Card>
           <ToggleRow
-            label="Save audio data"
-            sub="Keep a recording of each recitation session on this device, so you can listen back to it later."
+            label={t('set.saveAudio')}
+            sub={t('set.saveAudioSub')}
             value={saveAudio}
             onChange={onToggleSaveAudio}
             testId="settings-save-audio"
           />
         </Card>
+        <div className="mt-4">
+          <DownloadOverControl />
+        </div>
+        <div className="mt-4 flex flex-col gap-2">
+          <a href="/hifz/settings/data#vault" className="ili-vault-link" data-testid="settings-vault-link">{t('studio.vault')} · {t('studio.vaultPassword')} ›</a>
+          <a href="/hifz/settings/data" className="ili-vault-link">{t('set.yourData')} ›</a>
+        </div>
         <Note>
-          Your recordings are kept on this device only — they are never uploaded anywhere. With
-          this off, the coach stops saving new recordings; the ones already saved stay until you
-          delete them.
+          {t('set.recordingsDeviceNote')}
         </Note>
         {/* No "Allow AI training" row: the coach runs entirely on this
             device and we never upload audio or train on it, so a
             toggle for it would be a fake control. */}
         <p className="mt-4 px-1 text-[13px] font-bold uppercase tracking-wide" style={{ color: INK }}>
-          On this device
+          {t('set.onThisDevice')}
         </p>
         <div className="mt-2">
           <Card>
             {numbers === null ? (
               <p className="px-4 py-4 text-[14px]" style={{ color: MUTED }}>
-                Measuring…
+                {t('set.measuring')}
               </p>
             ) : (
               <>
                 <div className="flex items-center justify-between gap-3 px-4 py-3">
                   <span className="text-[14px]" style={{ color: INK }}>
-                    Browser storage used
+                    {t('set.storageUsed')}
                   </span>
                   <span className="shrink-0 text-[14px] font-semibold" style={{ color: INK }}>
-                    {formatBytes(numbers.usage)}
-                    {numbers.quota > 0 ? ` of ${formatBytes(numbers.quota)}` : ''}
+                    {numbers.quota > 0
+                      ? t('set.ofBytes').replace('{used}', formatBytes(numbers.usage)).replace('{quota}', formatBytes(numbers.quota))
+                      : formatBytes(numbers.usage)}
                   </span>
                 </div>
                 <Divider />
                 <div className="flex items-center justify-between gap-3 px-4 py-3">
                   <span className="text-[14px]" style={{ color: INK }}>
-                    Saved settings, goals &amp; sessions
+                    {t('set.savedData')}
                   </span>
                   <span className="shrink-0 text-[14px] font-semibold" style={{ color: INK }}>
                     {formatBytes(numbers.lsBytes)}
@@ -1699,12 +2260,12 @@ export function DataUsageScreen({
                 <Divider />
                 <div className="flex items-center justify-between gap-3 px-4 py-3">
                   <span className="text-[14px]" style={{ color: INK }}>
-                    Session recordings
+                    {t('set.sessionRecordings')}
                   </span>
                   <span className="shrink-0 text-[14px] font-semibold" style={{ color: INK }}>
                     {numbers.audioCount === 0
-                      ? 'None saved'
-                      : `${numbers.audioCount} recording${numbers.audioCount === 1 ? '' : 's'} · ${formatBytes(numbers.audioBytes)}`}
+                      ? t('set.noneSaved')
+                      : `${t('set.recordingsN').replace('{n}', String(numbers.audioCount))} · ${formatBytes(numbers.audioBytes)}`}
                   </span>
                 </div>
               </>
@@ -1721,23 +2282,28 @@ export function DataUsageScreen({
 /* ---------------------------------------------------------------- */
 
 export function DeleteAudioScreen({ onBack }: { onBack: () => void }) {
+  const t = useT();
   const [audioCount, setAudioCount] = useState<number | null>(null);
+  const [countFailed, setCountFailed] = useState(false);
+  const [deleteFailed, setDeleteFailed] = useState(false);
   const [armed, setArmed] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleted, setDeleted] = useState(false);
-  // How many recordings the delete will remove (real count).
+  // How many recordings the delete will remove — count() only,
+  // no blob loading (v1.28 adoption 5). A failed count is an
+  // honest error with retry, never a guessed 0.
+  const recount = async () => {
+    setCountFailed(false);
+    try {
+      setAudioCount(await countSessionAudio());
+    } catch {
+      setAudioCount(null);
+      setCountFailed(true);
+    }
+  };
   useEffect(() => {
-    let alive = true;
-    void listSessionAudios()
-      .then((entries) => {
-        if (alive) setAudioCount(entries.length);
-      })
-      .catch(() => {
-        if (alive) setAudioCount(0);
-      });
-    return () => {
-      alive = false;
-    };
+    void recount();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   // The arm expires after 4 s so an accidental first tap cannot
   // delete anything later.
@@ -1747,109 +2313,129 @@ export function DeleteAudioScreen({ onBack }: { onBack: () => void }) {
     return () => window.clearTimeout(t);
   }, [armed]);
   const handleContinue = async () => {
+    if (deleting || audioCount === null || audioCount === 0) return;
     if (!armed) {
       setArmed(true);
       return;
     }
     setDeleting(true);
+    setDeleteFailed(false);
     try {
-      // AUDIO ONLY: clears the session-audio store (the recordings).
-      // Goals, sessions, bookmarks, memorised ayahs and settings are
-      // not touched — this deliberately narrows the old Phase 7
-      // behaviour, which wiped all of localStorage as well.
+      // AUDIO ONLY, verified: deleteAllSessionAudio clears and
+      // counts in one transaction and throws unless count == 0.
+      // Goals, sessions, bookmarks, memorised ayahs and settings
+      // are not touched.
       await deleteAllSessionAudio();
+      setDeleted(true);
     } catch {
-      /* delete failure is never fatal — still show the result */
+      // Honest failure: error + recount, never false success.
+      setDeleteFailed(true);
+      setArmed(false);
+      void recount();
+    } finally {
+      setDeleting(false);
     }
-    setDeleting(false);
-    setDeleted(true);
   };
   if (deleted) {
     return (
-      <SubScreen title="Delete All Audio Data" onBack={onBack}>
+      <SubScreen title={t('set.deleteAudioRow')} onBack={onBack}>
         <div className="mt-2 rounded-[12px] border border-[#E5E7EB] bg-white px-4 py-5 text-center shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
           <p className="text-[16px] font-bold" style={{ color: INK }}>
-            All session audio deleted
+            {t('set.audioDeleted')}
           </p>
           <p className="mx-auto mt-1 max-w-[280px] text-[13px] leading-snug" style={{ color: MUTED }}>
-            Your recordings are gone from this device. Your goals, sessions, bookmarks, memorised
-            ayahs and settings are untouched.
+            {t('set.audioDeletedNote')}
           </p>
           <button
             type="button"
             onClick={onBack}
-            className="mt-4 h-11 w-full rounded-full text-[15px] font-bold text-white"
-            style={{ backgroundColor: '#16A34A' }}
+            className="mt-4 min-h-12 w-full rounded-full text-[15px] font-bold text-white"
+            style={{ backgroundColor: '#15803D' }}
           >
-            Done
+            {t('common.done')}
           </button>
         </div>
       </SubScreen>
     );
   }
   return (
-    <SubScreen title="Delete All Audio Data" onBack={onBack}>
+    <SubScreen title={t('set.deleteAudioRow')} onBack={onBack}>
       <div className="mt-2 rounded-[12px] border border-[#FECACA] bg-[#FEF2F2] px-4 py-4">
         <p className="text-[15px] font-bold" style={{ color: '#991B1B' }}>
-          Delete all of your saved recitation audio?
+          {t('set.deleteAudioConfirm')}
         </p>
         <p className="mt-1 text-[13px] leading-snug" style={{ color: '#7F1D1D' }}>
-          {audioCount === null
-            ? 'This removes every recording the coach saved on this device.'
-            : audioCount === 0
-              ? 'There are no saved recordings right now, so there is nothing to delete.'
-              : `This removes all ${audioCount} saved recording${audioCount === 1 ? '' : 's'} from this device.`}{' '}
-          This cannot be undone.
+          {countFailed
+            ? t('pack.checkFailed')
+            : audioCount === null
+              ? t('common.loading')
+              : audioCount === 0
+                ? t('set.deleteAudioNone')
+                : t('set.deleteAudioCount').replace('{n}', String(audioCount))}{' '}
+          {t('set.cannotUndo')}
         </p>
       </div>
       <p className="mt-4 px-1 text-[13px] font-bold uppercase tracking-wide" style={{ color: INK }}>
-        What changes
+        {t('set.whatChanges')}
       </p>
       <div className="mt-2">
         <Card>
           <div className="px-4 py-3">
             <p className="text-[14px] font-semibold" style={{ color: INK }}>
-              Session History
+              {t('set.sessionHistory')}
             </p>
             <p className="mt-0.5 text-[13px] leading-snug" style={{ color: MUTED }}>
-              Your past sessions keep their dates and scores, but their recordings are gone, so
-              you cannot listen back to them.
+              {t('set.deleteAudioHistoryNote')}
             </p>
           </div>
           <Divider />
           <div className="px-4 py-3">
             <p className="text-[14px] font-semibold" style={{ color: INK }}>
-              Audio Playback
+              {t('set.audioPlayback')}
             </p>
             <p className="mt-0.5 text-[13px] leading-snug" style={{ color: MUTED }}>
-              Every saved recitation recording is deleted from this device.
+              {t('set.deleteAudioPlaybackNote')}
             </p>
           </div>
           <Divider />
           <div className="px-4 py-3">
             <p className="text-[14px] font-semibold" style={{ color: INK }}>
-              Mistake History
+              {t('set.mistakeHistory')}
             </p>
             <p className="mt-0.5 text-[13px] leading-snug" style={{ color: MUTED }}>
-              The words you missed stay saved, but the recordings of the sessions they came from
-              are gone.
+              {t('set.deleteAudioMistakesNote')}
             </p>
           </div>
         </Card>
         <Note>
-          Only the audio goes. Your goals, sessions, bookmarks, memorised ayahs and settings stay
-          exactly as they are.
+          {t('set.deleteAudioOnlyNote2')}
         </Note>
       </div>
+      {countFailed && (
+        <button
+          type="button"
+          data-testid="settings-delete-audio-recount"
+          onClick={() => void recount()}
+          className="mt-4 min-h-12 w-full rounded-full border border-[#D1D5DB] bg-white text-[15px] font-bold"
+          style={{ color: INK }}
+        >
+          {t('common.retry')}
+        </button>
+      )}
+      {deleteFailed && (
+        <p role="alert" className="mt-4 text-[14px] font-semibold" style={{ color: '#B91C1C' }}>
+          {t('auth.deleteFailed')}
+        </p>
+      )}
       <button
         type="button"
         onClick={() => void handleContinue()}
-        disabled={deleting || audioCount === 0}
+        disabled={deleting || audioCount === null || audioCount === 0}
         data-testid="settings-delete-audio-confirm"
         className="mt-4 h-12 w-full rounded-full text-[15px] font-bold text-white disabled:opacity-50"
-        style={{ backgroundColor: armed ? '#DC2626' : '#16A34A' }}
+        style={{ backgroundColor: armed ? '#DC2626' : '#15803D' }}
       >
-        {deleting ? 'Deleting…' : armed ? 'Tap again to delete' : 'Continue'}
+        {deleting ? t('set.deleting') : armed ? t('set.tapAgainDelete') : t('common.continue')}
       </button>
       <button
         type="button"
@@ -1857,157 +2443,220 @@ export function DeleteAudioScreen({ onBack }: { onBack: () => void }) {
         className="mt-2 h-12 w-full rounded-full border border-[#D1D5DB] bg-white text-[15px] font-bold"
         style={{ color: INK }}
       >
-        Not Now
+        {t('set.notNow')}
       </button>
     </SubScreen>
   );
 }
 
-/* ---------------------------------------------------------------- */
-/*  Install app                                                      */
-/* ---------------------------------------------------------------- */
-
-/** Manual install steps, by platform — shown when the browser has
- *  no install prompt to offer (iOS Safari never offers one; desktop
- *  and Android Chrome sometimes don't either). Honest instructions
- *  in place, never a dead button. */
-function InstallSteps({ platform }: { platform: 'ios' | 'android' | 'desktop' }) {
-  const steps =
-    platform === 'ios'
-      ? [
-          'Open this site in Safari.',
-          'Tap the Share button — the square with an arrow pointing up.',
-          'Tap “Add to Home Screen”, then Add.',
-        ]
-      : platform === 'android'
-        ? [
-            'Open this site in Chrome.',
-            'Tap the menu (the three dots) at the top right.',
-            'Tap “Install app” (or “Add to Home Screen”).',
-          ]
-        : [
-            'Open this site in Chrome or Edge.',
-            'Click the install icon in the address bar — or open the browser menu and choose “Install”.',
-            'The app then opens on its own, with the heart icon.',
-          ];
+/** Credits (v1.22): the licence attribution that used to sit at
+ *  the foot of every reading page now lives here, in full —
+ *  moved, not deleted. Privacy and ads disclosure stay where
+ *  they were (Privacy section / banner consent). */
+export function CreditsScreen({ onBack }: { onBack: () => void }) {
+  const t = useT();
+  const [reciter, setReciter] = useState<string | null>(null);
+  useEffect(() => {
+    try {
+      setReciter(reciterName(loadSettings().reciterId));
+    } catch {
+      /* name stays off */
+    }
+  }, []);
   return (
-    <Card>
-      <div className="px-4 py-[14px]">
-        <p className="text-[15px] font-bold" style={{ color: INK }}>
-          How to install
-        </p>
-        <ol className="mt-2 list-decimal space-y-1.5 pl-5 text-[14px] leading-snug" style={{ color: INK }}>
-          {steps.map((s) => (
-            <li key={s}>{s}</li>
-          ))}
-        </ol>
+    <SubScreen title={t('set.creditsRow')} onBack={onBack}>
+      <div className="mt-2">
+        <Card>
+          <div className="px-4 py-[14px]">
+            <p className="text-[13.5px] leading-relaxed" style={{ color: INK }}>
+              {ATTRIBUTION}
+              {reciter ? t('set.creditsAudio').replace('{name}', reciter) : ''}
+            </p>
+          </div>
+        </Card>
       </div>
-    </Card>
+    </SubScreen>
   );
 }
 
-/** Install the app on this device. A quiet screen reached from the
- *  Settings row — it never pops up on its own. When the browser
- *  offers an install prompt (PWAProvider's `canInstall` /
- *  `installApp`, which wrap the deferred beforeinstallprompt event)
- *  the button fires it; otherwise the screen shows the manual steps
- *  for this device. The row itself is hidden when the app is already
- *  installed (see ReaderSettings); the installed state here is only
- *  a guard for a stale navigation. */
-export function InstallAppScreen({ onBack }: { onBack: () => void }) {
-  const { isInstalled, canInstall, installApp } = usePWA();
-  const [busy, setBusy] = useState(false);
-  // Set once the browser prompt has been shown and answered: a
-  // dismiss leaves the provider's canInstall stale-true while the
-  // deferred prompt is gone, so a second tap would be a dead button
-  // — after one answer, show the manual steps instead.
-  const [prompted, setPrompted] = useState(false);
-  // Platform for the manual steps, read at render time — no effect
-  // and no state, so there is no extra render pass. (This screen
-  // only ever mounts client-side, inside the opened Settings
-  // overlay, so `navigator` is available here.)
-  const platform: 'ios' | 'android' | 'desktop' =
-    typeof navigator === 'undefined'
-      ? 'desktop'
-      : /iphone|ipad|ipod/i.test(navigator.userAgent)
-        ? 'ios'
-        : /android/i.test(navigator.userAgent)
-          ? 'android'
-          : 'desktop';
+/* ---------------------------------------------------------------- */
+/*  AI & Personalisation (v1.34) — private learning profile.         */
+/*  One unified Settings surface, so this screen is reachable from   */
+/*  the dashboard gear, the reader gear and /hifz/settings alike.     */
+/*  Everything is on-device; turning personalisation off (or picking */
+/*  Classic) falls back to the fixed intervals and leaves the FSRS   */
+/*  book untouched, so switching back resumes it exactly.            */
+/* ---------------------------------------------------------------- */
 
-  const handleInstall = async () => {
-    if (busy || !canInstall) return;
-    setBusy(true);
+export function AiPersonalisationScreen({ onBack }: { onBack: () => void }) {
+  const t = useT();
+  const locale = useUiLocale();
+  const [reports, setReports] = useState<LiveReport[]>(() => {
+    try { return readLiveReports(); } catch { return []; }
+  });
+  const [reportMsg, setReportMsg] = useState('');
+  const [permission, setPermission] = useState<string>(() =>
+    typeof window !== 'undefined' && 'Notification' in window
+      ? Notification.permission : 'unsupported');
+  const [prefs, setPrefs] = useState<LearningPrefs>(() => {
+    try { return resolveLearningPrefs(JSON.parse(localStorage.getItem(LEARNING_PROFILE_KEY) ?? 'null')); }
+    catch { return resolveLearningPrefs(null); }
+  });
+  const [summary, setSummary] = useState<{ cards: number; due: number } | null>(null);
+  useEffect(() => {
     try {
-      await installApp();
-    } finally {
-      setBusy(false);
-      setPrompted(true);
-    }
+      const weak = JSON.parse(localStorage.getItem('ili_coach31_v1') ?? '{}');
+      const book = migrateWeakBook(
+        parseFsrsBook(JSON.parse(localStorage.getItem(FSRS_STORAGE_KEY) ?? 'null')),
+        weak, Date.now());
+      localStorage.setItem(FSRS_STORAGE_KEY, JSON.stringify(book));
+      const s = profileSummary(book, Date.now());
+      setSummary({ cards: s.cards, due: s.due });
+    } catch { /* summary stays hidden */ }
+  }, []);
+  const save = (patch: Partial<LearningPrefs>) => {
+    const next = resolveLearningPrefs({ ...prefs, ...patch });
+    setPrefs(next);
+    try {
+      localStorage.setItem(LEARNING_PROFILE_KEY, JSON.stringify(next));
+      window.dispatchEvent(new Event('ili-reminders-changed'));
+    } catch { /* session only */ }
   };
-
+  const toggleReminders = async (v: boolean) => {
+    if (v && typeof window !== 'undefined' && 'Notification' in window) {
+      try { setPermission(await Notification.requestPermission()); }
+      catch { setPermission('denied'); }
+    }
+    save({ reminders: v });
+  };
+  const restoreReport = (r: LiveReport) => {
+    restoreDisputeLocally(r.verseKey, undefined, {
+      wordKey: r.wordKey, wordText: r.wordText, source: 'studio',
+    });
+    try { setReports(readLiveReports()); } catch { setReports([]); }
+    setReportMsg(t('ai.reportRestored'));
+  };
+  const sourceLabel = (r: LiveReport) => t(
+    r.source === 'diagnostics' ? 'ai.reportSourceDiagnostics'
+    : r.source === 'reader' ? 'ai.reportSourceReader'
+    : r.source === 'earlier' ? 'ai.reportSourceEarlier'
+    : 'ai.reportSourceStudio');
+  const timeRow = (label: string, value: string, field: 'reminderTime' | 'quietStart' | 'quietEnd', testId: string) => (
+    <div className="flex w-full items-center gap-3 px-4 py-[14px]">
+      <span className="min-w-0 flex-1 text-[15px]" style={{ color: INK }}>{label}</span>
+      <input type="time" value={value} aria-label={label} data-testid={testId}
+        onChange={(e) => { if (isValidReminderTime(e.target.value)) save({ [field]: e.target.value }); }}
+        className="min-h-12 shrink-0 rounded-lg border border-[#D1D5DB] bg-white px-2 py-1.5 text-[14px] outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
+        style={{ color: INK }} />
+    </div>
+  );
   return (
-    <SubScreen title="Install app" onBack={onBack}>
-      <div className="mt-2 flex items-center gap-3 rounded-[12px] border border-[#E5E7EB] bg-white px-4 py-3 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
-        {/* The brand mark (public/logo.svg) — the logo worker owns the
-            file; this only references it. */}
-        <img src="/logo.svg" alt="I Love Islam" width={48} height={48} className="h-12 w-12 shrink-0" />
-        <span className="min-w-0">
-          <span className="block text-[15px] font-bold" style={{ color: INK }}>
-            Install the app
-          </span>
-          <span className="mt-0.5 block text-[13px] leading-snug" style={{ color: MUTED }}>
-            Open I Love Islam straight from your home screen, like an app — free, no sign-up.
-          </span>
-        </span>
-      </div>
-
-      {isInstalled ? (
+    <SubScreen title={t('learn.title')} onBack={onBack}>
+      <div className="mt-2" data-testid="settings-ai-personalisation">
+        <Note>{t('learn.intro')}</Note>
+        <Note>{t('learn.neverNote')}</Note>
+        <div className="mt-3">
+        <Card>
+          <ToggleRow label={t('learn.personalisation')} sub={t('learn.personalisationSub')}
+            value={prefs.personalisation} onChange={(v) => save({ personalisation: v })}
+            testId="settings-personalisation-toggle" />
+        </Card>
+        </div>
+        <Note>{t('learn.privateNote')}</Note>
+        {!prefs.personalisation && <Note>{t('learn.offNote')}</Note>}
+        {summary && (
+          <Note>{t('learn.profileSummary')
+            .replace('{cards}', formatNumber(summary.cards, locale))
+            .replace('{due}', formatNumber(summary.due, locale))}</Note>
+        )}
         <div className="mt-4">
           <Card>
-            <div className="px-4 py-[14px]">
-              <p className="text-[15px] font-bold" style={{ color: INK }}>
-                Already installed
-              </p>
-              <p className="mt-1 text-[13px] leading-snug" style={{ color: MUTED }}>
-                You are using the installed app right now — open it from your home screen any time.
-              </p>
+            <div className="px-4 pt-[14px] text-[15px] font-semibold" style={{ color: INK }}>
+              {t('learn.scheduler')}
             </div>
+            <RadioRow label={t('learn.schedulerFsrs')} sub={t('learn.fsrsSub')}
+              selected={effectiveScheduler(prefs) === 'fsrs'}
+              onSelect={() => save({ scheduler: 'fsrs', personalisation: true })}
+              testId="settings-scheduler-fsrs" />
+            <Divider />
+            <RadioRow label={t('learn.schedulerLegacy')} sub={t('learn.classicSub')}
+              selected={effectiveScheduler(prefs) === 'legacy'}
+              onSelect={() => save({ scheduler: 'legacy' })}
+              testId="settings-scheduler-legacy" />
           </Card>
+          {!prefs.personalisation && <Note>{t('learn.offNote')}</Note>}
         </div>
-      ) : canInstall && !prompted ? (
         <div className="mt-4">
-          <button
-            type="button"
-            onClick={() => void handleInstall()}
-            disabled={busy}
-            data-testid="settings-install-app"
-            className="h-12 w-full rounded-full text-[15px] font-bold text-white disabled:opacity-60"
-            style={{ backgroundColor: '#16A34A' }}
-          >
-            {busy ? 'Installing…' : 'Install app'}
-          </button>
-          <Note>
-            Installs in a moment — nothing to download from a store, and the app keeps working
-            offline once it is on your device.
-          </Note>
-        </div>
-      ) : (
-        <div className="mt-4">
-          {prompted && (
-            <p className="mb-3 px-1.5 text-[13px] leading-snug" style={{ color: MUTED }}>
-              The install prompt was dismissed — you can still install it from your browser:
-            </p>
+          <Card>
+            <ToggleRow label={t('learn.reminders')} sub={t('learn.remindersSub')}
+              value={prefs.reminders} onChange={(v) => void toggleReminders(v)}
+              testId="settings-revision-reminders" />
+            {prefs.reminders && (
+              <>
+                <Divider />
+                {timeRow(t('learn.reminderTime'), prefs.reminderTime, 'reminderTime', 'settings-revision-reminder-time')}
+                <Divider />
+                <div className="px-4 pt-[14px] text-[15px] font-semibold" style={{ color: INK }}>
+                  {t('learn.quietHours')}
+                </div>
+                {timeRow(t('learn.quietStart'), prefs.quietStart, 'quietStart', 'settings-quiet-start')}
+                {timeRow(t('learn.quietEnd'), prefs.quietEnd, 'quietEnd', 'settings-quiet-end')}
+              </>
+            )}
+          </Card>
+          {prefs.reminders && <Note>{t('learn.reminderAppOpen')}</Note>}
+          {prefs.reminders && <Note>{t('learn.reminderQuietNote')}</Note>}
+          {prefs.reminders && permission === 'denied' && (
+            <Note>{t('learn.reminderDenied')}</Note>
           )}
-          {!prompted && (
-            <p className="mb-3 px-1.5 text-[13px] leading-snug" style={{ color: MUTED }}>
-              Your browser doesn&apos;t offer a one-tap install here — install it from the browser
-              menu instead:
-            </p>
+          {prefs.reminders && permission === 'unsupported' && (
+            <Note>{t('learn.reminderUnsupported')}</Note>
           )}
-          <InstallSteps platform={platform} />
         </div>
-      )}
+        <div className="mt-4" data-testid="settings-reported-issues">
+          <div className="px-1.5 text-[15px] font-semibold" style={{ color: INK }}>
+            {t('ai.reportedTitle')}
+          </div>
+          <Note>{t('ai.reportedIntro')}</Note>
+          {reportMsg && <Note>{reportMsg}</Note>}
+          {reports.length === 0 ? (
+            <Note>{t('ai.reportNone')}</Note>
+          ) : (
+            <div className="mt-2">
+              <Card>
+                {reports.map((r, i) => (
+                  <div key={r.id}>
+                    {i > 0 && <Divider />}
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-[14px]">
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-[15px]" style={{ color: INK }}>
+                          {r.verseKey}
+                          {' · '}{t(r.scope === 'word' ? 'ai.reportScopeWord' : 'ai.reportScopeAyah')}
+                          {r.scope === 'word' && r.wordKey
+                            ? ` · ${t('ai.reportWordLabel').replace('{n}', formatNumber(Number(r.wordKey.split(':')[2] ?? 0), locale))}`
+                            : ''}
+                          {r.wordText ? (
+                            <>{' '}<span dir="rtl" lang="ar" className="font-quran text-lg leading-[1.9]">{r.wordText}</span></>
+                          ) : null}
+                        </span>
+                        <span className="mt-0.5 block text-[12.5px] leading-snug" style={{ color: MUTED }}>
+                          {formatDate(r.createdAt, { dateStyle: 'medium' }, locale)}
+                          {' · '}{sourceLabel(r)}
+                        </span>
+                      </span>
+                      <button type="button" onClick={() => restoreReport(r)}
+                        data-testid={`settings-restore-report-${r.id}`}
+                        className="min-h-11 shrink-0 rounded-full border border-[#15803D] px-4 py-2 text-sm font-semibold text-[#15803D] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]">
+                        {t('ai.restoreReport')}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </Card>
+            </div>
+          )}
+        </div>
+      </div>
     </SubScreen>
   );
 }

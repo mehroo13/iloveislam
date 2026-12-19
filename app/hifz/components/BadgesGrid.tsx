@@ -1,13 +1,13 @@
 // app/hifz/components/BadgesGrid.tsx — badges / achievements display.
 // Client-only: renders from a BadgeSnapshot built on My Progress.
-// Every badge is free — there is nothing to unlock with payment, and the
+// Every badge is earned by practice, and the
 // locked state always shows honest progress toward the goal ("12 / 100"),
-// never a paywall. Accuracy badges stay locked with a "take a test" hint
+// Accuracy badges stay locked with a "take a test" hint
 // until a Test Mode score has been recorded (see badges.ts).
 'use client';
 
 import ToolIcon from '../../components/ToolIcon';
-import { useT } from '../lib/i18n';
+import { formatNumber, useT, useUiLocale } from '../lib/i18n';
 import {
   BADGES,
   CATEGORY_LABELS,
@@ -19,6 +19,7 @@ import {
 
 function BadgeCard({ result, bestTestPct }: { result: BadgeResult; bestTestPct: number | null }) {
   const t = useT();
+  const locale = useUiLocale();
   const { badge, earned, current, target } = result;
   const pct = target > 0 ? Math.min(100, Math.round((current / target) * 100)) : 0;
   const needsTest = badge.category === 'accuracy' && bestTestPct === null;
@@ -41,12 +42,12 @@ function BadgeCard({ result, bestTestPct }: { result: BadgeResult; bestTestPct: 
         </span>
         <div className="min-w-0">
           <p className={`font-bold ${earned ? 'text-[#102E26]' : 'text-[#6B7280]'}`}>
-            {badge.name}
+            {t(badge.nameKey)}
           </p>
-          <p className="mt-0.5 text-sm text-[#5b6b62]">{badge.description}</p>
+          <p className="mt-0.5 text-sm text-[#5b6b62]">{t(badge.descKey).replace('{n}', formatNumber(badge.id === 'mem-half' ? 3118 : 6236, locale))}</p>
         </div>
         {earned && (
-          <span className="ml-auto shrink-0 rounded-full bg-[#1FA36B] px-2 py-0.5 text-xs font-bold text-white">
+          <span className="ml-auto shrink-0 rounded-full bg-[#15803D] px-2 py-0.5 text-xs font-bold text-white">
             {t('badge.earned')}
           </span>
         )}
@@ -59,14 +60,14 @@ function BadgeCard({ result, bestTestPct }: { result: BadgeResult; bestTestPct: 
             aria-valuenow={pct}
             aria-valuemin={0}
             aria-valuemax={100}
-            aria-label={`Progress toward ${badge.name}`}
+            aria-label={t('badges.progressToward').replace('{name}', t(badge.nameKey))}
           >
-            <div className="h-full bg-[#1FA36B]" style={{ width: `${pct}%` }} />
+            <div className="h-full bg-[#15803D]" style={{ width: `${pct}%` }} />
           </div>
           <p className="mt-1.5 text-xs text-[#5b6b62]">
             {needsTest
               ? t('badge.takeTest')
-              : `${current.toLocaleString()} / ${target.toLocaleString()}`}
+              : `${formatNumber(current, locale)} / ${formatNumber(target, locale)}`}
           </p>
         </div>
       )}
@@ -108,7 +109,7 @@ export default function BadgesGrid({ snapshot }: { snapshot: BadgeSnapshot }) {
         {ordered.map((category) => (
           <div key={category}>
             <h3 className="text-sm font-bold uppercase tracking-wide text-[#5b6b62]">
-              {CATEGORY_LABELS[category]}
+              {t(CATEGORY_LABELS[category as keyof typeof CATEGORY_LABELS])}
             </h3>
             <ul className="mt-3 grid gap-3 sm:grid-cols-2">
               {(byCategory.get(category) ?? []).map((r) => (

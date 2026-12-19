@@ -12,7 +12,7 @@
 /*  Server components use UPSTREAM_API directly — that path works.     */
 /* ------------------------------------------------------------------ */
 
-export const API = '/api/quran';
+export const API = 'https://www.iloveislam.life/api/quran';
 export const UPSTREAM_API = 'https://api.quran.com/api/v4';
 export const AUDIO_BASE = 'https://verses.quran.com/';
 
@@ -284,6 +284,20 @@ const RTL_LANG_TAGS = new Set(['ar', 'ur', 'fa', 'ps', 'sd', 'ug', 'dv']);
 export function langTagForName(name: string): string {
   return CATALOGUE_LANG_TAGS[name] ?? 'en';
 }
+/** Catalogue language name in the UI locale (v1.28 adoption 7):
+ *  Intl.DisplayNames over the BCP 47 tag, falling back to the
+ *  English catalogue name. English UI is unchanged (the catalogue
+ *  name itself, so "Transliteration" stays "Transliteration"). */
+export function localizedCatalogueLang(name: string, uiLocaleTag: string): string {
+  if (!uiLocaleTag || uiLocaleTag.startsWith('en')) return name;
+  const tag = CATALOGUE_LANG_TAGS[name];
+  if (!tag) return name;
+  try {
+    return new Intl.DisplayNames([uiLocaleTag], { type: 'language' }).of(tag) ?? name;
+  } catch {
+    return name;
+  }
+}
 /** Text direction for a BCP 47 tag. */
 export function langDirForTag(tag: string): 'rtl' | 'ltr' {
   return RTL_LANG_TAGS.has(tag) ? 'rtl' : 'ltr';
@@ -386,8 +400,17 @@ export interface SearchHit {
 
 export type Tab = 'surahs' | 'juz' | 'search' | 'bookmarks' | 'plan';
 
-export function stripHtml(html: string): string {
-  return html.replace(/<[^>]*>/g, '').replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&nbsp;/g, ' ').trim();
+export function stripHtml(html: string | null | undefined): string {
+  // v1.25: script/style (and other active-content) blocks go WITH
+  // their contents first — their text must never render as prose.
+  return (html ?? '')
+    .replace(/<(script|style|iframe|object|noscript|template)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<[^>]*>/g, '')
+    .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, '&')
+    .replace(/&nbsp;/g, ' ')
+    .trim();
 }
 
 /* Translation text as served by Quran.com v4 carries footnote
@@ -402,8 +425,8 @@ export function stripHtml(html: string): string {
  * `foot_note=…`, so it goes with the tag. Nothing else is touched:
  * the translator's own brackets (Khattab "[Herd us!]") and
  * punctuation stay. */
-export function cleanTranslationText(text: string): string {
-  return text
+export function cleanTranslationText(text: string | null | undefined): string {
+  return (text ?? '')
     .replace(/<sup\b[^>]*>[\s\S]*?<\/sup>/gi, '')
     .replace(/<[^>]*>/g, '')
     .replace(/&quot;/g, '"')
@@ -418,16 +441,16 @@ export function cleanTranslationText(text: string): string {
    available font, so browsers render them as empty boxes. The Quranic
    words and diacritics are untouched; only these markers are removed,
    exactly as the Uthmani text (which has nothing at those positions). */
-export function cleanIndopak(text: string): string {
-  return text.replace(/[\uE000-\uF8FF]/g, '');
+export function cleanIndopak(text: string | null | undefined): string {
+  return (text ?? '').replace(/[\uE000-\uF8FF]/g, '');
 }
 
 /* Uthmani (Madani) text: same PUA strip for safety, then trim. The
    Uthmani script uses different letter forms (e.g. ىٰ, ۤ) and different
    word breaks from Indo-Pak, so it must never be fed to the coach's word
    alignment — see app/hifz/lib/script.ts. */
-export function cleanUthmani(text: string): string {
-  return text.replace(/[\uE000-\uF8FF]/g, '').trim();
+export function cleanUthmani(text: string | null | undefined): string {
+  return (text ?? '').replace(/[\uE000-\uF8FF]/g, '').trim();
 }
 
 export type QuranScript = 'indopak' | 'uthmani';
@@ -435,8 +458,11 @@ export type QuranScript = 'indopak' | 'uthmani';
 /** Display text for a verse in the reader's chosen script. Falls back to
  *  Indo-Pak when the Uthmani text was not fetched (e.g. cached responses). */
 export function verseText(v: Verse, script: QuranScript): string {
+  // P1 reliability: a partial API response (one script field missing)
+  // must degrade to the other script, never crash the whole page.
   if (script === 'uthmani' && v.text_uthmani) return cleanUthmani(v.text_uthmani);
-  return cleanIndopak(v.text_indopak);
+  if (v.text_indopak) return cleanIndopak(v.text_indopak);
+  return cleanUthmani(v.text_uthmani);
 }
 
 export function dayOfYear(d: Date): number {

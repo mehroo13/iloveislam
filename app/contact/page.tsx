@@ -19,7 +19,7 @@ const SUBJECTS = [
 ];
 
 const INPUT =
-  'w-full rounded-xl border border-[#E5E7EB] bg-[#F8F8F8] px-4 py-3 text-sm text-[#111827] focus:outline-none focus:ring-2 focus:ring-[#1FA36B]/30';
+  'w-full rounded-xl border border-[#E5E7EB] bg-[#F8F8F8] px-4 py-3 text-sm text-[#111827] focus:outline-none focus:ring-2 focus:ring-[#15803D]/30';
 
 export default function Contact() {
   const [form, setForm] = useState({ name: '', email: '', subject: '', message: '' });
@@ -60,7 +60,7 @@ export default function Contact() {
             Show it here too — the form is not the only way to reach us. */}
         <p className="text-center text-sm text-[#6B7280]">
           Prefer email? Write to us at{' '}
-          <a href="mailto:contact@iloveislam.life" className="font-semibold text-[#1FA36B] underline">
+          <a href="mailto:contact@iloveislam.life" className="font-semibold text-[#15803D] underline">
             contact@iloveislam.life
           </a>
         </p>
@@ -74,7 +74,7 @@ export default function Contact() {
               <button
                 type="button"
                 onClick={() => setStatus('idle')}
-                className="mt-4 rounded-full bg-[#102E26] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#1FA36B]"
+                className="mt-4 rounded-full bg-[#102E26] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#15803D]"
               >
                 Send Another Message
               </button>
@@ -146,7 +146,7 @@ export default function Contact() {
               <button
                 type="submit"
                 disabled={status === 'sending'}
-                className="w-full rounded-full bg-[#102E26] py-3.5 text-sm font-semibold text-white transition hover:bg-[#1FA36B] disabled:opacity-60"
+                className="w-full rounded-full bg-[#102E26] py-3.5 text-sm font-semibold text-white transition hover:bg-[#15803D] disabled:opacity-60"
               >
                 {status === 'sending' ? 'Sending...' : 'Send Message'}
               </button>

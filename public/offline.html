@@ -1,69 +1,69 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Offline - I Love Islam</title>
-  <style>
-    * { margin: 0; padding: 0; box-sizing: border-box; }
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
-      background: linear-gradient(135deg, #0a3d2e 0%, #0d5238 50%, #0a3d2e 100%);
-      min-height: 100vh;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 20px;
-    }
-    .container { text-align: center; max-width: 420px; width: 100%; }
-    .icon { font-size: 64px; margin-bottom: 16px; }
-    h1 { color: #c8a96e; font-size: 24px; margin-bottom: 8px; }
-    .subtitle { color: rgba(255,255,255,0.6); font-size: 14px; line-height: 1.5; margin-bottom: 24px; }
-    .tools-section { text-align: left; margin-bottom: 24px; }
-    .tools-title { color: rgba(255,255,255,0.8); font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.1em; margin-bottom: 10px; }
-    .tools-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-    .tool-link {
-      display: flex; align-items: center; gap: 8px;
-      background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.1);
-      border-radius: 12px; padding: 10px 12px;
-      color: rgba(255,255,255,0.7); font-size: 12px; text-decoration: none;
-      transition: all 0.2s;
-    }
-    .tool-link:hover { background: rgba(255,255,255,0.12); color: white; }
-    .tool-icon { font-size: 16px; }
-    .badge { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 4px; }
-    .badge-green { background: #34d399; }
-    .badge-yellow { background: #fbbf24; }
-    .retry-btn {
-      background: #c8a96e; border: none; padding: 14px 28px;
-      border-radius: 30px; font-size: 14px; font-weight: 600;
-      color: #0a3d2e; cursor: pointer; transition: all 0.2s;
-      display: inline-block; margin-top: 8px;
-    }
-    .retry-btn:hover { transform: scale(1.02); background: #d4b97a; }
-    .note { color: rgba(255,255,255,0.35); font-size: 11px; margin-top: 16px; }
-  </style>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>Offline - I Love Islam</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  :root { --bg:#FFFBF2; --card:#fff; --ink:#102E26; --muted:#5b6b62; --accent:#15803D; --border:#E5E7EB; }
+  body[data-theme="dark"] { --bg:#0d1512; --card:#16211c; --ink:#e8f2ec; --muted:#9db3a8; --accent:#57D798; --border:#2a3a32; }
+  body[data-theme="sepia"] { --bg:#f3e9d2; --card:#fbf3df; --ink:#3d2f1a; --muted:#7a6748; --accent:#8a6d1f; --border:#e0d0a8; }
+  body { font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; background:var(--bg); color:var(--ink);
+    min-height:100dvh; display:flex; align-items:center; justify-content:center;
+    padding:calc(20px + env(safe-area-inset-top)) calc(20px + env(safe-area-inset-right)) calc(20px + env(safe-area-inset-bottom)) calc(20px + env(safe-area-inset-left)); }
+  .container { text-align:center; max-width:440px; width:100%; overflow-wrap:break-word; }
+  h1 { font-size:24px; margin-bottom:8px; }
+  .subtitle { color:var(--muted); font-size:15px; line-height:1.5; margin-bottom:24px; }
+  .saved-title { color:var(--muted); font-size:12px; font-weight:700; text-transform:uppercase; letter-spacing:.1em; margin-bottom:10px; text-align:start; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:24px; }
+  .tool-link { display:flex; align-items:center; min-height:48px; background:var(--card); border:1px solid var(--border);
+    border-radius:12px; padding:12px; color:var(--ink); font-size:14px; font-weight:600; text-decoration:none; }
+  .retry-btn { background:var(--accent); border:none; min-height:48px; padding:14px 28px; border-radius:999px;
+    font-size:15px; font-weight:700; color:#fff; cursor:pointer; }
+  body[data-theme="dark"] .retry-btn { color:#0d1512; }
+  a:focus-visible, button:focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
+  .note { color:var(--muted); font-size:12px; margin-top:16px; line-height:1.5; }
+</style>
 </head>
 <body>
-  <div class="container">
-    <div class="icon">📡</div>
-    <h1>You're Offline</h1>
-    <p class="subtitle">No internet connection detected. These Hifz pages still work from cache:</p>
-
-    <div class="tools-section">
-      <p class="tools-title">🟢 Available Offline</p>
-      <div class="tools-grid">
-        <a href="/hifz" class="tool-link"><span class="tool-icon">📖</span> Hifz Hub</a>
-        <a href="/hifz/recite" class="tool-link"><span class="tool-icon">🎙️</span> Recite</a>
-        <a href="/hifz/test" class="tool-link"><span class="tool-icon">📝</span> Test Mode</a>
-        <a href="/hifz/plans" class="tool-link"><span class="tool-icon">🗓️</span> Plans</a>
-        <a href="/hifz/my-progress" class="tool-link"><span class="tool-icon">📈</span> My Progress</a>
-        <a href="/hifz/juz-amma" class="tool-link"><span class="tool-icon">🌙</span> Juz Amma</a>
-      </div>
-    </div>
-
-    <button class="retry-btn" onclick="window.location.reload()">🔄 Retry Connection</button>
-    <p class="note">Once you're back online, the recitation coach works normally.</p>
-  </div>
+<div class="container">
+  <h1 id="title"></h1>
+  <p class="subtitle" id="subtitle"></p>
+  <p class="saved-title" id="saved"></p>
+  <nav class="grid" id="links" aria-label="Saved sections"></nav>
+  <button class="retry-btn" id="retry" type="button"></button>
+  <p class="note" id="note"></p>
+</div>
+<script>
+var STRINGS = {"en": ["You're offline", "No internet connection. These saved sections still work on this device:", "Saved on this device", "Retry connection", "Once you're back online, everything works normally.", "Mushaf", "Bookmarks", "Progress", "Plans", "Hifz Hub", "Recite", "Test", "Juz Amma"], "ar": ["أنت غير متصل", "لا يوجد اتصال بالإنترنت. هذه الأقسام المحفوظة ما زالت تعمل على هذا الجهاز:", "محفوظ على هذا الجهاز", "إعادة المحاولة", "عند عودة الاتصال، يعمل كل شيء كالمعتاد.", "المصحف", "العلامات", "التقدم", "الخطط", "مركز الحفظ", "التلاوة", "الاختبار", "جزء عمّ"], "ur": ["آپ آف لائن ہیں", "انٹرنیٹ کنکشن نہیں ہے۔ یہ محفوظ حصے اس آلے پر اب بھی کام کرتے ہیں:", "اس آلے پر محفوظ", "دوبارہ کوشش کریں", "آن لائن واپس آتے ہی سب کچھ معمول کے مطابق کام کرے گا۔", "مصحف", "بک مارکس", "پیش رفت", "منصوبے", "حفظ مرکز", "تلاوت", "ٹیسٹ", "جزء عمّ"], "fr": ["Vous êtes hors ligne", "Pas de connexion Internet. Ces sections enregistrées fonctionnent encore sur cet appareil :", "Enregistré sur cet appareil", "Réessayer", "Une fois reconnecté, tout fonctionne normalement.", "Mushaf", "Signets", "Progression", "Plans", "Centre Hifz", "Réciter", "Test", "Juz Amma"], "id": ["Anda offline", "Tidak ada koneksi internet. Bagian tersimpan ini tetap bekerja di perangkat ini:", "Tersimpan di perangkat ini", "Coba lagi", "Setelah online lagi, semuanya bekerja normal.", "Mushaf", "Penanda", "Kemajuan", "Rencana", "Pusat Hifz", "Membaca", "Tes", "Juz Amma"], "ms": ["Anda luar talian", "Tiada sambungan internet. Bahagian tersimpan ini masih berfungsi pada peranti ini:", "Disimpan pada peranti ini", "Cuba lagi", "Apabila kembali dalam talian, semuanya berfungsi seperti biasa.", "Mushaf", "Penanda buku", "Kemajuan", "Pelan", "Pusat Hifz", "Baca", "Ujian", "Juz Amma"], "ru": ["Вы офлайн", "Нет подключения к интернету. Эти сохранённые разделы по-прежнему работают на этом устройстве:", "Сохранено на этом устройстве", "Повторить", "Когда соединение вернётся, всё заработает как обычно.", "Мусхаф", "Закладки", "Прогресс", "Планы", "Центр хифза", "Чтение", "Тест", "Джуз Амма"], "hi": ["आप ऑफ़लाइन हैं", "इंटरनेट कनेक्शन नहीं है। ये सहेजे गए भाग इस डिवाइस पर अब भी काम करते हैं:", "इस डिवाइस पर सहेजा गया", "फिर कोशिश करें", "ऑनलाइन वापस आते ही सब कुछ सामान्य रूप से काम करेगा।", "मुसहफ़", "बुकमार्क", "प्रगति", "योजनाएँ", "हिफ़्ज़ केंद्र", "तिलावत", "टेस्ट", "जुज़ अम्मा"], "tr": ["Çevrimdışısınız", "İnternet bağlantısı yok. Bu kayıtlı bölümler bu cihazda hâlâ çalışıyor:", "Bu cihazda kayıtlı", "Tekrar dene", "Çevrimiçi olduğunuzda her şey normal çalışır.", "Mushaf", "Yer imleri", "İlerleme", "Planlar", "Hıfz Merkezi", "Oku", "Test", "Cüz Amme"], "es": ["Estás sin conexión", "Sin conexión a Internet. Estas secciones guardadas siguen funcionando en este dispositivo:", "Guardado en este dispositivo", "Reintentar", "Cuando vuelvas a estar en línea, todo funcionará con normalidad.", "Mushaf", "Marcadores", "Progreso", "Planes", "Centro Hifz", "Recitar", "Prueba", "Juz Amma"], "de": ["Du bist offline", "Keine Internetverbindung. Diese gespeicherten Bereiche funktionieren auf diesem Gerät weiterhin:", "Auf diesem Gerät gespeichert", "Erneut versuchen", "Sobald du wieder online bist, funktioniert alles normal.", "Mushaf", "Lesezeichen", "Fortschritt", "Pläne", "Hifz-Zentrum", "Rezitieren", "Test", "Juz Amma"], "ha": ["Ba ka kan layi", "Babu haɗin intanet. Waɗannan sassan da aka ajiye har yanzu suna aiki a wannan na'ura:", "An ajiye a wannan na'ura", "Sake gwadawa", "Da zarar ka koma kan layi, komai zai yi aiki kamar yadda aka saba.", "Mushaf", "Alamomi", "Ci gaba", "Tsare-tsare", "Cibiyar Hifz", "Karanta", "Gwajin", "Juz Amma"], "pt": ["Está offline", "Sem ligação à Internet. Estas secções guardadas continuam a funcionar neste dispositivo:", "Guardado neste dispositivo", "Tentar novamente", "Quando voltar a estar online, tudo funcionará normalmente.", "Mushaf", "Marcadores", "Progresso", "Planos", "Centro Hifz", "Recitar", "Teste", "Juz Amma"]};
+var LINKS = ["/", "/hifz/bookmarks", "/hifz/my-progress", "/hifz/plans", "/hifz", "/hifz/recite", "/hifz/test", "/hifz/juz-amma"];
+(function () {
+  var lang = 'en', theme = 'light';
+  try {
+    var s = JSON.parse(localStorage.getItem('ili_hifz_settings_v1') || '{}');
+    if (STRINGS[s.language]) lang = s.language;
+    if (s.theme === 'dark' || s.theme === 'sepia') theme = s.theme;
+    else if (s.theme === 'auto' && window.matchMedia('(prefers-color-scheme: dark)').matches) theme = 'dark';
+  } catch (e) {}
+  var t = STRINGS[lang];
+  document.documentElement.lang = lang;
+  document.documentElement.dir = (lang === 'ar' || lang === 'ur') ? 'rtl' : 'ltr';
+  document.body.dataset.theme = theme;
+  document.title = t[0] + ' - I Love Islam';
+  document.getElementById('title').textContent = t[0];
+  document.getElementById('subtitle').textContent = t[1];
+  document.getElementById('saved').textContent = t[2];
+  document.getElementById('retry').textContent = t[3];
+  document.getElementById('note').textContent = t[4];
+  var nav = document.getElementById('links');
+  LINKS.forEach(function (href, i) {
+    var a = document.createElement('a');
+    a.href = href; a.className = 'tool-link'; a.textContent = t[5 + i];
+    nav.appendChild(a);
+  });
+  document.getElementById('retry').addEventListener('click', function () { window.location.reload(); });
+})();
+</script>
 </body>
 </html>

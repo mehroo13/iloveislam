@@ -8,7 +8,7 @@
 // Goal model: Goal Name + Action (Review / Memorize / Recite) + Range
 // + Portion + Schedule; flexible ("all") vs portion-based; multiple
 // ranges; reverse-order; recurring goals. Stored on this device only.
-// All free — no limits on how many goals you set.
+// No limits on how many goals you set.
 
 export type GoalAction = 'Review' | 'Memorize' | 'Recite';
 

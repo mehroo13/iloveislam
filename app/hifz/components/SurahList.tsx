@@ -21,21 +21,13 @@ import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { ALL_SURAHS, getSurahById, type HifzSurah } from '../surahs';
 import { JUZ_PAGES } from '../juz';
-import { SURAH_FIRST_PAGE } from '../mushaf';
+import { surahFirstPageForEdition } from '../lib/mushaf-surah-pages';
+import { normalizeMushafEditionId } from '../lib/mushaf-edition';
+import { currentEdition, mushafHref } from './MushafDeepLink';
 import { loadBookmarks, type BookmarkEntry } from '../lib/bookmarks';
 import { useHifzProgress } from './ProgressWidget';
 import { useT } from '../lib/i18n';
-
-/** Strip Arabic diacritics/tatweel and normalise alef/taa/yaa so a search
- *  typed without diacritics still matches the stored Arabic name
- *  (e.g. "البقره" matches "البقرة"). */
-function normArabic(s: string): string {
-  return s
-    .replace(/[\u064B-\u0652\u0670\u0640]/g, '')
-    .replace(/[أإآٱ]/g, 'ا')
-    .replace(/ة/g, 'ه')
-    .replace(/ى/g, 'ي');
-}
+import { matchSurahsByName } from '../lib/search-jump';
 
 type Tab = 'juz' | 'surah' | 'bookmarks';
 type SortDir = 'asc' | 'desc';
@@ -52,6 +44,7 @@ export default function SurahList({ variant = 'full' }: { variant?: 'full' | 'dr
   const [lastRead, setLastRead] = useState<HifzSurah | null>(null);
   const [recentIds, setRecentIds] = useState<number[]>([]);
   const [bookmarks, setBookmarks] = useState<BookmarkEntry[]>([]);
+  const [edition, setEdition] = useState<ReturnType<typeof currentEdition>>('madani-1405');
   const progress = useHifzProgress();
 
   // Recently opened + bookmarks are local-only, read once on mount.
@@ -72,6 +65,7 @@ export default function SurahList({ variant = 'full' }: { variant?: 'full' | 'dr
         );
       }
       setBookmarks(loadBookmarks());
+      setEdition(currentEdition());
     } catch {
       /* storage unavailable — the list still works */
     }
@@ -105,15 +99,19 @@ export default function SurahList({ variant = 'full' }: { variant?: 'full' | 'dr
 
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase();
-    const needleAr = normArabic(q.trim());
     let list = ALL_SURAHS;
     if (needle) {
+      // One matcher with the search screen (v1.34): transliteration
+      // aliases ("Baqra", "Yaseen", "Naziyat"), Arabic without
+      // diacritics and Urdu-script names all filter here too.
+      const matched = new Set(
+        matchSurahsByName(q, ALL_SURAHS.length, { exactOnly: false }).map((s) => s.id),
+      );
       list = ALL_SURAHS.filter(
         (s) =>
-          s.name.toLowerCase().includes(needle) ||
+          matched.has(s.id) ||
           s.meaning.toLowerCase().includes(needle) ||
-          String(s.id) === needle ||
-          (needleAr.length > 0 && normArabic(s.arabic).includes(needleAr)),
+          String(s.id) === needle,
       );
     }
     // Progress filter (restored from the pre-rebuild list): applies on top
@@ -153,7 +151,7 @@ export default function SurahList({ variant = 'full' }: { variant?: 'full' | 'dr
             value={q}
             onChange={(e) => setQ(e.target.value)}
             placeholder={t('list.searchPlaceholder')}
-            className="w-full rounded-full border border-[#E8EAED] bg-white px-4 py-2.5 text-sm outline-none focus:border-[#1FA36B]"
+            className="w-full rounded-full border border-[#E8EAED] bg-white px-4 py-2.5 text-sm outline-none focus:border-[#15803D]"
           />
         </label>
       )}
@@ -175,7 +173,7 @@ export default function SurahList({ variant = 'full' }: { variant?: 'full' | 'dr
               onClick={() => setFilter(f)}
               className={`rounded-full px-3.5 py-1.5 text-sm font-semibold ${
                 filter === f
-                  ? 'bg-[#1FA36B] text-white shadow-sm'
+                  ? 'bg-[#15803D] text-white shadow-sm'
                   : 'bg-[#F3F4F6] text-[#6B7280] hover:bg-[#E8EAED]'
               }`}
             >
@@ -199,11 +197,11 @@ export default function SurahList({ variant = 'full' }: { variant?: 'full' | 'dr
               </span>
               <span>
                 <span className="block text-base font-bold text-[#111827]">{recentlyRead.name}</span>
-                <span className="block text-xs text-[#6B7280]">PG. {SURAH_FIRST_PAGE[recentlyRead.id] ?? 1}</span>
+                <span className="block text-xs text-[#6B7280]">{t('list.pg').replace('{n}', String(surahFirstPageForEdition(edition)[recentlyRead.id] ?? 1))}</span>
               </span>
             </span>
             <span className="ml-auto flex w-12 items-center justify-center bg-[#D9F7E8]">
-              <svg viewBox="0 0 24 24" fill="none" stroke="#1FA36B" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5 text-[#15803D]" aria-hidden="true">
                 <path d="M8.25 4.5l7.5 7.5-7.5 7.5" />
               </svg>
             </span>
@@ -218,7 +216,7 @@ export default function SurahList({ variant = 'full' }: { variant?: 'full' | 'dr
       ) : (
         <div className="mt-4 flex flex-wrap items-baseline justify-between gap-2">
           <h2 id="surahs-heading" className="text-xl font-bold text-[#111827] sm:text-2xl">{t('rb.list.juzSurahLists')}</h2>
-          <Link href="/hifz/juz-amma" className="text-sm font-semibold text-[#1FA36B] hover:underline">
+          <Link href="/hifz/juz-amma" className="text-sm font-semibold text-[#15803D] hover:underline">
             {t('list.juzAmmaPath')}
           </Link>
         </div>
@@ -259,7 +257,7 @@ export default function SurahList({ variant = 'full' }: { variant?: 'full' | 'dr
           (it also lives on the hub); the full variant has it by the
           heading instead. */}
       {drawer && (
-        <Link href="/hifz/juz-amma" className="mt-3 block text-sm font-semibold text-[#1FA36B] hover:underline">
+        <Link href="/hifz/juz-amma" className="mt-3 block text-sm font-semibold text-[#15803D] hover:underline">
           {t('list.juzAmmaPath')}
         </Link>
       )}
@@ -321,7 +319,7 @@ export default function SurahList({ variant = 'full' }: { variant?: 'full' | 'dr
             return (
               <li key={j.n}>
                 <Link href={`/hifz/juz/${j.n}`} className="flex min-w-0 items-center gap-3 px-4 py-3 hover:bg-[#F3F4F6]">
-                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#E4FFF2] text-xs font-bold text-[#1FA36B]">
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#E4FFF2] text-xs font-bold text-[#15803D]">
                     {j.n}
                   </span>
                   <span className="min-w-0 flex-1">
@@ -349,7 +347,7 @@ export default function SurahList({ variant = 'full' }: { variant?: 'full' | 'dr
           {bookmarked.length === 0 ? (
             <div className="p-5 text-center">
               <p className="text-sm text-[#6B7280]">{t('rb.list.noBookmarks')}</p>
-              <Link href="/hifz/bookmarks" className="mt-3 inline-block rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1FA36B]">{t('rb.list.viewBookmarks')} →</Link>
+              <Link href="/hifz/bookmarks" className="mt-3 inline-block rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#15803D]">{t('rb.list.viewBookmarks')} →</Link>
             </div>
           ) : (
             <>
@@ -358,8 +356,11 @@ export default function SurahList({ variant = 'full' }: { variant?: 'full' | 'dr
                   if (b.kind === 'page') {
                     return (
                       <li key={`page-${b.page}-${i}`}>
-                        <Link href={`/hifz/mushaf/${b.page}`} className="flex min-w-0 items-center gap-3 px-4 py-3 hover:bg-[#F3F4F6]">
-                          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#E4FFF2] text-xs font-bold text-[#1FA36B]">
+                        {/* v1.24: page bookmarks carry their edition;
+                            convert by ayah into the current print and
+                            open the edition-aware reader (no 604 shell). */}
+                        <Link href={mushafHref({ page: b.page ?? 1, fromEdition: normalizeMushafEditionId(b.edition) ?? 'madani-1405', edition })} className="flex min-w-0 items-center gap-3 px-4 py-3 hover:bg-[#F3F4F6]">
+                          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#E4FFF2] text-xs font-bold text-[#15803D]">
                             {b.page}
                           </span>
                           <span className="min-w-0 flex-1">
@@ -376,7 +377,7 @@ export default function SurahList({ variant = 'full' }: { variant?: 'full' | 'dr
                   return (
                     <li key={`ayah-${b.surahNumber}-${b.verseNumber}-${i}`}>
                       <Link href={`/hifz/recite?surah=${s.slug}&ayah=${b.verseNumber}&from=hub`} className="flex min-w-0 items-center gap-3 px-4 py-3 hover:bg-[#F3F4F6]">
-                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#E4FFF2] text-xs font-bold text-[#1FA36B]">
+                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#E4FFF2] text-xs font-bold text-[#15803D]">
                           {s.id}
                         </span>
                         <span className="min-w-0 flex-1">
@@ -398,7 +399,7 @@ export default function SurahList({ variant = 'full' }: { variant?: 'full' | 'dr
                 })}
               </ul>
               <div className="border-t border-[#E8EAED] p-3 text-center">
-                <Link href="/hifz/bookmarks" className="text-sm font-semibold text-[#1FA36B] hover:underline">{t('rb.dash.viewAllBookmarks')} →</Link>
+                <Link href="/hifz/bookmarks" className="text-sm font-semibold text-[#15803D] hover:underline">{t('rb.dash.viewAllBookmarks')} →</Link>
               </div>
             </>
           )}
@@ -422,7 +423,7 @@ export default function SurahList({ variant = 'full' }: { variant?: 'full' | 'dr
               ] as const
             ).map(([href, key]) => (
               <li key={href}>
-                <Link href={href} className="text-sm font-semibold text-[#1FA36B] hover:underline">
+                <Link href={href} className="text-sm font-semibold text-[#15803D] hover:underline">
                   {t(key)}
                 </Link>
               </li>
@@ -432,19 +433,19 @@ export default function SurahList({ variant = 'full' }: { variant?: 'full' | 'dr
       ) : (
         <p className="mt-3 text-sm text-[#6B7280]">
           {filtered.length} {t('common.of')} {ALL_SURAHS.length} {t('list.surahsWord')} ·{' '}
-          <Link href="/hifz/plans" className="font-semibold text-[#1FA36B] underline">
+          <Link href="/hifz/plans" className="font-semibold text-[#15803D] underline">
             {t('common.plans')}
           </Link>
           {' · '}
-          <Link href="/hifz/test" className="font-semibold text-[#1FA36B] underline">
+          <Link href="/hifz/test" className="font-semibold text-[#15803D] underline">
             {t('common.testMode')}
           </Link>
           {' · '}
-          <Link href="/hifz/search" className="font-semibold text-[#1FA36B] underline">
+          <Link href="/hifz/search" className="font-semibold text-[#15803D] underline">
             {t('common.voiceSearch')}
           </Link>
           {' · '}
-          <Link href="/hifz/challenges" className="font-semibold text-[#1FA36B] underline">
+          <Link href="/hifz/challenges" className="font-semibold text-[#15803D] underline">
             {t('common.challenges')}
           </Link>
         </p>
@@ -483,9 +484,9 @@ function SurahRow({
           {showProgress && hasData && (
             <span className="mt-1.5 block max-w-36">
               <span className="block h-1.5 overflow-hidden rounded-full bg-[#E8EAED]">
-                <span className="block h-full rounded-full bg-[#1FA36B]" style={{ width: `${pct}%` }} />
+                <span className="block h-full rounded-full bg-[#15803D]" style={{ width: `${pct}%` }} />
               </span>
-              <span className="mt-0.5 block text-[11px] font-semibold text-[#1FA36B]">
+              <span className="mt-0.5 block text-[11px] font-semibold text-[#15803D]">
                 {memorised > 0 ? t('rb.list.pctMemorised').replace('{pct}', String(pct)) : t('rb.list.nLearning').replace('{n}', String(learning))}
               </span>
             </span>

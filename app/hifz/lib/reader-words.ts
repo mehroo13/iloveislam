@@ -26,7 +26,7 @@
 // lib/word-numbering.ts tokenIndexOfSpoken) — the keys in this file
 // are display keys, not engine keys.
 
-import { splitSpokenWords, splitWords } from './alignment';
+import { isNonSpokenToken, splitSpokenWords, splitWords } from './alignment';
 import {
   cleanMushafIndopak,
   cleanMushafUthmani,
@@ -45,6 +45,38 @@ import type { QuranScript } from '../../quran/lib';
  *  with a REF number directly. */
 export function readerWordKey(surah: number, ayah: number, word: number): string {
   return `${surah}:${ayah}:${word}`;
+}
+
+/**
+ * TOKEN index (0-based) of raw word `position` (1-based) in a full
+ * ayah's Uthmani text (v1.17 canonical identity).
+ *
+ * Display keys are TOKEN-numbered (pause-mark tokens included), but
+ * a page only carries the words printed on it: an ayah continuing
+ * from the previous page (e.g. Indo-Pak 13 p4, 2:13 words 18-19)
+ * must keep the keys it had on the earlier page. Seeding the token
+ * cursor from `position - 1` (the v1.16 fix) is exact only when no
+ * pause-mark token precedes the split — each earlier "word ۚ" raw
+ * word is TWO tokens, so the continuation keys then collided with
+ * earlier words' keys and mic/audio/mistake highlights named the
+ * wrong span. The raw word's first token is the position-th SPOKEN
+ * token (pause marks ride after their word), so walk the full text
+ * counting spoken tokens. Null when the text is absent/short —
+ * callers fall back to `position - 1`.
+ */
+export function tokenIndexForRawPosition(
+  fullUthmaniText: string | undefined | null,
+  position: number,
+): number | null {
+  if (!fullUthmaniText || !(position >= 1)) return null;
+  const tokens = splitWords(fullUthmaniText);
+  let spoken = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    if (isNonSpokenToken(tokens[i].display)) continue;
+    spoken++;
+    if (spoken === position) return i;
+  }
+  return null;
 }
 
 /** Display key to light for each Quran.com audio segment of one verse.
@@ -72,13 +104,32 @@ export function readerWordKey(surah: number, ayah: number, word: number): string
  *  displayKeyForRef), never used as keys directly. */
 export function audioDisplayKeys(verse: {
   verse_key: string;
-  words?: { text_uthmani?: string; text?: string; char_type_name?: string }[];
+  text_uthmani?: string;
+  words?: { text_uthmani?: string; text?: string; char_type_name?: string; position?: number }[];
 }): string[] {
   const [sidStr, ayahStr] = verse.verse_key.split(':');
   const sid = Number(sidStr);
   const ayahNum = Number(ayahStr);
   const keys: string[] = [];
-  let cursor = 0;
+  // v1.17: a page-subset verse (continuation ayah) seeds the token
+  // cursor from the full ayah text, never restarts at 1 — otherwise
+  // Listen highlighting and word-play named the ayah's first words
+  // while the continuation words sounded. The returned array stays
+  // indexed by (segment position - 1) for a full verse; for a subset
+  // the caller maps by raw position, so pad to that index.
+  const firstWord = (verse.words ?? []).find((w) => w.char_type_name !== 'end');
+  const firstPos = firstWord?.position ?? 1;
+  let cursor =
+    firstPos > 1
+      ? (tokenIndexForRawPosition(verse.text_uthmani, firstPos) ?? firstPos - 1)
+      : 0;
+  // v1.36: padding keys are TOKEN-correct too (pause-mark tokens
+  // before the split counted) — plain positions made a pressed
+  // word's token key match the NEXT segment's padded key.
+  for (let i = 1; i < firstPos; i++) {
+    const tok = tokenIndexForRawPosition(verse.text_uthmani, i);
+    keys.push(readerWordKey(sid, ayahNum, (tok ?? i - 1) + 1));
+  }
   for (const w of verse.words ?? []) {
     if (w.char_type_name === 'end') continue;
     // First engine index of this raw word; the pause mark riding in
@@ -109,13 +160,18 @@ export function audioDisplayKeys(verse: {
  *  stay 1:1. */
 export function audioSpokenKeys(verse: {
   verse_key: string;
-  words?: { text_uthmani?: string; text?: string; char_type_name?: string }[];
+  words?: { text_uthmani?: string; text?: string; char_type_name?: string; position?: number }[];
 }): string[] {
   const [sidStr, ayahStr] = verse.verse_key.split(':');
   const sid = Number(sidStr);
   const ayahNum = Number(ayahStr);
   const keys: string[] = [];
-  let cursor = 0;
+  // v1.17 continuation seeding, as audioDisplayKeys: spoken rank of
+  // raw word p is p-1 (pause marks ride inside raw words).
+  const firstWord = (verse.words ?? []).find((w) => w.char_type_name !== 'end');
+  const firstPos = firstWord?.position ?? 1;
+  let cursor = firstPos > 1 ? firstPos - 1 : 0;
+  for (let i = 1; i < firstPos; i++) keys.push(readerWordKey(sid, ayahNum, i));
   for (const w of verse.words ?? []) {
     if (w.char_type_name === 'end') continue;
     // First SPOKEN index of this raw word; a pause mark riding in its
@@ -145,6 +201,17 @@ export interface ReaderDisplayEntry {
   isEnd: boolean;
   verseKey: string;
   keys: string[];
+  /** Index of this entry's last raw word within its verse, counting
+   *  non-end raw words in the order the caller feeds them (the
+   *  fixed-layout engine feeds a whole page, line by line, so this
+   *  is the page-local raw index the Listen activeWord highlight
+   *  uses — a merged pause mark takes the mark's index, exactly as
+   *  MushafPageFrame counted it). -1 for rosette entries. */
+  verseWordIdx: number;
+  /** Raw word position inside its verse (1-based; end marker =
+   *  words+1). v1.16: maps the entry to its QPC glyph code /
+   *  Nastaleeq token. 0 when the caller did not supply positions. */
+  position: number;
 }
 
 /**
@@ -172,20 +239,44 @@ export interface ReaderDisplayEntry {
  * every later highlight by one. Keys always count Uthmani tokens;
  * `clean` (default Uthmani) cleans the display text. */
 export function displayEntriesForLine(
-  words: { text: string; keyText?: string; isEnd: boolean; verseKey: string }[],
+  words: {
+    text: string;
+    keyText?: string;
+    isEnd: boolean;
+    verseKey: string;
+    position?: number;
+    /** TOKEN cursor seed for a continuation word (v1.17): the token
+     *  index of this raw word in the full ayah, from
+     *  tokenIndexForRawPosition. Falls back to position - 1. */
+    tokenSeed?: number;
+  }[],
   cursors: Map<string, number>,
   clean: (text: string) => string = cleanMushafUthmani,
+  rawCursors: Map<string, number> = new Map(),
 ): ReaderDisplayEntry[] {
   const entries: ReaderDisplayEntry[] = [];
   for (const w of words) {
     if (w.isEnd) {
-      entries.push({ text: w.text, isEnd: true, verseKey: w.verseKey, keys: [] });
+      entries.push({ text: w.text, isEnd: true, verseKey: w.verseKey, keys: [], verseWordIdx: -1, position: w.position ?? 0 });
       continue;
     }
+    // Page-continuation seeding (P0, 2026-12-15): an ayah split
+    // across pages (e.g. Indo-Pak 13 p4, 2:13 words 18-19) must keep
+    // its identity — cursors seeded from the raw word position, not
+    // restarted at 1 on the continuation page. Without this the
+    // continuation words carried ids/keys 2:13:1-2, so mic
+    // highlight, mistakes and audio lit the wrong words.
+    const seed = w.position && w.position > 1 ? w.position - 1 : 0;
+    const verseWordIdx = rawCursors.get(w.verseKey) ?? seed;
+    rawCursors.set(w.verseKey, verseWordIdx + 1);
     const [sidStr, ayahStr] = w.verseKey.split(':');
     const sid = Number(sidStr);
     const ayahNum = Number(ayahStr);
-    const cursor = cursors.get(w.verseKey) ?? 0;
+    // TOKEN seed (v1.17): pause-mark tokens before a page split make
+    // position-1 undercount; the caller supplies the exact token
+    // index from the full ayah text when it has it.
+    const tokenSeed = w.tokenSeed !== undefined && w.tokenSeed >= 0 ? w.tokenSeed : seed;
+    const cursor = cursors.get(w.verseKey) ?? tokenSeed;
     const tokenCount = splitWords(w.keyText ?? w.text).length;
     const keys: string[] = [];
     for (let i = 0; i < tokenCount; i++) {
@@ -197,9 +288,10 @@ export function displayEntriesForLine(
     if (isPauseMarkOnly(text) && entries.length > 0) {
       entries[entries.length - 1].text += text;
       entries[entries.length - 1].keys.push(...keys);
+      entries[entries.length - 1].verseWordIdx = verseWordIdx;
       continue;
     }
-    entries.push({ text, isEnd: false, verseKey: w.verseKey, keys });
+    entries.push({ text, isEnd: false, verseKey: w.verseKey, keys, verseWordIdx, position: w.position ?? 0 });
   }
   return entries;
 }
@@ -218,7 +310,7 @@ export function displayEntriesForLine(
 export function verseDisplayWords(
   verse: MushafVerse,
   script: QuranScript = 'uthmani',
-): { text: string; keys: string[] }[] {
+): { text: string; keys: string[]; position: number }[] {
   const indopak = script === 'indopak';
   const entries = displayEntriesForLine(
     (verse.words ?? [])
@@ -228,9 +320,11 @@ export function verseDisplayWords(
         keyText: w.text_uthmani ?? '',
         isEnd: false,
         verseKey: verse.verse_key,
+        position: w.position,
+        tokenSeed: tokenIndexForRawPosition(verse.text_uthmani, w.position) ?? undefined,
       })),
     new Map(),
     indopak ? cleanMushafIndopak : cleanMushafUthmani,
   );
-  return entries.map((e) => ({ text: e.text, keys: e.keys }));
+  return entries.map((e) => ({ text: e.text, keys: e.keys, position: e.position }));
 }

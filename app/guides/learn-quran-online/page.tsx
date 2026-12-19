@@ -21,7 +21,7 @@ import {
 
 const TITLE = 'Learn Quran Online Free — Read, Listen & Recite';
 const DESCRIPTION =
-  'Learn the Quran online for free: read the Madani Mushaf page by page, listen to recitation, and practise aloud with instant word-by-word feedback. No sign-up needed.';
+  'Learn the Quran online: read the Madani Mushaf page by page, listen to recitation, and practise aloud with instant word-by-word feedback. ';
 
 export const metadata: Metadata = {
   title: `${TITLE} | I Love Islam`,
@@ -53,11 +53,11 @@ export const metadata: Metadata = {
 const FAQS: Faq[] = [
   {
     q: 'Can I learn the Quran online as a complete beginner?',
-    a: 'Yes. A good place to start is Al-Fatihah and the short surahs at the end of the Quran (Juz Amma). You can read them in the Mushaf, listen to them recited, and practise them aloud with the coach — all on this site, for free.',
+    a: 'Yes. A good place to start is Al-Fatihah and the short surahs at the end of the Quran (Juz Amma). You can read them in the Mushaf, listen to them recited, and practise them aloud with the coach — all on this site.',
   },
   {
-    q: 'Is it free to learn the Quran online here?',
-    a: 'Yes. Everything is free: the whole Quran, the Mushaf reader, recitation audio, translations, tafsir, the AI coach and the hifz plans. There is no paid tier, no paywall and no sign-up needed.',
+    q: 'What can I learn online here?',
+    a: 'The whole Quran, the Mushaf reader, recitation audio, translations, tafsir, the AI coach and the hifz plans are here.',
   },
   {
     q: 'Can I listen to the Quran online here?',
@@ -112,7 +112,7 @@ export default function LearnQuranOnlineGuide() {
         <div className={card}>
           <p className="text-sm leading-relaxed text-[#6B7280]">
             Learning the Quran online means you can read, listen, understand and practise —
-            all in your browser, for free, with no sign-up. This site brings the whole Quran
+            all in your browser. This site brings the whole Quran
             together in one place: the Mushaf to read, recitation to listen to, translations
             and tafsir to understand, and an AI coach that listens while you recite aloud and
             checks every word. This guide explains how to use each part, whether you are

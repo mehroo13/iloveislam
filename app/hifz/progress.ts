@@ -76,6 +76,22 @@ export interface AyahProgress {
   lastPeekAt?: string | null;
   /** Total peeks on this ayah, across all sessions. */
   peekCount?: number;
+  /**
+   * Sabaq/Sabqi/Manzil (v1.12): ISO date-time this ayah FIRST left
+   * 'new' (first learned — markAttempt / markManualPractice set it
+   * once, never overwrite it). This is what makes Sabqi honest:
+   * "recently learned", not "recently touched" (lastPractised moves
+   * on every revision, so it can never define Sabqi).
+   *
+   * Optional, same pattern as lastPeekAt: records saved before this
+   * field existed load unchanged and simply have no learnedAt. Such
+   * pre-existing learning/memorised ayahs are NEVER given a fabricated
+   * date later — a later practice does not set it (only the
+   * new → learning/memorised transition does). The SSM queue treats
+   * pre-existing memorised ayahs as Manzil-eligible and Sabqi fills
+   * from lessons learned after this field shipped.
+   */
+  learnedAt?: string;
 }
 
 export interface HifzProgress {
@@ -215,23 +231,32 @@ export interface HifzSettings {
   /** Save session audio data (on-device only) so recordings can play back. */
   saveAudio?: boolean;
   /**
-   * Selected microphone deviceId (mic round 2, capture job — the mic
-   * picker in the coach / reader / Settings → Recitation). null (or
-   * absent) = the operating system's default microphone. Optional
-   * for old saves.
+   * Legacy selected-microphone deviceId (the v1.7 mic picker). The
+   * picker was removed in v1.8 (item 3): capture always uses the OS
+   * routing (phone mic, or handsfree/headset when connected), so this
+   * is ignored and cleared on load. Kept in the shape only so old
+   * saves/imports still parse.
    */
   micDeviceId?: string | null;
   /** Sound + vibration on test-question completion. */
   testSound?: boolean;
   /** Mushaf text size: 15 = large type, 16 = compact type. Stored as 15|16
-   *  for compatibility; both show the same 15-line page — the value
-   *  never changes the line breaks, only the type size. */
+   *  for compatibility; both show the same page — the value never
+   *  changes the line breaks, only the type size. (Lines per page
+   *  itself is the print choice, `mushafEdition` below: Madani 15,
+   *  Indo-Pak 13/15/16/9.) */
   mushafLines?: 15 | 16;
   /** Mushaf Type picker (fourth refinement, 2026-11-25; made real,
-   *  2026-11-25): the print edition the reader shows — each edition
-   *  renders its own real page/line map (see lib/mushaf-edition.ts
-   *  and lib/mushaf-layouts.ts). */
+   *  2026-11-25; lines-per-page prints added v1.12): the print
+   *  edition the reader shows — each edition renders its own real
+   *  page/line map (see lib/mushaf-edition.ts and
+   *  lib/mushaf-layouts.ts). */
   mushafEdition?: import('./lib/mushaf-edition').MushafEditionId;
+  /** Lines per page (Settings only, v1.14): 13/15/16. Absent = no
+   *  stored choice = 15 lines for every script (the default). 13/16
+   *  are the real Indo-Pak prints; Madani is real 15 only. Distinct
+   *  from `mushafLines` above, which is text size only. */
+  mushafLinesPerPage?: 9 | 13 | 15 | 16;
   /** Selected tafsir (Settings → Tafsir); default Ibn Kathir (Abridged). */
   tafsirId?: number;
   /** Colour-code the mushaf by ayah topic (study aid, §23). */
@@ -259,7 +284,7 @@ export interface HifzSettings {
   colorSimilarPhrases?: boolean;
   /** Theme: light / dark / sepia. 'auto' follows the system (prefers-color-scheme). */
   theme?: 'light' | 'dark' | 'sepia' | 'auto';
-  /** UI language (EN/AR/FR/ID/MS/RU/HI/UR). AR + UR render full RTL. */
+  /** UI language — 13 locales (EN/AR/UR/FR/ID/MS/RU/HI/TR/ES/DE/HA/PT). AR + UR render full RTL. */
   language?: string;
   /**
    * BB: optional guest display name (local only, never synced, never
@@ -267,6 +292,19 @@ export interface HifzSettings {
    * Empty / absent = guest, and the greeting stays a plain "Salam!".
    */
   displayName?: string;
+  /**
+   * Recognition model tier (v1.12, Mehran 2026-12-14): 'lite' is the
+   * default everywhere — bundled in the app, works offline at once.
+   * 'full' is an explicit Settings choice only (68 MB one-time
+   * download). ABSENT = never chosen = lite; the field is written
+   * only by the Settings picker (lib/engine-tier.ts), never by
+   * createDefaultSettings, so existing users — who had full forced
+   * on them before v1.12 and may have it cached — default to lite
+   * while their cached full model stays usable if they switch.
+   */
+  engineTier?: 'lite' | 'full';
+  /** v1.29 Recitation Studio prefs (mode/engine/hide/hints). Absent = defaults (memory, lite). */
+  mic31?: import('./lib/recitation-studio').StudioPrefs;
 }
 
 /* ------------------------------------------------------------------ */
@@ -281,6 +319,38 @@ export function localDateString(d: Date = new Date()): string {
   return `${y}-${m}-${day}`;
 }
 
+/**
+ * Local calendar day (YYYY-MM-DD) an ISO timestamp belongs to (v1.24
+ * Phase 2). Slicing the ISO string gives the UTC day, which put a
+ * late-night Sydney practice (UTC+11) on yesterday and an early-morning
+ * practice west of UTC on tomorrow — activity, streaks, revision due
+ * dates and mistake trends all disagreed with the session-date streak.
+ * The one exception is the hand-logged noon-UTC stamp
+ * (`YYYY-MM-DDT12:00:00.000Z`, markManualPractice): that stamp ENCODES
+ * the session's local date, so it reads back as written in every
+ * timezone (same rule lib/ssm.ts already used). A bare YYYY-MM-DD is
+ * already a local date. Invalid input returns '' (never matches a day).
+ */
+export function localDayOfIso(iso: string): string {
+  if (typeof iso !== 'string' || !iso) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;
+  if (/^\d{4}-\d{2}-\d{2}T12:00:00\.000Z$/.test(iso)) return iso.slice(0, 10);
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? '' : localDateString(d);
+}
+
+/** BCP-47 tag for chart date labels, from the saved UI language
+ *  (v1.24). progress.ts cannot import i18n (i18n imports progress),
+ *  so it reads the same settings field directly. English uses
+ *  en-GB to match lib/i18n localeTag(). */
+export function chartLocaleTag(): string {
+  try {
+    const lang = loadSettings().language;
+    if (typeof lang === 'string' && lang) return lang === 'en' ? 'en-GB' : lang;
+  } catch { /* defaults below */ }
+  return 'en-GB';
+}
+
 /** YYYY-MM-DD of the local day before `dateStr` (YYYY-MM-DD). */
 export function previousLocalDate(dateStr: string): string {
   const [y, m, d] = dateStr.split('-').map(Number);
@@ -293,9 +363,10 @@ export function previousLocalDate(dateStr: string): string {
 /*  Storage failure — never crash, one-line notice (spec §5.1).        */
 /* ------------------------------------------------------------------ */
 
-let storageNotice: string | null = null;
+let storageNotice: string | null = null; // v1.24: an i18n KEY, translated by callers
 
-/** One-line notice when progress could not be saved/loaded, else null. */
+/** One-line notice KEY when progress could not be saved/loaded, else null.
+ *  Callers render t(key) — progress.ts cannot import i18n (cycle). */
 export function getStorageNotice(): string | null {
   return storageNotice;
 }
@@ -317,7 +388,7 @@ function readKey(key: string): string | null {
     if (!storageAvailable()) return null;
     return window.localStorage.getItem(key);
   } catch {
-    storageNotice = 'Progress could not be loaded — browser storage is unavailable.';
+    storageNotice = 'storage.loadFail';
     return null;
   }
 }
@@ -325,13 +396,13 @@ function readKey(key: string): string | null {
 function writeKey(key: string, value: string): boolean {
   try {
     if (!storageAvailable()) {
-      storageNotice = 'Progress is not being saved — browser storage is unavailable.';
+      storageNotice = 'storage.notSaved';
       return false;
     }
     window.localStorage.setItem(key, value);
     return true;
   } catch {
-    storageNotice = 'Progress could not be saved — browser storage is full or blocked.';
+    storageNotice = 'storage.saveFail';
     return false;
   }
 }
@@ -424,12 +495,45 @@ export function loadProgress(): HifzProgress {
   } catch {
     // Corrupt stored JSON: fall through to a fresh default.
   }
-  storageNotice = 'Saved progress could not be read, so a fresh record was started.';
+  storageNotice = 'storage.freshRecord';
   return createDefaultProgress();
 }
 
+let lastSavedProgress: string | null = null;
+let progressFlushInstalled = false;
+
+/** Flush the last saved progress on pagehide / background (v1.25):
+ *  re-write only when storage no longer holds exactly the last
+ *  saved document, so backgrounding/closing can never lose the
+ *  final state, duplicate a write, or resurrect stale data over a
+ *  newer write from another tab. */
+export function flushProgressOnHide(): boolean {
+  try {
+    if (typeof window === 'undefined' || lastSavedProgress === null) return false;
+    if (window.localStorage.getItem(HIFZ_PROGRESS_KEY) === lastSavedProgress) return false;
+    return writeKey(HIFZ_PROGRESS_KEY, lastSavedProgress);
+  } catch {
+    return false;
+  }
+}
+
+function installProgressFlush(): void {
+  if (progressFlushInstalled || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+  progressFlushInstalled = true;
+  window.addEventListener('pagehide', flushProgressOnHide);
+  if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushProgressOnHide();
+  });
+}
+
 export function saveProgress(progress: HifzProgress): boolean {
-  return writeKey(HIFZ_PROGRESS_KEY, JSON.stringify(progress));
+  const serialized = JSON.stringify(progress);
+  const ok = writeKey(HIFZ_PROGRESS_KEY, serialized);
+  if (ok) {
+    lastSavedProgress = serialized;
+    installProgressFlush();
+  }
+  return ok;
 }
 
 /**
@@ -480,10 +584,17 @@ export function loadSettings(): HifzSettings {
   try {
     const parsed = JSON.parse(raw) as Partial<HifzSettings>;
     const defaults = createDefaultSettings();
-    return {
+    const settings = {
       ...defaults,
       ...parsed,
+      // v1.8 (item 3): a previously picked microphone must never pin
+      // capture again — OS routing decides. Clear it once, durably.
+      micDeviceId: null,
     };
+    if (parsed.micDeviceId) {
+      writeKey(HIFZ_SETTINGS_KEY, JSON.stringify(settings));
+    }
+    return settings;
   } catch {
     return createDefaultSettings();
   }
@@ -517,6 +628,13 @@ export function markAttempt(
     lastPractised: null,
     attempts: 0,
   };
+  // SSM (v1.12): learnedAt is set ONCE, when the ayah first leaves
+  // 'new' (every result below moves it to learning/memorised). An
+  // ayah already learning/memorised without one predates the field —
+  // it stays without one (no fabricated date; see AyahProgress).
+  const learnedAt =
+    prev.learnedAt ?? (prev.status === 'new' ? now.toISOString() : undefined);
+  const learned = learnedAt ? { learnedAt } : {};
   let next: AyahProgress;
   if (result === 'correct') {
     const streak = prev.correctStreak + 1;
@@ -530,6 +648,7 @@ export function markAttempt(
       // peek count is kept as history.
       lastPeekAt: null,
       peekCount: prev.peekCount ?? 0,
+      ...learned,
     };
   } else if (result === 'peek') {
     next = {
@@ -539,6 +658,7 @@ export function markAttempt(
       attempts: prev.attempts + 1,
       lastPeekAt: now.toISOString(),
       peekCount: (prev.peekCount ?? 0) + 1,
+      ...learned,
     };
   } else {
     next = {
@@ -548,6 +668,7 @@ export function markAttempt(
       attempts: prev.attempts + 1,
       lastPeekAt: prev.lastPeekAt ?? null,
       peekCount: prev.peekCount ?? 0,
+      ...learned,
     };
   }
   return { ...progress, ayahs: { ...progress.ayahs, [key]: next } };
@@ -561,7 +682,7 @@ export function markAttempt(
  *  it just names no ayah, so it can never move a per-ayah status. */
 export function ayahsPractisedOn(progress: HifzProgress, dateStr: string): number {
   const perAyah = Object.values(progress.ayahs).filter(
-    (a) => a.lastPractised !== null && a.lastPractised.slice(0, 10) === dateStr,
+    (a) => a.lastPractised !== null && localDayOfIso(a.lastPractised) === dateStr,
   ).length;
   return perAyah + handLoggedAyahsOn(progress, dateStr);
 }
@@ -615,7 +736,7 @@ export function markManualPractice(
       attempts: 0,
     };
     const lastPractised =
-      !prev.lastPractised || prev.lastPractised.slice(0, 10) <= dateStr
+      !prev.lastPractised || localDayOfIso(prev.lastPractised) <= dateStr
         ? stamp
         : prev.lastPractised;
     const status: AyahStatus =
@@ -626,9 +747,82 @@ export function markManualPractice(
       correctStreak: prev.correctStreak,
       lastPractised,
       attempts: prev.attempts + 1,
+      // SSM (v1.12): a memorisation/revision session that first moves
+      // an ayah out of 'new' stamps learnedAt with the SESSION date
+      // (the day it was learned, like lastPractised above). Reading
+      // never does (reading ≠ learning), and an ayah already
+      // learning/memorised without one keeps having none — no
+      // fabricated date for pre-existing records.
+      ...(prev.learnedAt
+        ? { learnedAt: prev.learnedAt }
+        : type !== 'reading' && prev.status === 'new'
+          ? { learnedAt: stamp }
+          : {}),
     };
   }
   return { ...progress, ayahs: nextAyahs };
+}
+
+/**
+ * Merge two devices' records for ONE ayah (cloud sync, lib/sync.ts
+ * mergeProgress). The record practised more recently wins wholesale
+ * (status / streak / attempts / peek flag) — EXCEPT learnedAt, which
+ * keeps the EARLIEST value either device holds: the day an ayah was
+ * first learned is a fact about the past, and the newer record (say,
+ * revised today on the other phone) must never erase or move it, or
+ * Sabqi would silently lose the lesson. Pure; lives here (not in
+ * sync.ts) so the guard test can compile it without Supabase.
+ */
+export function mergeAyahProgress(
+  local: AyahProgress | undefined,
+  cloud: AyahProgress | undefined,
+): AyahProgress | undefined {
+  if (!local) return cloud;
+  if (!cloud) return local;
+  const cloudNewer =
+    !!cloud.lastPractised &&
+    (!local.lastPractised || cloud.lastPractised > local.lastPractised);
+  const winner = cloudNewer ? cloud : local;
+  const learnedAt =
+    local.learnedAt && cloud.learnedAt
+      ? local.learnedAt < cloud.learnedAt
+        ? local.learnedAt
+        : cloud.learnedAt
+      : (local.learnedAt ?? cloud.learnedAt);
+  return learnedAt ? { ...winner, learnedAt } : winner;
+}
+
+/**
+ * Manual "mark memorised / unmark" toggle (surah + ayah pages).
+ * Same status/streak/attempts semantics those pages always had,
+ * but the record is built here so learnedAt (SSM v1.12) and the
+ * peek history survive the toggle: marking a never-touched ayah
+ * memorised stamps learnedAt now (it first leaves 'new' here);
+ * unmarking/re-marking keeps the original learnedAt; a
+ * pre-existing record without one stays without one.
+ */
+export function setAyahMemorised(
+  progress: HifzProgress,
+  surah: number,
+  ayah: number,
+  memorised: boolean,
+  now: Date = new Date(),
+): HifzProgress {
+  const key = ayahKey(surah, ayah);
+  const prev = progress.ayahs[key];
+  const nowIso = now.toISOString();
+  const learnedAt =
+    prev?.learnedAt ?? (!prev || prev.status === 'new' ? nowIso : undefined);
+  const next: AyahProgress = {
+    status: memorised ? 'memorised' : 'learning',
+    correctStreak: memorised ? CORRECT_STREAK_FOR_MEMORISED : 0,
+    lastPractised: nowIso,
+    attempts: (prev?.attempts ?? 0) + 1,
+    ...(prev?.lastPeekAt !== undefined ? { lastPeekAt: prev.lastPeekAt } : {}),
+    ...(prev?.peekCount !== undefined ? { peekCount: prev.peekCount } : {}),
+    ...(learnedAt ? { learnedAt } : {}),
+  };
+  return { ...progress, ayahs: { ...progress.ayahs, [key]: next } };
 }
 
 /** True when the daily goal is met: goal minutes OR 5 ayahs practised,
@@ -864,7 +1058,7 @@ export function addMistake(
       m.ayah === entry.ayah &&
       m.word === entry.word &&
       typeof m.date === 'string' &&
-      m.date.slice(0, 10) === day,
+      localDayOfIso(m.date) === day,
   );
   let next: MistakeEntry[];
   if (idx >= 0) {
@@ -907,6 +1101,104 @@ export interface HifzExport {
   bookmarks?: import('./lib/bookmarks').BookmarkEntry[];
   /** Stage 5 (§6): group challenges, where present. Optional, same reason. */
   challenges?: import('./lib/challenges').GroupChallenge[];
+  /** P0 backup completeness (2026-12-15): goals + reader position.
+   *  Optional so older exports still import. Recordings (audio blobs
+   *  in IndexedDB) are NOT in the JSON backup — stated, not faked. */
+  goals?: unknown[];
+  readerPosition?: Record<string, unknown> | null;
+  /** v1.17 backup completeness: every other personal on-device key
+   * (sessions, coach/test history, SSM, khatm, practice tools, family/
+   * league rosters, reminders, reader prefs…) as raw localStorage
+   * strings, allowlisted by BACKUP_LOCAL_KEYS. Auth session, ad
+   * consent/mode, mic device/denied flags and sync timestamps are
+   * NEVER exported. Recordings (IndexedDB blobs) still not in JSON. */
+  localData?: Record<string, string>;
+}
+
+/** Personal keys carried in a backup beyond the typed fields above. */
+export const BACKUP_LOCAL_KEYS = [
+  'ili_sessions_v1', 'ili_coach_sessions_v1', 'ili_hifz_test_sessions_v1',
+  'ili_hifz_test_in_progress_v1', 'ili_test_ranges_v1', 'ili_hifz_best_test_v1',
+  'ili_test_settings_v1', 'ili_ssm_v1', 'ili_khatm_plan_v1',
+  'ili_ramadan_khatm_v1', 'ili_word_meanings_v1', 'ili_family_roster_v1',
+  'ili_league_members_v1', 'ili_practice_reminder_v1', 'ili_reminders_fired_v1',
+  'ili_practice_name', 'ili_memorize_practice_v1', 'ili_last_read_v1',
+  'ili_mushaf_reader_pos_v1', 'ili_hifz_mode_v1', 'ili_hifz_listen_pos_v1',
+  'ili_hifz_listen_v1', 'ili_hifz_recent_surahs_v1', 'ili_hifz_recent_searches_v1',
+  'ili_recent_searches_v1', 'ili_hifz_tafsir_v1', 'ili_reader_layout_v1', 'ili_reader_page_flow_v1',
+  'ili_reader_mushaf_zoom_v1', 'ili_reader_text_size_v1',
+  'ili_mushaf_show_translit_v1', 'ili_mushaf_tap_trans_v1',
+  'ili_mushaf_pack_wifi_only_v1', 'ili_audio_packs_v1', 'ili_onboarded_v1',
+  'ili_opening_seen', 'ili_reader_word_tip_seen_v1', 'hifz_script_v1',
+  'ili_city', 'ili_prayer_coords', 'ili_prayer_method',
+  // v1.34 private learning profile: weak book, FSRS book, prefs.
+  'ili_coach31_v1', 'ili_fsrs_v1', 'ili_learning_profile_v1',
+  // v1.35 backup completeness: recognition reports (new + legacy),
+  // planner prefs + saved plan, display prefs, tafsir study notes,
+  // profile slot, download-over preference, goals document (the
+  // typed `goals` field also carries them; the raw key keeps the
+  // goals screen's own store in step on restore).
+  'ili_ai_feedback_v1', 'ili33_disputes', 'ili_planner_v1',
+  'ili_saved_plan', 'ili_display_v1', 'ili_tafsir_study_v1',
+  'ili_profile_slot', 'ili_download_over_v1', 'ili_goals_v1',
+] as const;
+const BACKUP_LOCAL_KEY_SET = new Set<string>(BACKUP_LOCAL_KEYS);
+
+/** Collect allowlisted personal keys from a Storage-like object. Pure. */
+export function collectBackupLocalData(
+  storage: { getItem(k: string): string | null } | null | undefined,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!storage) return out;
+  for (const k of BACKUP_LOCAL_KEYS) {
+    try { const v = storage.getItem(k); if (typeof v === 'string') out[k] = v; } catch { /* skip */ }
+  }
+  return out;
+}
+
+/** Sanitise an imported localData map: allowlisted keys, string values
+ * only, size-capped. Anything else (auth, ads, junk) is dropped. Pure. */
+export function sanitiseBackupLocalData(value: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (typeof value !== 'object' || value === null) return out;
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (BACKUP_LOCAL_KEY_SET.has(k) && typeof v === 'string' && v.length <= 5_000_000) out[k] = v;
+  }
+  return out;
+}
+
+/**
+ * Write sanitised localData back; returns keys actually written.
+ *
+ * REPLACE semantics (v1.35): restoring a backup replaces the
+ * allowlisted personal keys wholesale — a key absent from the backup
+ * (including an empty/older backup with no localData at all) is
+ * REMOVED from this device, never silently merged with whatever was
+ * here. Callers must confirm with the user first
+ * (backup.replaceConfirm). Non-allowlisted keys (auth session, ad
+ * consent, mic device flags, model caches) are never touched.
+ * A storage without removeItem can only write (merge) — the real
+ * localStorage always has it.
+ */
+export function applyBackupLocalData(
+  data: Record<string, string>,
+  storage: {
+    setItem(k: string, v: string): void;
+    removeItem?: (k: string) => void;
+  } | null | undefined,
+): string[] {
+  const written: string[] = [];
+  if (!storage) return written;
+  const clean = sanitiseBackupLocalData(data);
+  for (const k of BACKUP_LOCAL_KEYS) {
+    if (!(k in clean)) {
+      try { storage.removeItem?.(k); } catch { /* keep going */ }
+    }
+  }
+  for (const [k, v] of Object.entries(clean)) {
+    try { storage.setItem(k, v); written.push(k); } catch { /* quota: keep going */ }
+  }
+  return written;
 }
 
 export function exportProgress(
@@ -916,6 +1208,9 @@ export function exportProgress(
   extras?: {
     bookmarks?: import('./lib/bookmarks').BookmarkEntry[];
     challenges?: import('./lib/challenges').GroupChallenge[];
+    goals?: unknown[];
+    readerPosition?: Record<string, unknown> | null;
+    localData?: Record<string, string>;
   },
 ): string {
   const doc: HifzExport = {
@@ -926,6 +1221,10 @@ export function exportProgress(
     settings,
     ...(extras?.bookmarks ? { bookmarks: extras.bookmarks } : {}),
     ...(extras?.challenges ? { challenges: extras.challenges } : {}),
+    ...(extras?.goals ? { goals: extras.goals } : {}),
+    ...(extras?.readerPosition ? { readerPosition: extras.readerPosition } : {}),
+    ...(extras?.localData && Object.keys(extras.localData).length
+      ? { localData: sanitiseBackupLocalData(extras.localData) } : {}),
   };
   return JSON.stringify(doc, null, 2);
 }
@@ -938,6 +1237,9 @@ export type ImportResult =
       settings: HifzSettings;
       bookmarks: import('./lib/bookmarks').BookmarkEntry[];
       challenges: import('./lib/challenges').GroupChallenge[];
+      goals: unknown[];
+      readerPosition: Record<string, unknown> | null;
+      localData: Record<string, string>;
     }
   | { ok: false; error: string };
 
@@ -947,19 +1249,19 @@ export function importProgress(json: string): ImportResult {
   try {
     parsed = JSON.parse(json);
   } catch {
-    return { ok: false, error: 'That file is not valid JSON.' };
+    return { ok: false, error: 'import.notJson' };
   }
   if (typeof parsed !== 'object' || parsed === null) {
-    return { ok: false, error: 'That file does not contain a progress export.' };
+    return { ok: false, error: 'import.noExport' };
   }
   const doc = parsed as Record<string, unknown>;
   if (doc.kind !== 'hifz-export' && doc.kind !== 'iloveislam-hifz-export') {
-    return { ok: false, error: 'That file is not a Hifz progress export.' };
+    return { ok: false, error: 'import.notHifz' };
   }
   if (!isValidProgress(doc.progress)) {
     return {
       ok: false,
-      error: 'That export is not version 1 progress data and cannot be imported.',
+      error: 'import.badVersion',
     };
   }
   const mistakes = Array.isArray(doc.mistakes) ? (doc.mistakes as MistakeEntry[]).filter(isValidMistakeEntry) : [];
@@ -983,7 +1285,17 @@ export function importProgress(json: string): ImportResult {
           typeof (c as Record<string, unknown>).surahId === 'number',
       )
     : [];
-  return { ok: true, progress: doc.progress, mistakes, settings, bookmarks, challenges };
+  const goals = Array.isArray(doc.goals)
+    ? (doc.goals as unknown[]).filter(
+        (g) => typeof g === 'object' && g !== null && typeof (g as Record<string, unknown>).id === 'string',
+      )
+    : [];
+  const readerPosition =
+    typeof doc.readerPosition === 'object' && doc.readerPosition !== null &&
+    typeof (doc.readerPosition as Record<string, unknown>).page === 'number'
+      ? (doc.readerPosition as Record<string, unknown>)
+      : null;
+  return { ok: true, progress: doc.progress, mistakes, settings, bookmarks, challenges, goals, readerPosition, localData: sanitiseBackupLocalData(doc.localData) };
 }
 
 /**
@@ -1000,10 +1312,17 @@ function normaliseBookmarksLocal(
     if (typeof row !== 'object' || row === null) continue;
     if (row.kind === 'page') {
       const page = Number(row.page);
-      if (Number.isInteger(page) && page >= 1 && page <= 604) {
+      if (Number.isInteger(page) && page >= 1 && page <= 847) {
+        const EDITION_PAGES: Record<string, number> = {
+          'madani-1405': 604, 'madani-1421': 604, 'madani-1441': 604,
+          indopak: 610, 'indopak-13': 847, 'indopak-16': 548,
+        };
+        const ed = typeof row.edition === 'string' && (EDITION_PAGES[row.edition] ?? 0) >= page
+          ? row.edition : undefined;
         out.push({
           kind: 'page',
           page,
+          ...(ed ? { edition: ed } : {}),
           ...(typeof row.note === 'string' && row.note ? { note: row.note } : {}),
           addedAt: Number(row.addedAt ?? row.timestamp ?? Date.now()) || Date.now(),
         });
@@ -1046,7 +1365,7 @@ export function downloadProgressJson(filename: string, json: string): void {
     a.remove();
     URL.revokeObjectURL(url);
   } catch {
-    storageNotice = 'The progress file could not be downloaded in this browser.';
+    storageNotice = 'storage.downloadFail';
   }
 }
 
@@ -1076,7 +1395,7 @@ export function activityByDate(progress: HifzProgress): Record<string, number> {
   const out: Record<string, number> = {};
   for (const a of Object.values(progress.ayahs)) {
     if (!a.lastPractised) continue;
-    const day = a.lastPractised.slice(0, 10);
+    const day = localDayOfIso(a.lastPractised);
     out[day] = (out[day] ?? 0) + 1;
   }
   // Hand-logged (+1/+5) ayahs count as activity on their day too, so the
@@ -1133,7 +1452,10 @@ export function surahStrength(
     let memorised = 0;
     let learning = 0;
     for (const [key, a] of Object.entries(progress.ayahs)) {
-      if (Number(key.split(':')[0]) !== s.id) continue;
+      const [ks, ka] = key.split(':').map(Number);
+      // A corrupt/imported key outside the surah must never inflate
+      // memorised counts or completion (v1.24 Phase 2).
+      if (ks !== s.id || !(ka >= 1 && ka <= s.ayahCount)) continue;
       if (a.status === 'memorised') memorised += 1;
       else if (a.status === 'learning') learning += 1;
     }
@@ -1177,7 +1499,7 @@ export function revisionDue(
   const items: RevisionItem[] = [];
   for (const [key, a] of Object.entries(progress.ayahs)) {
     if (!a.lastPractised) continue;
-    const days = daysSince(a.lastPractised.slice(0, 10), now);
+    const days = daysSince(localDayOfIso(a.lastPractised), now);
     const dueAfter = a.status === 'memorised' ? 7 : 2;
     if (a.status === 'new') continue;
     if (days < dueAfter) continue;
@@ -1221,7 +1543,7 @@ export function peekedDue(
       ayah: ay,
       peekedAt: a.lastPeekAt,
       peekCount: a.peekCount ?? 1,
-      daysSincePeek: daysSince(a.lastPeekAt.slice(0, 10), now),
+      daysSincePeek: daysSince(localDayOfIso(a.lastPeekAt), now),
     });
   }
   items.sort((x, y) => y.peekedAt.localeCompare(x.peekedAt));
@@ -1310,7 +1632,8 @@ export function completedSurahs(
   for (const s of surahs) {
     let memorised = 0;
     for (const [key, a] of Object.entries(progress.ayahs)) {
-      if (Number(key.split(':')[0]) !== s.id) continue;
+      const [ks, ka] = key.split(':').map(Number);
+      if (ks !== s.id || !(ka >= 1 && ka <= s.ayahCount)) continue;
       if (a.status === 'memorised') memorised += 1;
     }
     if (memorised > 0 && memorised === s.ayahCount) out.push(s);
@@ -1387,7 +1710,7 @@ export function strongestSurahThisWeek(
   const counts = new Map<number, number>();
   for (const [key, a] of Object.entries(progress.ayahs)) {
     if (!a.lastPractised) continue;
-    const day = a.lastPractised.slice(0, 10);
+    const day = localDayOfIso(a.lastPractised);
     if (day < weekAgo || day > today) continue;
     const s = Number(key.split(':')[0]);
     counts.set(s, (counts.get(s) ?? 0) + 1);
@@ -1678,7 +2001,7 @@ export function mistakesPerDay(
   for (const m of mistakes) {
     if (opts?.uncorrectedOnly && m.corrected) continue;
     if (typeof m.date !== 'string') continue;
-    const day = m.date.slice(0, 10);
+    const day = localDayOfIso(m.date);
     byDay.set(day, (byDay.get(day) ?? 0) + m.attempts);
   }
   for (let i = days - 1; i >= 0; i--) {
@@ -1686,7 +2009,7 @@ export function mistakesPerDay(
     const key = localDateString(d);
     out.push({
       date: key,
-      label: d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }),
+      label: d.toLocaleDateString(chartLocaleTag(), { month: 'short', day: 'numeric' }),
       count: byDay.get(key) ?? 0,
     });
   }
@@ -1781,11 +2104,19 @@ export function accuracyTrend(
   >();
   for (const r of records) {
     if (!r.at) continue;
-    const day = r.at.slice(0, 10);
+    const day = localDayOfIso(r.at);
+    if (!day) continue;
     const prev = byDay.get(day) ?? { correct: 0, total: 0, pctSum: 0, pctCount: 0 };
+    // v1.24 Phase 2: a day with BOTH a test and a coach session used
+    // to drop the coach accuracy entirely (the pooled-counts branch
+    // won). Every scored session now contributes its own percentage
+    // (test: score/total; coach: measured pct) and the day averages
+    // sessions — no source is silently discarded, none double-counted.
     if (typeof r.total === 'number' && r.total > 0) {
       prev.correct += Math.max(0, r.correct ?? 0);
       prev.total += r.total;
+      prev.pctSum += Math.min(100, Math.max(0, ((r.correct ?? 0) / r.total) * 100));
+      prev.pctCount += 1;
     } else if (typeof r.pct === 'number' && Number.isFinite(r.pct)) {
       prev.pctSum += Math.min(100, Math.max(0, r.pct));
       prev.pctCount += 1;
@@ -1797,12 +2128,7 @@ export function accuracyTrend(
     const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
     const key = localDateString(d);
     const v = byDay.get(key);
-    const pct =
-      v && v.total > 0
-        ? Math.round((v.correct / v.total) * 100)
-        : v && v.pctCount > 0
-          ? Math.round(v.pctSum / v.pctCount)
-          : null;
+    const pct = v && v.pctCount > 0 ? Math.round(v.pctSum / v.pctCount) : null;
     out.push({ date: key, correct: v?.correct ?? 0, total: v?.total ?? 0, pct });
   }
   return out;
@@ -1840,14 +2166,14 @@ export function mistakesByTypeOverTime(
     buckets.push({
       weekStart: localDateString(monday),
       end: localDateString(end),
-      label: monday.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }),
+      label: monday.toLocaleDateString(chartLocaleTag(), { month: 'short', day: 'numeric' }),
       counts: { missed: 0, incorrect: 0, extra: 0, repeated: 0, sequence: 0, skipped: 0 },
       total: 0,
     });
   }
   for (const m of mistakes) {
     if (typeof m.date !== 'string') continue;
-    const day = m.date.slice(0, 10);
+    const day = localDayOfIso(m.date);
     const bucket = buckets.find((b) => day >= b.weekStart && day <= b.end);
     if (!bucket) continue;
     const type: MistakeType = m.type ?? 'missed';
@@ -1886,14 +2212,14 @@ export function ayahMistakeTrend(
     buckets.push({
       weekStart: localDateString(monday),
       end: localDateString(end),
-      label: monday.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }),
+      label: monday.toLocaleDateString(chartLocaleTag(), { month: 'short', day: 'numeric' }),
       mistakes: 0,
     });
   }
   for (const m of mistakes) {
     if (m.surah !== surah || m.ayah !== ayah) continue;
     if (typeof m.date !== 'string') continue;
-    const day = m.date.slice(0, 10);
+    const day = localDayOfIso(m.date);
     const bucket = buckets.find((b) => day >= b.weekStart && day <= b.end);
     if (bucket) bucket.mistakes += m.attempts;
   }
@@ -1939,7 +2265,7 @@ export function weekOverWeek(
     const days = new Set<string>();
     for (const [key, a] of Object.entries(progress.ayahs)) {
       if (!a.lastPractised) continue;
-      const day = a.lastPractised.slice(0, 10);
+      const day = localDayOfIso(a.lastPractised);
       if (day >= start && day <= end) {
         ayahKeys.add(key);
         days.add(day);
@@ -1948,14 +2274,14 @@ export function weekOverWeek(
     let mistakeAttempts = 0;
     for (const mi of mistakes) {
       if (typeof mi.date !== 'string') continue;
-      const day = mi.date.slice(0, 10);
+      const day = localDayOfIso(mi.date);
       if (day >= start && day <= end) mistakeAttempts += mi.attempts;
     }
     let score = 0;
     let total = 0;
     let testCount = 0;
     for (const t of tests) {
-      const day = t.at.slice(0, 10);
+      const day = localDayOfIso(t.at);
       if (day >= start && day <= end && t.total > 0) {
         score += t.score;
         total += t.total;

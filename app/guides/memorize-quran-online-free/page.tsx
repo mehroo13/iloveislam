@@ -21,7 +21,7 @@ import {
 
 const TITLE = 'Memorize Quran Online Free — No App, No Sign-Up';
 const DESCRIPTION =
-  'Memorize the Quran online for free in your browser — nothing to install, no sign-up, no payment. Recite aloud and get instant word-by-word feedback from the AI coach.';
+  'Memorize the Quran online in your browser. Recite aloud and get instant word-by-word feedback from the AI coach.';
 
 export const metadata: Metadata = {
   title: `${TITLE} | I Love Islam`,
@@ -52,8 +52,8 @@ export const metadata: Metadata = {
 
 const FAQS: Faq[] = [
   {
-    q: 'Is it really free to memorize the Quran online here?',
-    a: 'Yes. Everything on this site is free: the whole Quran, the AI coach, the hifz plans, Test Mode and Voice Search. There is no paid tier, no paywall and no free-trial limit.',
+    q: 'What is included for memorizing the Quran online here?',
+    a: 'The whole Quran, the AI coach, the hifz plans, Test Mode and Voice Search are here.',
   },
   {
     q: 'Do I need to download an app?',
@@ -111,7 +111,7 @@ export default function MemorizeQuranOnlineFreeGuide() {
       <div className="space-y-4">
         <div className={card}>
           <p className="text-sm leading-relaxed text-[#6B7280]">
-            You can memorize the Quran online, for free, without installing an app and without
+            You can memorize the Quran online without installing an app and without
             signing up. This site is a web tool: you open it in your browser, pick a surah, and
             recite aloud while the AI coach listens and checks every word. The whole Quran is
             here — all 114 surahs, all 30 juz, all 6,236 ayahs — with hifz plans, Test Mode and
@@ -147,8 +147,7 @@ export default function MemorizeQuranOnlineFreeGuide() {
             A web tool works on any device you already own — your phone in the morning, your
             laptop in the evening — with nothing to download and nothing to update. Your
             progress is stored in your browser, and an optional account backs it up so you can
-            continue on another device. There is no payment step anywhere: everything is free,
-            and it stays free.
+            continue on another device.
           </p>
           <p className={p}>
             The other ways to memorize each have a place, and it helps to know what you are
@@ -166,13 +165,13 @@ export default function MemorizeQuranOnlineFreeGuide() {
               <tbody>
                 <tr>
                   <td className={td}>This site (browser)</td>
-                  <td className={td}>Whole Quran, AI coach with word-by-word feedback, plans, Test Mode — free, no sign-up</td>
+                  <td className={td}>Whole Quran, AI coach with word-by-word feedback, plans, Test Mode</td>
                   <td className={td}>Tajweed checking; a teacher&apos;s ear</td>
                 </tr>
                 <tr>
                   <td className={td}>A hifz app</td>
                   <td className={td}>Works offline, often with reminders and streaks</td>
-                  <td className={td}>Often has a paid tier; needs installing and updating</td>
+                  <td className={td}>Needs installing and updating</td>
                 </tr>
                 <tr>
                   <td className={td}>A printed Mushaf alone</td>
@@ -218,7 +217,7 @@ export default function MemorizeQuranOnlineFreeGuide() {
             <li>A few minutes a day. A short daily session beats a long session once a week.</li>
           </ol>
           <p className={p}>
-            That is all. There is no account to create and nothing to pay before you begin.
+            That is all. You can begin straight away.
             Beginners usually start with{' '}
             <Link href="/hifz/al-fatihah" className={link}>Al-Fatihah</Link> and the short surahs
             in <Link href="/hifz/juz-amma" className={link}>Juz Amma</Link> — short surahs let
@@ -285,7 +284,7 @@ export default function MemorizeQuranOnlineFreeGuide() {
 
         <GuideTakeaways
           items={[
-            'Everything is free and works in the browser — nothing to install, no sign-up, no payment.',
+            'Everything works in the browser.',
             'Recite aloud to the coach: it checks every word and shows mistakes straight away.',
             'Follow a small daily routine — new portion, recent revision, old revision — and test weekly.',
             'Start with Al-Fatihah and Juz Amma; use the 7-day and 30-day plans for daily portions.',

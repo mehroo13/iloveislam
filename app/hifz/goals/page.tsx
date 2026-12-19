@@ -1,25 +1,24 @@
 // app/hifz/goals/page.tsx — Goals (spec §22).
 import type { Metadata } from 'next';
 import GoalsClient from '../components/GoalsClient';
-import { Breadcrumb, Attribution, BackToReader } from '../components/HifzShared';
+import { Breadcrumb, BackToReader } from '../components/HifzShared';
 import { SITE_URL } from '../lib/fetch';
+import PageHeader from '../components/PageHeader';
 
 export const metadata: Metadata = {
   title: 'Goals — Smart Hifz Goals | I Love Islam',
   description:
-    'Set a custom hifz goal — portion, deadline and type — and get a daily plan. Free, unlimited goals, no sign-up.',
+    'Set a custom hifz goal — portion, deadline and type — and get a daily plan. Unlimited goals.',
   alternates: { canonical: `${SITE_URL}/hifz/goals` },
   robots: { index: false, follow: true },
 };
 
-export default async function GoalsPage({
-  searchParams,
-}: {
-  searchParams?: Promise<{ preset?: string }>;
-}) {
-  const preset = (await searchParams)?.preset;
+export default async function GoalsPage() {
+  // CAPACITOR (static export): no searchParams at build — GoalsClient
+  // reads ?preset= client-side (see urlPreset fallback there).
+  const preset = undefined;
   return (
-    <main className="mx-auto max-w-3xl px-4 pb-16 pt-6 sm:pt-8">
+    <main className="mx-auto max-w-3xl safe-page-pt-6 safe-pb-16 safe-px-5 px-5">
       <Breadcrumb
         items={[
           { label: 'Home', href: '/' },
@@ -28,16 +27,10 @@ export default async function GoalsPage({
         ]}
       />
       <BackToReader />
-      <header className="mt-4">
-        <h1 className="text-3xl font-bold tracking-tight text-[#102E26] sm:text-4xl">Goals</h1>
-        <p className="mt-2 text-sm leading-relaxed text-[#5b6b62] sm:text-base">
-          Set your intention, get a daily plan, and keep the streak alive.
-        </p>
-      </header>
+      <PageHeader titleKey="page.goals.title" introKey="page.goals.intro" />
       <div className="mt-6">
         <GoalsClient preset={preset} />
       </div>
-      <Attribution reciterName="Mishary Alafasy" />
     </main>
   );
 }

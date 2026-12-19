@@ -9,7 +9,7 @@ import { GUIDES, jsonLdHtml } from './guide-shared';
 
 const TITLE = 'Quran Guides — Learn & Memorise the Quran';
 const DESCRIPTION =
-  'Free guides to learning and memorizing the Quran online: how to memorize step by step, how the AI recitation checker works, and how to learn in your browser — no sign-up.';
+  'Guides to learning and memorizing the Quran online: how to memorize step by step, how the AI recitation checker works, and how to learn in your browser.';
 
 export const metadata: Metadata = {
   title: `${TITLE} | I Love Islam`,
@@ -74,8 +74,8 @@ export default function GuidesIndex() {
         </nav>
         <div className="rounded-[12px] border border-[#E5E7EB] bg-white p-6 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
           <p className="text-sm leading-relaxed text-[#6B7280]">
-            Short, practical guides to learning and memorizing the Quran with the free AI
-            coach on this site — no sign-up, nothing to install, the whole Quran included.
+            Short, practical guides to learning and memorizing the Quran with the AI
+            coach on this site — the whole Quran included.
           </p>
         </div>
         {GUIDES.map((g) => (

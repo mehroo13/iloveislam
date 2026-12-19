@@ -1,23 +1,46 @@
 // app/hifz/components/ReaderSurahHeader.tsx — ornate surah header for
 // the reader screen, in the style of a printed mushaf header: a white
-// rectangle with a thick black frame, a black floral arabesque at each
+// rectangle with a deep-emerald frame and gold inner line (v1.9
+// colour system; printed-mushaf colours), a floral arabesque at each
 // end (with an empty white circle), and a white arched cartouche in
 // the middle holding the surah name. Our own SVG ornament — drawn
 // from the reference screenshot's style, not copied artwork.
 
-export default function ReaderSurahHeader({ name }: { name: string }) {
+export default function ReaderSurahHeader({
+  name,
+  surahId,
+  fillHeight = false,
+}: {
+  name: string;
+  /** v1.15 fixed-layout pages: render the name with the surah-names
+   *  ligature font (`surah001`..`surah114`, the printed calligraphic
+   *  heading) instead of Amiri text. The raw digits never paint:
+   *  the font is font-display: block and the fixed page stays hidden
+   *  until it loads. Other callers keep the Amiri name. */
+  surahId?: number;
+  /** Fill the parent's fixed slot height (fixed-layout heading
+   *  slot) instead of sizing by aspect ratio. */
+  fillHeight?: boolean;
+}) {
   return (
-    <div className="w-full px-1" dir="rtl">
+    <div
+      className="relative w-full px-1"
+      dir="rtl"
+      style={{
+        ...(fillHeight ? { height: '100%' } : null),
+        ...(surahId ? { containerType: 'inline-size' as const } : null),
+      }}
+    >
       <svg
         viewBox="0 0 600 66"
-        className="h-auto w-full"
+        className={fillHeight ? 'h-full w-full' : 'h-auto w-full'}
         role="img"
         aria-label={name}
         preserveAspectRatio="xMidYMid meet"
       >
         {/* Outer frame: thick black border + thin inner hairline */}
-        <rect x="2" y="2" width="596" height="62" style={{ fill: 'var(--reader-card)', stroke: 'var(--reader-ink)' }} strokeWidth="3.5" />
-        <rect x="8" y="8" width="584" height="50" fill="none" style={{ stroke: 'var(--reader-ink)' }} strokeWidth="1" />
+        <rect x="2" y="2" width="596" height="62" style={{ fill: 'var(--surah-fill)', stroke: 'var(--surah-frame)' }} strokeWidth="3.5" />
+        <rect x="8" y="8" width="584" height="50" fill="none" style={{ stroke: 'var(--surah-gold)' }} strokeWidth="1.25" />
         {/* End ornaments (left + mirrored right) */}
         <Ornament transform="translate(10 9)" />
         <Ornament transform="translate(590 9) scale(-1 1)" />
@@ -25,22 +48,40 @@ export default function ReaderSurahHeader({ name }: { name: string }) {
             behind the ornament circles */}
         <path
           d="M 160 33 Q 170 12 202 10 L 398 10 Q 430 12 440 33 Q 430 54 398 56 L 202 56 Q 170 54 160 33 Z"
-          style={{ fill: 'var(--reader-card)', stroke: 'var(--reader-ink)' }}
+          style={{ fill: 'var(--reader-card)', stroke: 'var(--surah-gold)' }}
           strokeWidth="2"
         />
-        {/* Surah name */}
-        <text
-          x="300"
-          y="35"
-          textAnchor="middle"
-          dominantBaseline="central"
-          fontFamily="'Amiri', serif"
-          fontSize="26"
-          style={{ fill: 'var(--reader-ink)' }}
-        >
-          {name}
-        </text>
+        {/* Surah name (Amiri text; replaced by the ligature overlay
+            below on fixed-layout pages) */}
+        {!surahId && (
+          <text
+            x="300"
+            y="35"
+            textAnchor="middle"
+            dominantBaseline="central"
+            fontFamily="'Amiri', serif"
+            fontSize="26"
+            style={{ fill: 'var(--surah-frame)' }}
+          >
+            {name}
+          </text>
+        )}
       </svg>
+      {surahId ? (
+        <span
+          aria-hidden="true"
+          className="font-surah-names pointer-events-none absolute inset-0 flex items-center justify-center"
+          style={{
+            // Container-relative so the name scales with the banner
+            // at any design width / page scale.
+            fontSize: '4.8cqw',
+            lineHeight: 1,
+            color: 'var(--surah-frame)',
+          }}
+        >
+          {`surah${String(surahId).padStart(3, '0')}`}
+        </span>
+      ) : null}
     </div>
   );
 }
@@ -52,10 +93,10 @@ export default function ReaderSurahHeader({ name }: { name: string }) {
  *  132 x 48 box. */
 function Ornament({ transform }: { transform: string }) {
   return (
-    <g transform={transform} fill="none" style={{ stroke: 'var(--reader-ink)' }} strokeWidth="2.25" strokeLinecap="round">
+    <g transform={transform} fill="none" style={{ stroke: 'var(--surah-frame)' }} strokeWidth="2.25" strokeLinecap="round">
       {/* Outer rosette: eight filled petals around a centre, plus a
           second ring of eight smaller petals between them. */}
-      <g style={{ fill: 'var(--reader-ink)' }} stroke="none">
+      <g style={{ fill: 'var(--surah-frame)' }} stroke="none">
         {[0, 45, 90, 135, 180, 225, 270, 315].map((a) => (
           <path key={a} d="M 16 24 C 12 16 12 10 16 7 C 20 10 20 16 16 24 Z" transform={`rotate(${a} 16 24)`} />
         ))}
@@ -75,7 +116,7 @@ function Ornament({ transform }: { transform: string }) {
       <path d="M 84 12 C 90 6 100 6 104 12 C 107 17 101 21 96 19" />
       <path d="M 84 36 C 90 42 100 42 104 36 C 107 31 101 27 96 29" />
       {/* Palmette leaves filling the middle, top and bottom. */}
-      <g style={{ fill: 'var(--reader-ink)' }} stroke="none">
+      <g style={{ fill: 'var(--surah-frame)' }} stroke="none">
         <path d="M 44 12 C 40 5 40 1 44 0 C 48 2 49 8 44 12 Z" />
         <path d="M 44 36 C 40 43 40 47 44 48 C 48 46 49 40 44 36 Z" />
         <path d="M 66 10 C 62 4 63 0 67 0 C 71 2 71 8 66 10 Z" />
@@ -91,7 +132,7 @@ function Ornament({ transform }: { transform: string }) {
       <path d="M 78 16 C 86 8 96 8 100 14" />
       <path d="M 78 32 C 86 40 96 40 100 34" />
       {/* Small dots filling the gaps */}
-      <g style={{ fill: 'var(--reader-ink)' }} stroke="none">
+      <g style={{ fill: 'var(--surah-frame)' }} stroke="none">
         <circle cx="34" cy="24" r="2" />
         <circle cx="60" cy="24" r="2" />
         <circle cx="90" cy="24" r="1.6" />
@@ -102,8 +143,8 @@ function Ornament({ transform }: { transform: string }) {
         <circle cx="106" cy="24" r="1.4" />
       </g>
       {/* Empty white circle near the inner edge */}
-      <circle cx="112" cy="24" r="15" style={{ fill: 'var(--reader-card)', stroke: 'var(--reader-ink)' }} strokeWidth="1.75" />
-      <circle cx="112" cy="24" r="11.5" fill="none" style={{ stroke: 'var(--reader-ink)' }} strokeWidth="0.75" />
+      <circle cx="112" cy="24" r="15" style={{ fill: 'var(--reader-card)', stroke: 'var(--surah-gold)' }} strokeWidth="1.75" />
+      <circle cx="112" cy="24" r="11.5" fill="none" style={{ stroke: 'var(--surah-frame)' }} strokeWidth="0.75" />
     </g>
   );
 }

@@ -5,10 +5,15 @@
 // next two pages" approach, which only scrolled the current page.
 //
 // HOW IT WORKS
-// - Data: Quran.com verses/by_page through the same-origin proxy
-//   (/api/quran/...), the same canonical Madani page/line data the
-//   single-page view uses. Every word carries its line_number, so page
-//   and line divisions are the printed mushaf's — nothing is re-divided.
+// - Data: the selected original print's own page/line layout
+//   (Madani 1405/1421/1441 or Indo-Pak, all 15 lines). Madani 1405
+//   reads Quran.com verses/by_page through the same-origin proxy
+//   (/api/quran/...); every other print reads the edition-aware
+//   reader-page route, which regroups the words onto that print's
+//   pages/lines from its real layout map. Every word carries its
+//   line_number, so page and line divisions are the printed
+//   mushaf's — nothing is re-divided. Listen audio merges in per
+//   ayah from the Madani pages holding the same ayahs.
 // - Rendering: one <MushafPageFrame> per page, mounted only for pages
 //   near the viewport (current ±2); every other page is a placeholder
 //   div with its measured (or estimated) height, so the scrollbar and
@@ -45,25 +50,54 @@
 //   itself is never altered.
 'use client';
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { LineTapInfo } from '../lib/line-tap';
+import { memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import MushafPageFrame, { MUSHAF_PAGE_WIDTH } from './MushafPageFrame';
+import MushafPageFrame from './MushafPageFrame';
+import MushafStatusStrip from './MushafStatusStrip';
+import type { MushafPageStatus } from './MushafFixedPage';
+import { readPageFlow, writePageFlow } from '../lib/page-flow';
 import {
-  JUZ_FIRST_PAGE,
-  MUSHAF_TOTAL_PAGES,
-  surahsOnMushafPage,
-} from '../mushaf';
+  documentIsRtl,
+  fillWidthUserZoom,
+  fitOnePageScale,
+  scrollLeftFor,
+} from '../lib/mushaf-zoom';
+import { mushafDesignSpec, mushafFrameHeight } from '../lib/mushaf-fixed-layout';
+import { fetchReaderPageCached } from '../lib/reader-page-cache';
 import { getSurahById } from '../surahs';
-import { SCRIPT_LABELS, useScriptPref, type QuranScript } from '../lib/script';
+import { getScriptPref, setScriptPref, type QuranScript } from '../lib/script';
+import {
+  MUSHAF_EDITIONS,
+  editionFromSettings,
+  linesPerPageForEdition,
+  normalizeMushafEditionId,
+  scriptForEdition,
+  totalPagesForEdition,
+  type MushafEditionId,
+} from '../lib/mushaf-edition';
+import {
+  juzFirstPageForEdition,
+  surahsOnMushafPageForEdition,
+} from '../lib/mushaf-surah-pages';
+import {
+  convertEditionPage,
+  editionPageForVerse,
+} from '../lib/mushaf-page-ranges';
 import { useT } from '../lib/i18n';
 import { readListenSpeed } from '../lib/listen-speed';
+import { IconExpand, ImmersiveHint, useImmersive } from './Immersive';
 import { loadMistakes, loadProgress, saveProgress, markAttempt, loadSettings, saveSettings } from '../progress';
 import { loadBookmarks, saveBookmarks } from '../lib/bookmarks';
 import { normalizeArabic } from '../lib/alignment';
-import { MODE_EVENT, ayahKeyForRevealedWord, lastReadSlug, loadMode, requestMode, saveListenPosition, saveMode, type HifzMode } from '../lib/mode';
+import { MODE_EVENT, ayahKeyForRevealedWord, lastReadSlug, requestMode, saveListenPosition, saveMode, type HifzMode } from '../lib/mode';
 import { AUDIO_BASE, RECITERS, TRANSLATIONS, stripHtml, translationLangDir, translationLangTag } from '../../quran/lib';
 import SurahList from './SurahList';
+import { PracticeModeList, ReaderSheet } from './ReaderSheet';
+import { useModalBackHandler } from './HifzShared';
+
+export { PracticeModeList, ReaderSheet } from './ReaderSheet';
 import type { MushafVerse } from '../lib/fetch';
 
 const PAGE_QUERY_BASE =
@@ -93,18 +127,19 @@ interface ListenItem {
   segments: AudioSegment[];
   page: number;
 }
-const MIN_ZOOM = 1;
+const MIN_ZOOM = 0.5; // zoom-out below the base scale stays available
 const MAX_ZOOM = 3;
 const ZOOM_STEP = 0.5;
-/** Unscaled height (px) assumed for a page until it is measured. A full
- *  15-line page is ~1100–1200px at the 970px design width; short pages
- *  are shorter, header pages taller. The estimate only sizes
- *  placeholders — real heights replace it as pages mount, and the
- *  scroll-compensation below absorbs the difference. */
-const EST_PAGE_HEIGHT = 1150;
+/* v1.15 fixed-layout: every page of an edition has the SAME
+ * unscaled frame height (linesPerPage slots + padding), so
+ * placeholders are exact — no estimate, no scroll compensation
+ * for height changes. The value is per edition (see spec below). */
+
 /** Unscaled gap (px) between pages in the continuous list. */
 const SLOT_GAP = 24;
-/** Pages mounted around the current page (continuous mode). */
+/** Pages mounted around the current page (continuous mode):
+ *  two ahead pre-rendered, two behind kept ready — bounded
+ *  window. Fetch window below runs further ahead still. */
 const RENDER_BEHIND = 2;
 const RENDER_AHEAD = 2;
 /** Pages fetched around the current page. */
@@ -123,17 +158,23 @@ interface SavedPos {
   mode: Mode;
   zoom: number;
   frac: number;
+  /** Print the page number belongs to. A
+   *  position saved before editions existed here has none and is
+   *  read as the current edition's page, as before. */
+  edition?: MushafEditionId;
 }
 
-function clampPage(n: number): number {
-  return Math.min(MUSHAF_TOTAL_PAGES, Math.max(1, Math.round(n) || 1));
+function clampPage(n: number, totalPages: number): number {
+  return Math.min(totalPages, Math.max(1, Math.round(n) || 1));
 }
 
-/** Juz number for a mushaf page (largest juz whose first page is <= it). */
-function juzForPage(page: number): number {
+/** Juz number for a page of an edition (largest juz whose first
+ *  page in that print is <= it). */
+function juzForPage(page: number, edition: MushafEditionId): number {
+  const first = juzFirstPageForEdition(edition);
   let juz = 1;
   for (let n = 1; n <= 30; n++) {
-    if (JUZ_FIRST_PAGE[n] <= page) juz = n;
+    if ((first[n] ?? Infinity) <= page) juz = n;
   }
   return juz;
 }
@@ -145,10 +186,11 @@ function readSavedPos(): SavedPos | null {
     const p = JSON.parse(raw) as Partial<SavedPos>;
     if (typeof p.page !== 'number') return null;
     return {
-      page: clampPage(p.page),
+      page: Math.max(1, Math.round(p.page) || 1),
       mode: p.mode === 'page' ? 'page' : 'continuous',
       zoom: typeof p.zoom === 'number' ? Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, p.zoom)) : 1,
       frac: typeof p.frac === 'number' ? Math.min(1, Math.max(0, p.frac)) : 0,
+      edition: normalizeMushafEditionId(p.edition) ?? undefined,
     };
   } catch {
     return null;
@@ -234,6 +276,8 @@ export function MushafTopBar({
   onToggleBookmark,
   onOpenNav,
   onOpenSettings,
+  backHref,
+  onImmersive,
 }: {
   /** Surah name on the current page (or "Mushaf"). */
   title: string;
@@ -245,18 +289,36 @@ export function MushafTopBar({
   onToggleBookmark: () => void;
   onOpenNav: () => void;
   onOpenSettings: () => void;
+  /** Single-page view: back chevron in place of the hamburger
+      (the centre pill still opens the chapter list), so the screen
+      carries one header bar, not a back row plus a top bar. */
+  backHref?: string;
+  /** v1.11 immersive reading (page only). */
+  onImmersive?: () => void;
 }) {
   const t = useT();
   return (
     <div className="flex items-center gap-1.5 px-2 py-2 sm:gap-2 sm:px-3">
-      <button
-        type="button"
-        onClick={onOpenNav}
-        aria-label={t('rb.list.juzSurahLists')}
-        className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full text-[#111827] hover:bg-[#F3F4F6]"
-      >
-        <IconMenu className="h-6 w-6" />
-      </button>
+      {backHref ? (
+        <Link
+          href={backHref}
+          aria-label={t('rb.search.goBack')}
+          className="press inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border border-hairline bg-card text-ink"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5 rtl:-scale-x-100" aria-hidden="true">
+            <path d="M15.75 19.5 8.25 12l7.5-7.5" />
+          </svg>
+        </Link>
+      ) : (
+        <button
+          type="button"
+          onClick={onOpenNav}
+          aria-label={t('rb.list.juzSurahLists')}
+          className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full text-[#111827] hover:bg-[#F3F4F6]"
+        >
+          <IconMenu className="h-6 w-6" />
+        </button>
+      )}
       <button
         type="button"
         onClick={onOpenNav}
@@ -284,6 +346,17 @@ export function MushafTopBar({
       >
         <IconSearch className="h-6 w-6" />
       </Link>
+      {onImmersive && (
+        <button
+          type="button"
+          onClick={onImmersive}
+          aria-label={t('reader.immersive')}
+          data-testid="immersive-button"
+          className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full text-[#111827] hover:bg-[#F3F4F6]"
+        >
+          <IconExpand className="h-5 w-5" />
+        </button>
+      )}
       <button
         type="button"
         onClick={onOpenSettings}
@@ -312,12 +385,12 @@ export function MushafBottomBar({
   const t = useT();
   const [modesOpen, setModesOpen] = useState(false);
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-[76px] z-40">
-      <div className="mx-auto flex max-w-5xl items-end justify-between gap-2 px-3 sm:px-4">
+    <div className="safe-bottom-4 pointer-events-none fixed inset-x-0 z-40">
+      <div className="mx-auto flex max-w-5xl items-center justify-between gap-2 px-3 sm:px-4">
         <div className="pointer-events-auto flex items-center gap-2">
           <Link
             href="/hifz/mistakes"
-            className="inline-flex min-h-11 items-center rounded-full bg-white px-4 py-2 text-sm font-bold text-[#111827] shadow-md ring-1 ring-[#E8EAED] hover:bg-[#F3F4F6]"
+            className="inline-flex min-h-11 min-w-0 items-center truncate rounded-full bg-white px-3.5 py-2 text-sm font-bold text-[#111827] shadow-md ring-1 ring-[#E8EAED] hover:bg-[#F3F4F6]"
           >{t('rb.common.mistakes')}</Link>
           <Link
             href="/hifz/bookmarks"
@@ -359,9 +432,9 @@ export function MushafBottomBar({
           type="button"
           onClick={onMic}
           aria-label={t('rb.dash.reciteCoach')}
-          className="pointer-events-auto inline-flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-[linear-gradient(135deg,#4ADE80,#1FA36B_55%,#06B6D4)] text-white shadow-[0_10px_28px_rgba(31,163,107,0.55)] ring-4 ring-white/70 transition-transform hover:scale-105 active:scale-95"
+          className="mic-btn pointer-events-auto inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full shadow-md ring-1 ring-[#E8EAED] transition-transform hover:scale-105 active:scale-95"
         >
-          <IconMic className="h-8 w-8" />
+          <IconMic className="h-6 w-6" />
         </button>
       </div>
       {onSelectMode && (
@@ -378,145 +451,6 @@ export function MushafBottomBar({
   );
 }
 
-/** Slide-over sheet (left = chapter list, right = reader settings).
- *  `dragHandle` replaces the big title bar with a small centred
- *  drag-handle pill + close button, like Tarteel's bottom sheet — used
- *  by the juz / surah lists drawer, whose first content is Recently
- *  Read, not a title. */
-export function ReaderSheet({
-  open,
-  onClose,
-  side,
-  title,
-  dragHandle,
-  children,
-}: {
-  open: boolean;
-  onClose: () => void;
-  side: 'left' | 'right';
-  title: string;
-  dragHandle?: boolean;
-  children: React.ReactNode;
-}) {
-  const t = useT();
-  if (!open) return null;
-  return (
-    <div className="fixed inset-0 z-[70]" role="dialog" aria-label={title} aria-modal="true">
-      <button
-        type="button"
-        aria-label={t('common.close')}
-        onClick={onClose}
-        className="absolute inset-0 h-full w-full cursor-default bg-black/40"
-      />
-      <div
-        className={`absolute inset-y-0 flex w-full max-w-sm flex-col bg-white shadow-xl ${
-          side === 'left' ? 'left-0' : 'right-0'
-        }`}
-      >
-        {dragHandle ? (
-          <div className="flex items-center justify-between px-4 pb-1 pt-3">
-            <span className="w-11 shrink-0" aria-hidden="true" />
-            <span aria-hidden="true" className="h-1.5 w-10 rounded-full bg-[#D1D5DB]" />
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label={t('common.close')}
-              className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full text-[#111827] hover:bg-[#F3F4F6]"
-            >
-              <IconClose className="h-5 w-5" />
-            </button>
-          </div>
-        ) : (
-          <div className="flex items-center justify-between gap-2 border-b border-[#E8EAED] px-4 py-3">
-            <h2 className="min-w-0 truncate text-base font-bold text-[#111827]">{title}</h2>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label={t('common.close')}
-              className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full text-[#111827] hover:bg-[#F3F4F6]"
-            >
-              <IconClose className="h-5 w-5" />
-            </button>
-          </div>
-        )}
-        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">{children}</div>
-      </div>
-    </div>
-  );
-}
-
-const PRACTICE_MODES: HifzMode[] = ['reading', 'recite', 'listen', 'memorise', 'test'];
-const MODE_LABEL_KEYS: Record<HifzMode, string> = {
-  reading: 'mode.reading',
-  recite: 'mode.recite',
-  listen: 'mode.listen',
-  memorise: 'mode.memorise',
-  test: 'mode.test',
-};
-const MODE_DESC_KEYS: Record<HifzMode, string> = {
-  reading: 'mode.descReading',
-  recite: 'mode.descRecite',
-  listen: 'mode.descListen',
-  memorise: 'mode.descMemorise',
-  test: 'mode.descTest',
-};
-const MODE_ICONS: Record<HifzMode, string> = {
-  reading: '▤',
-  recite: '🎙',
-  listen: '♪',
-  memorise: '◐',
-  test: '✎',
-};
-
-/** All five practice modes as a list — the reader's replacement for the
- *  hidden global ModeSwitcher pill (see ModeSwitcher.tsx). The caller
- *  applies the mode in place when it can, else navigates. */
-export function PracticeModeList({ onSelect }: { onSelect: (m: HifzMode) => void }) {
-  const t = useT();
-  const [current, setCurrent] = useState<HifzMode>('reading');
-  useEffect(() => {
-    setCurrent(loadMode());
-    const onMode = (e: Event) => {
-      const m = (e as CustomEvent<{ mode: HifzMode }>).detail?.mode;
-      if (m) setCurrent(m);
-    };
-    window.addEventListener(MODE_EVENT, onMode);
-    return () => window.removeEventListener(MODE_EVENT, onMode);
-  }, []);
-  return (
-    <ul className="space-y-1">
-      {PRACTICE_MODES.map((m) => (
-        <li key={m}>
-          <button
-            type="button"
-            onClick={() => onSelect(m)}
-            aria-current={current === m}
-            className={`flex w-full items-start gap-3 rounded-xl px-3 py-2.5 text-left hover:bg-[#F3F4F6] ${
-              current === m ? 'bg-[#E4FFF2]' : ''
-            }`}
-          >
-            <span aria-hidden="true" className="mt-0.5 text-lg leading-none">
-              {MODE_ICONS[m]}
-            </span>
-            <span className="min-w-0">
-              <span className="flex items-center gap-2 text-sm font-bold text-[#111827]">
-                {t(MODE_LABEL_KEYS[m])}
-                {current === m && (
-                  <span className="rounded-full bg-[#1FA36B] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white">
-                    {t('mode.current')}
-                  </span>
-                )}
-              </span>
-              <span className="mt-0.5 block text-xs leading-snug text-[#6B7280]">
-                {t(MODE_DESC_KEYS[m])}
-              </span>
-            </span>
-          </button>
-        </li>
-      ))}
-    </ul>
-  );
-}
 
 /* ------------------------------------------------------------------ */
 /*  One slot in the list: a mounted frame, or a sized placeholder.     */
@@ -528,6 +462,7 @@ const ReaderSlot = memo(function ReaderSlot({
   failed,
   height,
   script,
+  edition,
   compactText,
   hidden,
   revealed,
@@ -538,10 +473,12 @@ const ReaderSlot = memo(function ReaderSlot({
   onLineTap,
   registerSlot,
   onRetry,
+  onPageStatus,
 }: {
   page: number;
   verses: MushafVerse[] | undefined;
   failed: boolean;
+  edition: MushafEditionId;
   /** Measured unscaled height, or undefined while unmeasured. */
   height: number | undefined;
   script: QuranScript;
@@ -554,29 +491,38 @@ const ReaderSlot = memo(function ReaderSlot({
   /** Word-by-word Listen highlight for this page (null elsewhere). */
   activeWord: { verseKey: string; wordIndex: number } | null;
   /** Tap-a-line translation layer (undefined when the layer is off). */
-  onLineTap?: (info: { line: number; verses: { key: string; arabic: string }[] }) => void;
+  onLineTap?: (info: LineTapInfo) => void;
   registerSlot: (n: number, el: HTMLDivElement | null) => void;
   onRetry: (n: number) => void;
+  onPageStatus?: (status: MushafPageStatus | null) => void;
 }) {
   const t = useT();
   // Stable per page: an inline ref would be re-invoked (null, then el)
   // on every parent re-render, churning the ResizeObserver.
   const ref = useCallback((el: HTMLDivElement | null) => registerSlot(page, el), [page, registerSlot]);
+  // v1.35 scroll stability: the slot box is EXACTLY the edition's
+  // frame height in every state (mounted / placeholder / failed), so
+  // mounting, unmounting or a background load can never move the
+  // pages around it. Dimensions come from the edition spec, never a
+  // hardcoded height; the column zoom scales the whole box.
+  const spec = mushafDesignSpec(edition);
+  const frameH = mushafFrameHeight(spec);
   return (
     <div
       ref={ref}
       data-page={page}
       // safe center: the 970px frame centres when it fits and
       // left-aligns (scrollable right) when zoomed past the viewport.
-      className="flex"
-      style={{ justifyContent: 'safe center', marginBottom: SLOT_GAP }}
+      className="ili-mushaf-slot flex"
+      style={{ justifyContent: 'safe center', marginBottom: SLOT_GAP, height: frameH }}
     >
-      <div style={{ width: MUSHAF_PAGE_WIDTH, flexShrink: 0 }}>
+      <div style={{ width: spec.designWidth, height: frameH, flexShrink: 0 }}>
         {verses ? (
           <MushafPageFrame
             page={page}
             verses={verses}
             script={script}
+            edition={edition}
             compactText={compactText}
             hidden={hidden}
             revealed={revealed}
@@ -585,9 +531,17 @@ const ReaderSlot = memo(function ReaderSlot({
             tajweedOn={tajweedOn}
             activeWord={activeWord}
             onLineTap={onLineTap}
+            onPageStatus={onPageStatus}
           />
         ) : failed ? (
-          <div className="rounded-2xl border-2 border-[#FFB800] bg-[#F4F5F7] p-6 text-center shadow-sm">
+          // Failed state keeps the exact frame height too (v1.35: it
+          // used to collapse to content height, shifting every page
+          // below it and the scroll anchor with it).
+          <div
+            data-page-placeholder={page}
+            className="ili-mushaf-placeholder flex flex-col items-center justify-center overflow-hidden rounded-2xl border-2 border-[#FFB800] bg-[#F4F5F7] p-6 text-center shadow-sm"
+            style={{ height: frameH, boxSizing: 'border-box' }}
+          >
             <p className="text-sm font-semibold text-[#111827]">{t('reader.pageFailed').replace('{page}', String(page))}</p>
             <p className="mt-1 text-xs text-[#6B7280]">{t('reader.checkConnection')}</p>
             <button
@@ -600,12 +554,22 @@ const ReaderSlot = memo(function ReaderSlot({
           </div>
         ) : (
           // Placeholder: keeps the scrollbar and every page below it in
-          // place until the real page mounts. Height is the measured
-          // height when known, else the estimate (unscaled — CSS `zoom`
-          // on the column scales it visually).
+          // place until the real page mounts. Height is the edition's
+          // exact frame height (== mounted height, from the spec and
+          // the column zoom scale) — never a measured/estimated value
+          // that could differ from the mounted page by a few px and
+          // shift the anchor on swap. `height` (measured) is retained
+          // in props for the spacer maths but no longer sizes this box.
           <div
-            style={{ height: height ?? EST_PAGE_HEIGHT }}
-            className="rounded-2xl border border-[#E8EAED] bg-white p-6 shadow-sm"
+            data-page-placeholder={page}
+            data-measured-height={height}
+            style={{
+              height: frameH,
+              aspectRatio: `${spec.designWidth} / ${frameH}`,
+              boxSizing: 'border-box',
+              contain: 'layout paint',
+            }}
+            className="ili-mushaf-placeholder overflow-hidden rounded-2xl border border-[#E8EAED] bg-white p-6 shadow-sm"
             aria-label={t('reader.loadingAria').replace('{page}', String(page))}
           >
             <div className="mx-auto h-4 w-32 animate-pulse rounded bg-[#E8EAED]" />
@@ -614,7 +578,7 @@ const ReaderSlot = memo(function ReaderSlot({
                 <div key={i} className="h-8 animate-pulse rounded bg-[#E8EAED]/70" />
               ))}
             </div>
-            <p className="mt-6 text-center text-xs text-[#6B7280]">{t('reader.loadingPage').replace('{page}', String(page))}</p>
+            <p className="mt-6 text-center text-xs text-[#6B7280]">{t('reader.loadingPage').replace('{page}', String(page)).replace('{total}', String(totalPagesForEdition(edition)))}</p>
           </div>
         )}
       </div>
@@ -622,39 +586,15 @@ const ReaderSlot = memo(function ReaderSlot({
   );
 });
 
-/** Unmounted placeholder: measured height when known, else the
- *  estimate. Always rendered, so the scrollbar spans all 604 pages and
- *  every page top is addressable. Memoised with a stable ref for the
- *  same reason as ReaderSlot. */
-const PlaceholderSlot = memo(function PlaceholderSlot({
-  page,
-  height,
-  registerSlot,
-}: {
-  page: number;
-  height: number | undefined;
-  registerSlot: (n: number, el: HTMLDivElement | null) => void;
-}) {
-  const ref = useCallback((el: HTMLDivElement | null) => registerSlot(page, el), [page, registerSlot]);
-  return (
-    <div
-      ref={ref}
-      data-page={page}
-      className="flex"
-      style={{ justifyContent: 'safe center', marginBottom: SLOT_GAP }}
-    >
-      <div style={{ width: MUSHAF_PAGE_WIDTH, flexShrink: 0, height: height ?? EST_PAGE_HEIGHT }} />
-    </div>
-  );
-});
 
-export default function MushafReader() {
+function MushafReaderInner() {
   const t = useT();
   const router = useRouter();
   const searchParams = useSearchParams();
 
   const [mounted, setMounted] = useState(false);
   const [mode, setMode] = useState<Mode>('continuous');
+  const [pageStatus, setPageStatus] = useState<MushafPageStatus | null>(null);
   const [zoom, setZoom] = useState(1);
   const [currentPage, setCurrentPage] = useState(1);
   const [pages, setPages] = useState<Map<number, MushafVerseWithAudio[]>>(() => new Map());
@@ -663,10 +603,55 @@ export default function MushafReader() {
   const [fitScale, setFitScale] = useState(1);
   const [toolbarH, setToolbarH] = useState(60);
   const [navOpen, setNavOpen] = useState(false);
+  const { immersive, setImmersive, hint: immersiveHint, tapHandlers: immersiveTap } = useImmersive();
+  /* v1.12 immersive jump fix (Mehran's phone, 2026-12-14: "the
+     screen is attached top ... it went to top"). Three faults:
+     1. The spacer collapsed to 0, so at the top of the document
+        (scrollY ~0, where scrollBy(-h) clamps) the page landed at
+        pt-4 under the status bar. The spacer now collapses only
+        to the safe-area top inset, so the page sits properly
+        below the status bar in immersive too.
+     2. Exit (tap / Escape, inside useImmersive) bypassed the old
+        toggleImmersive scroll compensation entirely, so exiting
+        jumped by the full toolbar height. Compensation now runs
+        in a layout effect on ANY immersive change, before paint.
+     3. Chrome scroll anchoring could apply its own adjustment for
+        the spacer change on top of the manual one (double shift);
+        the root opts out with overflow-anchor:none below, like
+        ReaderScreen's scroller already does.
+     At scrollY 0 the document top is the anchor both ways (no
+     scroll shift -- the page simply sits below bar / inset);
+     mid-scroll, scroll shifts by the spacer delta so the ayah in
+     view stays exactly put. */
+  const spacerRef = useRef<HTMLDivElement | null>(null);
+  const prevSpacerHRef = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const h = spacerRef.current?.offsetHeight ?? 0;
+    const prev = prevSpacerHRef.current;
+    prevSpacerHRef.current = h;
+    if (prev === null || h === prev) return;
+    if (window.scrollY > 0) {
+      window.scrollTo({ top: Math.max(0, window.scrollY + (h - prev)), behavior: 'auto' });
+    }
+  }, [immersive, toolbarH]);
+  // System Back leaves immersive first, instead of leaving the
+  // Mushaf screen altogether (v1.12 bug sweep).
+  useModalBackHandler(immersive, () => {
+    setImmersive(false);
+    return true;
+  });
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   // Reader view state (same preferences as the single-page view).
-  const [script, setScript] = useScriptPref();
+  // Edition: one of the original four 15-line prints, each with
+  // its real page/line layout. The script follows the edition, exactly
+  // as in the landing reader; the stored choice is the shared
+  // `mushafEdition` setting, so Mushaf Type / Settings / here agree.
+  const [edition, setEdition] = useState<MushafEditionId>('madani-1405');
+  const editionRef = useRef<MushafEditionId>('madani-1405');
+  const totalPages = totalPagesForEdition(edition);
+  const totalPagesRef = useRef(totalPages);
+  const script = scriptForEdition(edition);
   const [compactText, setCompactText] = useState(false);
   const [hideVerses, setHideVerses] = useState(false);
   const [revealedMap, setRevealedMap] = useState<Record<number, number>>({});
@@ -783,6 +768,12 @@ export default function MushafReader() {
   const [listenPaused, setListenPaused] = useState(false);
   const [listenAyah, setListenAyah] = useState<string | null>(null);
   const [listenPage, setListenPage] = useState(0);
+  // v1.35: manual scroll during Listen is respected — a user gesture
+  // turns follow off (page advances no longer yank the viewport
+  // back); tapping the sounding-ayah label in the Listen bar turns
+  // it back on and returns to the ayah. Reset on start/stop.
+  const [listenFollow, setListenFollow] = useState(true);
+  const listenFollowRef = useRef(true);
   const [listenNote, setListenNote] = useState('');
   const [activeWord, setActiveWord] = useState<{ verseKey: string; wordIndex: number } | null>(null);
   // Tap-a-line translation layer (off by default): the translation is
@@ -874,6 +865,24 @@ export default function MushafReader() {
     const saved = readSavedPos();
     const qPage = Number(searchParams.get('page'));
     const qMode = searchParams.get('mode');
+    // The print being read (shared mushafEdition setting). A saved
+    // page from a different print converts by ayah, so switching
+    // lines-per-page in Settings never lands a surah away.
+    let ed: MushafEditionId = 'madani-1405';
+    try {
+      ed = editionFromSettings(loadSettings(), getScriptPref());
+    } catch {
+      /* default stands */
+    }
+    editionRef.current = ed;
+    setEdition(ed);
+    totalPagesRef.current = totalPagesForEdition(ed);
+    const savedPage =
+      saved && saved.edition && saved.edition !== ed
+        ? convertEditionPage(saved.edition, saved.page, ed)
+        : saved?.page;
+    const savedFrac =
+      saved && saved.edition && saved.edition !== ed ? 0 : saved?.frac ?? 0;
     // On a RELOAD the URL's ?page= is stale: it reflects the last
     // scroll sync (400ms debounce, and never on pagehide), while the
     // saved position is written on pagehide too — so the saved spot is
@@ -884,14 +893,22 @@ export default function MushafReader() {
       | undefined;
     const isReload = navEntry?.type === 'reload';
     const fromUrl =
-      Number.isInteger(qPage) && qPage >= 1 && qPage <= MUSHAF_TOTAL_PAGES;
-    const page = isReload && saved ? saved.page : fromUrl ? qPage : saved?.page ?? 1;
+      Number.isInteger(qPage) && qPage >= 1 && qPage <= totalPagesForEdition(ed);
+    const page = clampPage(
+      isReload && saved ? savedPage ?? 1 : fromUrl ? qPage : savedPage ?? 1,
+      totalPagesForEdition(ed),
+    );
+    // Page flow (v1.19): continuous is the default. Priority is a
+    // deep-link ?mode=, then the EXPLICIT stored preference
+    // (written only when the user picks a flow), then the
+    // continuous default. The saved position's mode is NOT used:
+    // it was recorded automatically from whatever flow was active
+    // (v1.18's one-page default included), so honouring it would
+    // perpetuate a default the user never chose.
     const nextMode: Mode =
-      isReload && saved
-        ? saved.mode
-        : qMode === 'page' || qMode === 'continuous'
-          ? qMode
-          : saved?.mode ?? 'continuous';
+      !isReload && (qMode === 'page' || qMode === 'continuous')
+        ? qMode
+        : readPageFlow();
     const nextZoom = saved?.zoom ?? 1;
     setMode(nextMode);
     modeRef.current = nextMode;
@@ -901,7 +918,7 @@ export default function MushafReader() {
     currentPageRef.current = page;
     // A deep link lands at the top of its page; a restore keeps the
     // saved offset within the page.
-    pendingScrollRef.current = { page, frac: fromUrl && !isReload ? 0 : saved?.frac ?? 0 };
+    pendingScrollRef.current = { page, frac: fromUrl && !isReload ? 0 : savedFrac };
     restoringRef.current = true;
     try {
       if (searchParams.get('memorize') === '1') setHideVerses(true);
@@ -959,20 +976,33 @@ export default function MushafReader() {
   }, [mounted, mistakeMarkingOn]);
 
   /* ------------------------- measurements ------------------------- */
-  // Fit scale: the 970px frame scaled to the container width.
+  // Fit scale: the edition's fixed design width scaled to container width (v1.15).
   useEffect(() => {
     const el = containerRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
     const update = () => {
-      // Content width, not clientWidth: the container has px-3/px-4
-      // padding, and clientWidth includes it — using it overestimates
-      // the fit scale by the padding (24px at 390px wide = 12px of
-      // horizontal overflow past the viewport).
       const cs = getComputedStyle(el);
       const w =
         el.clientWidth - parseFloat(cs.paddingLeft || '0') - parseFloat(cs.paddingRight || '0');
       if (w > 0) {
-        const next = Math.min(1, w / MUSHAF_PAGE_WIDTH);
+        const spec = mushafDesignSpec(editionRef.current);
+        let next = Math.min(1, w / spec.designWidth);
+        if (modeRef.current === 'page') {
+          // One-page fit (v1.18): measured viewport height minus
+          // toolbar, bottom bar and the adaptive banner reserve.
+          const banner =
+            parseFloat(
+              getComputedStyle(document.documentElement).getPropertyValue(
+                '--ili-ad-banner-h',
+              ) || '0',
+            ) || 0;
+          const availH =
+            window.innerHeight - toolbarHRef.current - 76 - banner;
+          next = Math.min(
+            1,
+            fitOnePageScale(w, availH, spec.designWidth, mushafFrameHeight(spec)),
+          );
+        }
         fitScaleRef.current = next;
         setFitScale((prev) => (Math.abs(prev - next) < 0.001 ? prev : next));
       }
@@ -981,7 +1011,26 @@ export default function MushafReader() {
     const observer = new ResizeObserver(update);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [mounted]);
+  }, [mounted, edition, mode, toolbarH]);
+
+  // Keep the ayah in view when the FIT scale changes (rotation,
+  // rotation or banner reserve landing): content height
+  // scales by next/prev around the spacer, so scroll follows by
+  // the same ratio. Zoom changes do not touch fitScale (applyZoom
+  // anchors those itself), and the restore window is excluded —
+  // the pending-scroll restore owns the position then.
+  const prevFitScaleRef = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const prev = prevFitScaleRef.current;
+    prevFitScaleRef.current = fitScale;
+    if (prev === null || prev === fitScale || prev <= 0) return;
+    if (!mounted || restoringRef.current || window.scrollY <= 0) return;
+    const anchor = spacerRef.current?.offsetHeight ?? toolbarHRef.current;
+    window.scrollTo({
+      top: anchor + (window.scrollY - anchor) * (fitScale / prev),
+      behavior: 'auto',
+    });
+  }, [fitScale, mounted]);
 
   // Toolbar height (the fixed toolbar wraps on narrow screens) — the
   // content spacer below it follows this value.
@@ -999,7 +1048,7 @@ export default function MushafReader() {
     const observer = new ResizeObserver(update);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [mounted, navOpen, settingsOpen]);
+  }, [mounted, navOpen, settingsOpen, immersive]);
 
   useEffect(() => {
     scaleRef.current = scale;
@@ -1008,12 +1057,12 @@ export default function MushafReader() {
   // Cumulative unscaled page offsets (for the current-page estimate).
   // cum[n] = unscaled offset of the top of page n from the content top.
   useEffect(() => {
-    const cum: number[] = new Array(MUSHAF_TOTAL_PAGES + 2).fill(0);
-    for (let n = 2; n <= MUSHAF_TOTAL_PAGES + 1; n++) {
-      cum[n] = cum[n - 1] + (heightsRef.current.get(n - 1) ?? EST_PAGE_HEIGHT) + SLOT_GAP;
+    const cum: number[] = new Array(totalPages + 2).fill(0);
+    for (let n = 2; n <= totalPages + 1; n++) {
+      cum[n] = cum[n - 1] + (heightsRef.current.get(n - 1) ?? mushafFrameHeight(mushafDesignSpec(editionRef.current))) + SLOT_GAP;
     }
     cumRef.current = cum;
-  }, [heights]);
+  }, [heights, totalPages]);
 
   /* ------------------ slot height observation --------------------- */
   // One ResizeObserver for all slots. A slot's contentRect height is its
@@ -1026,23 +1075,34 @@ export default function MushafReader() {
   useEffect(() => {
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver((entries) => {
+      // v1.35: batch the whole callback — reads first, then ONE
+      // net scroll compensation and ONE state write. The old code
+      // scrollBy'd per entry, so a burst of intermediate heights
+      // (the perf-transition tween) made the viewport chase each
+      // one and visibly reverse. Slot height is the edition's exact
+      // frame height in every state now, so a measurement within
+      // 2px of it is recorded AS the exact height and never
+      // compensates or re-renders.
+      const exactH = mushafFrameHeight(mushafDesignSpec(editionRef.current));
       let changed = false;
+      let compensate = 0;
+      const aboveFold = (spacerRef.current?.offsetHeight ?? toolbarHRef.current) + 4;
       for (const entry of entries) {
         const n = Number((entry.target as HTMLElement).dataset.page);
         if (!n) continue;
-        const h = entry.contentRect.height;
-        if (h <= 0) continue;
+        const measured = entry.contentRect.height;
+        if (measured <= 0) continue;
+        const h = Math.abs(measured - exactH) < 2 ? exactH : measured;
         const old = heightsRef.current.get(n);
         if (old !== undefined && Math.abs(old - h) < 1) continue;
         heightsRef.current.set(n, h);
         changed = true;
         if (old !== undefined && Math.abs(old - h) >= 2) {
           const rect = (entry.target as HTMLElement).getBoundingClientRect();
-          if (rect.bottom < toolbarHRef.current + 4) {
-            window.scrollBy(0, (h - old) * scaleRef.current);
-          }
+          if (rect.bottom < aboveFold) compensate += (h - old) * scaleRef.current;
         }
       }
+      if (compensate !== 0) window.scrollBy(0, compensate);
       if (changed) setHeights(new Map(heightsRef.current));
     });
     slotObserverRef.current = observer;
@@ -1069,11 +1129,53 @@ export default function MushafReader() {
   const fetchPage = useCallback(async (n: number): Promise<void> => {
     if (pagesRef.current.has(n) || fetchingRef.current.has(n)) return;
     fetchingRef.current.add(n);
+    const ed = editionRef.current;
     try {
-      const res = await fetch(`/api/quran/verses/by_page/${n}?${pageQuery(reciterIdRef.current)}`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      const verses = (data?.verses ?? []) as MushafVerseWithAudio[];
+      let verses: MushafVerseWithAudio[];
+      if (ed === 'madani-1405') {
+        const res = await fetch(`https://www.iloveislam.life/api/quran/verses/by_page/${n}?${pageQuery(reciterIdRef.current)}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        verses = (data?.verses ?? []) as MushafVerseWithAudio[];
+      } else {
+        // Other prints: the edition-aware reader-page route regroups
+        // the words onto this print's own pages/lines. It carries no
+        // audio, so Listen's per-ayah audio + word timings merge in
+        // from the 1-2 Madani pages holding the same ayahs (audio is
+        // per ayah, identical in every print).
+        // v1.15 offline page cache: previously read pages render
+        // with no network (audio merge below is best-effort).
+        const data = await fetchReaderPageCached(n, ed);
+        verses = (data?.verses ?? []) as MushafVerseWithAudio[];
+        const first = verses[0]?.verse_key;
+        const last = verses[verses.length - 1]?.verse_key;
+        if (first && last) {
+          const v1From = editionPageForVerse('madani-1405', first);
+          const v1To = editionPageForVerse('madani-1405', last);
+          const audioByKey = new Map<string, MushafVerseWithAudio['audio']>();
+          for (let vp = v1From; vp <= v1To; vp++) {
+            try {
+              const ares = await fetch(
+                `https://www.iloveislam.life/api/quran/verses/by_page/${vp}?${pageQuery(reciterIdRef.current)}`,
+              );
+              if (!ares.ok) continue;
+              const adata = await ares.json();
+              for (const av of (adata?.verses ?? []) as MushafVerseWithAudio[]) {
+                if (av.audio?.url) audioByKey.set(av.verse_key, av.audio);
+              }
+            } catch {
+              /* offline: cached page still renders, without Listen audio */
+            }
+          }
+          for (const v of verses) {
+            const audio = audioByKey.get(v.verse_key);
+            if (audio) v.audio = audio;
+          }
+        }
+      }
+      // The print changed while fetching: this page belongs to the
+      // old layout — never cache it under the new print's numbers.
+      if (editionRef.current !== ed) return;
       const next = new Map(pagesRef.current);
       next.set(n, verses);
       // Evict data far from the current page — long sessions stay light.
@@ -1096,7 +1198,7 @@ export default function MushafReader() {
   const pumpFetches = useCallback(() => {
     const cur = currentPageRef.current;
     const lo = Math.max(1, cur - FETCH_BEHIND);
-    const hi = Math.min(MUSHAF_TOTAL_PAGES, cur + FETCH_AHEAD);
+    const hi = Math.min(totalPagesRef.current, cur + FETCH_AHEAD);
     const wanted: number[] = [];
     for (let n = lo; n <= hi; n++) wanted.push(n);
     wanted.sort((a, b) => Math.abs(a - cur) - Math.abs(b - cur));
@@ -1196,9 +1298,9 @@ export default function MushafReader() {
       if (el) {
         const r = el.getBoundingClientRect();
         const h = r.height;
-        if (h > 0) frac = Math.min(1, Math.max(0, (toolbarHRef.current - r.top) / h));
+        if (h > 0) frac = Math.min(1, Math.max(0, ((spacerRef.current?.offsetHeight ?? toolbarHRef.current) - r.top) / h));
       }
-      const raw = JSON.stringify({ page: currentPageRef.current, mode: modeRef.current, zoom: zoomRef.current, frac });
+      const raw = JSON.stringify({ page: currentPageRef.current, mode: modeRef.current, zoom: zoomRef.current, frac, edition: editionRef.current });
       window.localStorage.setItem(POS_KEY, raw);
       lastSavedRef.current = raw;
     } catch {
@@ -1238,6 +1340,53 @@ export default function MushafReader() {
     }, 400);
   }, [router]);
 
+  /* Mushaf edition change: convert the current page
+   * by ayah into the new print, drop every cached page/height (they
+   * belong to the old layout), persist the shared mushafEdition
+   * setting + script pref, and land at the top of the converted
+   * page under the restore guard. */
+  const changeEdition = useCallback(
+    (id: MushafEditionId) => {
+      if (id === editionRef.current) return;
+      stopListenRef.current();
+      const target = convertEditionPage(
+        editionRef.current,
+        currentPageRef.current,
+        id,
+      );
+      editionRef.current = id;
+      setEdition(id);
+      totalPagesRef.current = totalPagesForEdition(id);
+      pagesRef.current = new Map();
+      setPages(new Map());
+      failedRef.current = new Set();
+      setFailed(new Set());
+      // In-flight fetches belong to the old print and discard on
+      // completion (edition guard in fetchPage); clear their markers
+      // so the new print's pages fetch at once instead of waiting
+      // for a page change to re-pump.
+      fetchingRef.current = new Set();
+      heightsRef.current = new Map();
+      setHeights(new Map());
+      currentPageRef.current = target;
+      setCurrentPage(target);
+      setRevealedMap({});
+      setPeekCount(0);
+      pendingScrollRef.current = { page: target, frac: 0 };
+      restoringRef.current = true;
+      try {
+        saveSettings({ ...loadSettings(), mushafEdition: id, mushafLinesPerPage: linesPerPageForEdition(id) });
+        setScriptPref(scriptForEdition(id));
+      } catch {
+        /* storage unavailable — the choice applies this session */
+      }
+      scheduleSave();
+      syncUrl(false);
+      pumpFetches();
+    },
+    [pumpFetches, scheduleSave, syncUrl],
+  );
+
   // Save on page hide (the reliable moment before the tab goes away).
   // But never clobber a stored spot this session doesn't own: if the
   // stored value changed after mount to something this session never
@@ -1276,7 +1425,7 @@ export default function MushafReader() {
   // Binary search over slot rects (tops are monotonic): ~10 rect reads
   // per scroll frame instead of 604.
   const deriveCurrentPage = useCallback((): number | null => {
-    const probeY = toolbarHRef.current + window.innerHeight * 0.25;
+    const probeY = (spacerRef.current?.offsetHeight ?? toolbarHRef.current) + window.innerHeight * 0.25;
     const getTop = (n: number): number | null => {
       const el = slotEls.current.get(n);
       if (!el) return null;
@@ -1290,7 +1439,7 @@ export default function MushafReader() {
       if (curTop <= probeY && bottom > probeY) return currentPageRef.current;
     }
     let lo = 1;
-    let hi = MUSHAF_TOTAL_PAGES;
+    let hi = totalPagesRef.current;
     let best = currentPageRef.current;
     while (lo <= hi) {
       const mid = (lo + hi) >> 1;
@@ -1301,7 +1450,9 @@ export default function MushafReader() {
         const cum = cumRef.current;
         const origin = slotEls.current.get(1)
           ? slotEls.current.get(1)!.getBoundingClientRect().top + window.scrollY
-          : window.scrollY;
+          : contentRef.current
+            ? contentRef.current.getBoundingClientRect().top + window.scrollY
+            : window.scrollY;
         const est = (cum[mid] ?? 0) * scaleRef.current + origin;
         if (est <= window.scrollY + probeY) {
           best = mid;
@@ -1317,6 +1468,19 @@ export default function MushafReader() {
       } else {
         hi = mid - 1;
       }
+    }
+    // Hysteresis (v1.35): an ADJACENT page only takes over once the
+    // probe is 12px past the boundary, so resting/flinging exactly
+    // on a page edge cannot flip the current page (and with it the
+    // mount window + spacers) back and forth frame to frame. A jump
+    // of more than one page always applies immediately.
+    const cur = currentPageRef.current;
+    if (best === cur + 1) {
+      const top = getTop(best);
+      if (top !== null && top > probeY - 12) return cur;
+    } else if (best === cur - 1) {
+      const top = getTop(cur);
+      if (top !== null && top < probeY + 12) return cur;
     }
     return best;
   }, []);
@@ -1347,12 +1511,67 @@ export default function MushafReader() {
     };
   }, [mounted, mode, deriveCurrentPage, scheduleSave, syncUrl]);
 
+  /* Complete-page settle (v1.12): after a USER scroll ends near a
+   * page top, align that page top under the toolbar so the whole
+   * page sits complete on screen instead of its last line sliced
+   * by the bottom bar with the next page starting under it. CSS
+   * scroll-snap was measured and rejected: Chrome's proximity snap
+   * also captures programmatic scrolls from 190px away, which
+   * would break the frac restore and the height compensation.
+   * This only fires after touch/wheel scrolling, only within
+   * 56px of alignment, only at fit zoom in continuous mode, and
+   * never during restore or Listen (both own the scroll then). */
+  useEffect(() => {
+    if (!mounted) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let userScrolled = false;
+    const markUser = () => {
+      userScrolled = true;
+    };
+    const onScroll = () => {
+      if (!userScrolled) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        userScrolled = false;
+        if (
+          modeRef.current !== 'continuous' ||
+          zoomRef.current > 1 ||
+          restoringRef.current ||
+          listenRunRef.current !== null
+        ) {
+          return;
+        }
+        const alignY =
+          (spacerRef.current?.offsetHeight ?? toolbarHRef.current) + 4;
+        const cur = currentPageRef.current;
+        for (const n of [cur - 1, cur, cur + 1]) {
+          const el = slotEls.current.get(n);
+          if (!el) continue;
+          const delta = el.getBoundingClientRect().top - alignY;
+          if (Math.abs(delta) > 2 && Math.abs(delta) <= 56) {
+            window.scrollTo({ top: window.scrollY + delta, behavior: 'smooth' });
+            break;
+          }
+        }
+      }, 160);
+    };
+    window.addEventListener('touchmove', markUser, { passive: true });
+    window.addEventListener('wheel', markUser, { passive: true });
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      if (timer) clearTimeout(timer);
+      window.removeEventListener('touchmove', markUser);
+      window.removeEventListener('wheel', markUser);
+      window.removeEventListener('scroll', onScroll);
+    };
+  }, [mounted]);
+
   /* --------------------------- scrolling -------------------------- */
   const scrollToPageTop = useCallback((n: number, frac: number) => {
     const el = slotEls.current.get(n);
     if (!el) return false;
     const r = el.getBoundingClientRect();
-    const top = r.top + window.scrollY - toolbarHRef.current - 4;
+    const top = r.top + window.scrollY - (spacerRef.current?.offsetHeight ?? toolbarHRef.current) - 4;
     window.scrollTo({ top: top + frac * r.height, behavior: 'auto' });
     return true;
   }, []);
@@ -1380,7 +1599,7 @@ export default function MushafReader() {
 
   const jumpToPage = useCallback(
     (n: number, frac = 0, push = true) => {
-      const page = clampPage(n);
+      const page = clampPage(n, totalPagesRef.current);
       currentPageRef.current = page;
       setCurrentPage(page);
       pendingScrollRef.current = { page, frac };
@@ -1401,7 +1620,7 @@ export default function MushafReader() {
         modeRef.current = m;
         setMode(m);
       }
-      if (Number.isInteger(p) && p >= 1 && p <= MUSHAF_TOTAL_PAGES) {
+      if (Number.isInteger(p) && p >= 1 && p <= totalPagesRef.current) {
         jumpToPage(p, 0, false);
       }
     };
@@ -1462,9 +1681,31 @@ export default function MushafReader() {
     setListenNote('');
     setListenActive(false);
     setListenPaused(false);
+    listenFollowRef.current = true;
+    setListenFollow(true);
     saveMode('reading');
   }, []);
   stopListenRef.current = stopListen;
+
+  // Manual-scroll respect (v1.35): while Listen runs, a real scroll
+  // gesture (touch drag / wheel — never a programmatic jump, which
+  // fires neither) turns follow off until the user taps the
+  // sounding-ayah label to return. Native momentum is untouched:
+  // nothing here writes scroll position.
+  useEffect(() => {
+    if (!listenActive) return;
+    const off = () => {
+      if (!listenFollowRef.current) return;
+      listenFollowRef.current = false;
+      setListenFollow(false);
+    };
+    window.addEventListener('touchmove', off, { passive: true });
+    window.addEventListener('wheel', off, { passive: true });
+    return () => {
+      window.removeEventListener('touchmove', off);
+      window.removeEventListener('wheel', off);
+    };
+  }, [listenActive]);
 
   const playListenVerse = useCallback(() => {
     const audio = listenAudioRef.current;
@@ -1476,7 +1717,7 @@ export default function MushafReader() {
     // (the resume effect below picks it up).
     while (listenQueueRef.current.length === 0) {
       const nextPage = run.page + 1;
-      if (nextPage > MUSHAF_TOTAL_PAGES) {
+      if (nextPage > totalPagesRef.current) {
         stopListen();
         return;
       }
@@ -1485,7 +1726,8 @@ export default function MushafReader() {
         listenQueueRef.current = listenVersesForPage(pagesRef.current.get(nextPage), nextPage);
         if (listenQueueRef.current.length > 0) {
           setListenPage(nextPage);
-          jumpToPage(nextPage, 0, false);
+          // Follow only while the user has not scrolled away (v1.35).
+          if (listenFollowRef.current) jumpToPage(nextPage, 0, false);
         }
         // else loop on to the page after
       } else {
@@ -1581,7 +1823,7 @@ export default function MushafReader() {
     run.page = wp;
     listenQueueRef.current = items;
     setListenPage(wp);
-    jumpToPage(wp, 0, false);
+    if (listenFollowRef.current) jumpToPage(wp, 0, false);
     playListenVerse();
   }, [pages, failed, jumpToPage, listenVersesForPage, playListenVerse, stopListen, t]);
 
@@ -1663,7 +1905,7 @@ export default function MushafReader() {
           });
           continue;
         }
-        fetch(`/api/quran/verses/by_key/${v.key}?fields=text_uthmani&translations=${ids}`)
+        fetch(`https://www.iloveislam.life/api/quran/verses/by_key/${v.key}?fields=text_uthmani&translations=${ids}`)
           .then((res) => {
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
             return res.json();
@@ -1759,12 +2001,38 @@ export default function MushafReader() {
     applyZoomRef.current = applyZoom;
   });
 
+  /* ONE Fit control. v1.20 (Mehran: "no space at the sides"):
+   * Fit zooms so the page covers the FULL available width edge
+   * to edge — renderScale = availW/intrinsicW, height not
+   * fitted (scroll/pan reaches the rest), in either flow,
+   * without changing the saved flow preference. availW is the
+   * container's full width including its side padding; after
+   * the zoom settles the container is scrolled by that padding
+   * so the page edges are the screen edges. Then align the
+   * page top under the toolbar; natural scrolling resumes. */
+  const fitFillWidth = useCallback(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const spec = mushafDesignSpec(editionRef.current);
+    const availW = el.clientWidth;
+    const base = fitScaleRef.current > 0 ? fitScaleRef.current : 1;
+    applyZoom(fillWidthUserZoom(availW, spec.designWidth, base));
+    window.setTimeout(() => {
+      jumpToPage(currentPageRef.current, 0, true);
+      const padL =
+        parseFloat(getComputedStyle(el).paddingLeft || '0') || 0;
+      el.scrollLeft = scrollLeftFor(padL, el, documentIsRtl());
+    }, 90);
+  }, [applyZoom, jumpToPage]);
+
   // Pinch-to-zoom (two fingers) and Ctrl+wheel / trackpad pinch, on the
   // reader content. One-finger scrolling stays native (window scroll).
   useEffect(() => {
     const el = contentRef.current;
     if (!el || !mounted) return;
-    const pinch = { active: false, d0: 0, z0: 1, cx: 0, cy: 0 };
+    // v1.21 transform pinch: compositor scale during the gesture,
+    // CSS zoom commits once on release (rest geometry unchanged).
+    const pinch = { active: false, d0: 0, z0: 1, cx: 0, cy: 0, cx0: 0, cy0: 0, ox: 0, oy: 0, pending: 1, raf: 0 };
     const dist = (t: TouchList) =>
       Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
     const onTouchStart = (e: TouchEvent) => {
@@ -1772,17 +2040,39 @@ export default function MushafReader() {
         pinch.active = true;
         pinch.d0 = dist(e.touches);
         pinch.z0 = zoomRef.current;
-        pinch.cx = (e.touches[0].clientX + e.touches[1].clientX) / 2;
-        pinch.cy = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+        pinch.pending = pinch.z0;
+        pinch.cx = pinch.cx0 = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+        pinch.cy = pinch.cy0 = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+        const r = el.getBoundingClientRect();
+        pinch.ox = pinch.cx - r.left;
+        pinch.oy = pinch.cy - r.top;
+        el.style.willChange = 'transform';
       }
     };
     const onTouchMove = (e: TouchEvent) => {
       if (!pinch.active || e.touches.length !== 2 || pinch.d0 <= 0) return;
       e.preventDefault();
-      applyZoomRef.current(pinch.z0 * (dist(e.touches) / pinch.d0), pinch.cx, pinch.cy);
+      pinch.cx = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+      pinch.cy = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+      pinch.pending = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, pinch.z0 * (dist(e.touches) / pinch.d0)));
+      if (!pinch.raf) {
+        pinch.raf = requestAnimationFrame(() => {
+          pinch.raf = 0;
+          el.style.transformOrigin = `${pinch.ox}px ${pinch.oy}px`;
+          el.style.transform = `translate(${pinch.cx - pinch.cx0}px, ${pinch.cy - pinch.cy0}px) scale(${pinch.pending / pinch.z0})`;
+        });
+      }
     };
     const onTouchEnd = (e: TouchEvent) => {
-      if (e.touches.length < 2) pinch.active = false;
+      if (pinch.active && e.touches.length < 2) {
+        pinch.active = false;
+        if (pinch.raf) cancelAnimationFrame(pinch.raf);
+        pinch.raf = 0;
+        el.style.transform = '';
+        el.style.transformOrigin = '';
+        el.style.willChange = '';
+        applyZoomRef.current(pinch.pending, pinch.cx, pinch.cy);
+      }
     };
     const onWheel = (e: WheelEvent) => {
       if (!e.ctrlKey) return;
@@ -1809,6 +2099,7 @@ export default function MushafReader() {
       if (m === modeRef.current) return;
       modeRef.current = m;
       setMode(m);
+      writePageFlow(m === 'page' ? 'page' : 'continuous');
       // Retain the current Surah / ayah / approximate position: the
       // same page opens in the other mode.
       jumpToPage(currentPageRef.current, 0, true);
@@ -1847,37 +2138,47 @@ export default function MushafReader() {
     if (!mounted || mode !== 'page') return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'ArrowLeft' && currentPage > 1) jumpToPage(currentPage - 1, 0, true);
-      if (e.key === 'ArrowRight' && currentPage < MUSHAF_TOTAL_PAGES) jumpToPage(currentPage + 1, 0, true);
+      if (e.key === 'ArrowRight' && currentPage < totalPages) jumpToPage(currentPage + 1, 0, true);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [mounted, mode, currentPage, jumpToPage]);
+  }, [mounted, mode, currentPage, jumpToPage, totalPages]);
 
   /* ---------------------------- render ---------------------------- */
   const surahsHere = useMemo(
-    () => surahsOnMushafPage(currentPage).map(getSurahById).filter((s): s is NonNullable<typeof s> => Boolean(s)),
-    [currentPage],
+    () =>
+      surahsOnMushafPageForEdition(currentPage, edition)
+        .map(getSurahById)
+        .filter((s): s is NonNullable<typeof s> => Boolean(s)),
+    [currentPage, edition],
   );
-  const juzHere = juzForPage(currentPage);
+  const juzHere = juzForPage(currentPage, edition);
   const winLo = mode === 'page' ? currentPage : Math.max(1, currentPage - RENDER_BEHIND);
-  const winHi = mode === 'page' ? currentPage : Math.min(MUSHAF_TOTAL_PAGES, currentPage + RENDER_AHEAD);
+  const winHi = mode === 'page' ? currentPage : Math.min(totalPages, currentPage + RENDER_AHEAD);
   const pageList = useMemo(() => {
     const out: number[] = [];
-    for (let n = 1; n <= MUSHAF_TOTAL_PAGES; n++) out.push(n);
+    for (let n = 1; n <= totalPages; n++) out.push(n);
     return out;
-  }, []);
+  }, [totalPages]);
 
   const revealedFor = (n: number) => (hideVerses ? revealedMap[n] ?? 0 : 0);
 
   return (
-    <div data-mushaf-reader className="min-h-screen bg-[#F2F2F2]">
+    <div
+      data-mushaf-reader
+      className="min-h-screen bg-[#F2F2F2] [overflow-anchor:none]"
+      onPointerDownCapture={immersiveTap.onPointerDownCapture}
+      onPointerUpCapture={immersiveTap.onPointerUpCapture}
+      onClickCapture={immersiveTap.onClickCapture}
+    >
       <h1 className="sr-only">{t('reader.title')}</h1>
 
       {/* Tarteel-clean top bar: hamburger | centre location pill |
           bookmark / search / settings. No gift icon (Premium affordance).
           Mode, zoom, hide and the other toolbar functions moved into
           the chapter sheet / settings sheet below. */}
-      <div ref={toolbarRef} className="fixed inset-x-0 top-0 z-40 border-b border-[#E8EAED] bg-white/95 backdrop-blur">
+      {!immersive && (
+      <div ref={toolbarRef} className="safe-bar-top fixed inset-x-0 top-0 z-40 border-b border-[#E8EAED] bg-white">
         <div className="mx-auto max-w-5xl">
           <MushafTopBar
             title={surahsHere[0]?.name ?? 'Mushaf'}
@@ -1891,12 +2192,15 @@ export default function MushafReader() {
             onToggleBookmark={togglePageBookmark}
             onOpenNav={() => setNavOpen(true)}
             onOpenSettings={() => setSettingsOpen(true)}
+            onImmersive={() => setImmersive(true)}
           />
         </div>
         <div className="h-0.5 overflow-hidden bg-[#E8EAED]" aria-hidden="true">
-          <div className="h-full bg-[#1FA36B]" style={{ width: `${(currentPage / MUSHAF_TOTAL_PAGES) * 100}%` }} />
+          <div className="h-full bg-[#15803D]" style={{ width: `${(currentPage / totalPages) * 100}%` }} />
         </div>
+        <MushafStatusStrip status={pageStatus} />
       </div>
+      )}
 
       {/* Juz / Surah sheet (hamburger + centre pill). Lists only, in
           Tarteel's order: Recently Read (real history only, hidden when
@@ -1954,29 +2258,39 @@ export default function MushafReader() {
           </button>
           <button
             type="button"
-            onClick={() => applyZoom(MIN_ZOOM)}
-            disabled={zoom === MIN_ZOOM}
+            onClick={fitFillWidth}
+            data-testid="mushaf-fit"
+            className="min-h-10 flex-1 rounded-full px-3 text-sm font-semibold text-[#111827] hover:bg-[#F3F4F6]"
+          >
+            {t('mpv.fitPage')}
+          </button>
+          <button
+            type="button"
+            onClick={() => applyZoom(1)}
+            disabled={zoom === 1}
             className="min-h-10 flex-1 rounded-full px-3 text-sm font-semibold text-[#111827] hover:bg-[#F3F4F6] disabled:opacity-40"
           >
             {t('reader.resetZoom')}
           </button>
         </div>
-        <p className="mt-5 text-xs font-bold uppercase tracking-wide text-[#6B7280]">{t('reader.quranScript')}</p>
-        <div className="mt-2 flex flex-wrap items-center gap-2" role="group" aria-label={t('reader.quranScript')}>
-          {(['indopak', 'uthmani'] as const).map((s) => (
-            <button
-              key={s}
-              type="button"
-              onClick={() => setScript(s)}
-              aria-pressed={script === s}
-              className={`min-h-11 rounded-full px-4 py-2 text-sm font-semibold ${
-                script === s ? 'bg-[#102E26] text-white' : 'border border-[#E8EAED] bg-white text-[#111827] hover:bg-[#F3F4F6]'
-              }`}
-            >
-              {SCRIPT_LABELS[s]}
-            </button>
-          ))}
-        </div>
+        {/* Original mushaf editions only. The script follows the
+            selected print. */}
+        <p className="mt-5 text-xs font-bold uppercase tracking-wide text-[#6B7280]">{t('rb.mushafType.edition')}</p>
+        <label className="mt-2 flex min-w-0 items-center gap-2 text-sm font-medium text-[#111827]">
+          <span className="sr-only">{t('rb.mushafType.edition')}</span>
+          <select
+            value={edition}
+            data-testid="reader-mushaf-edition"
+            onChange={(e) => changeEdition(e.target.value as MushafEditionId)}
+            className="min-h-11 min-w-0 flex-1 rounded-lg border border-[#E5E7EB] bg-white px-2 py-2 text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
+          >
+            {MUSHAF_EDITIONS.map((ed) => (
+              <option key={ed.id} value={ed.id}>
+                {ed.name} · {t(ed.linesKey)} · {ed.totalPages}
+              </option>
+            ))}
+          </select>
+        </label>
         <div className="mt-4 space-y-2">
           <button
             type="button"
@@ -2035,7 +2349,7 @@ export default function MushafReader() {
           <select
             value={reciterId}
             onChange={(e) => changeReciter(Number(e.target.value))}
-            className="min-h-11 min-w-0 flex-1 rounded-lg border border-[#E5E7EB] bg-white px-2 py-2 text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1FA36B]"
+            className="min-h-11 min-w-0 flex-1 rounded-lg border border-[#E5E7EB] bg-white px-2 py-2 text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
           >
             {RECITERS.map((r) => (
               <option key={r.id} value={r.id}>
@@ -2057,7 +2371,7 @@ export default function MushafReader() {
           <select
             value={mushafTranslationId}
             onChange={(e) => changeTranslation(Number(e.target.value))}
-            className="min-h-11 min-w-0 flex-1 rounded-lg border border-[#E5E7EB] bg-white px-2 py-2 text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1FA36B]"
+            className="min-h-11 min-w-0 flex-1 rounded-lg border border-[#E5E7EB] bg-white px-2 py-2 text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
           >
             {TRANSLATIONS.map((tr) => (
               <option key={tr.id} value={tr.id}>
@@ -2107,50 +2421,67 @@ export default function MushafReader() {
         >{t('rb.reader.allSettings')} →</Link>
       </ReaderSheet>
 
-      {/* Spacer for the fixed toolbar. */}
-      <div style={{ height: toolbarH }} aria-hidden="true" />
+      {/* Spacer for the fixed toolbar. In immersive it keeps only
+          the safe-area top inset (see the v1.12 note above). */}
+      <div ref={spacerRef} style={{ height: immersive ? 'var(--sat)' : toolbarH }} aria-hidden="true" />
 
       {/* Reader content — light-grey app background, white page cards. */}
-      <div ref={containerRef} className="mx-auto max-w-5xl bg-[#F2F2F2] px-3 pb-44 pt-4 sm:px-4">
-        <div ref={contentRef} style={{ zoom: String(scale), touchAction: 'pan-x pan-y' }}>
+      {/* safe-pb-24 (v1.12): same 6rem design spacing, plus the
+          gesture inset + AdMob banner reserve, so the last page /
+          footer clear the fixed bottom bar (which itself sits above
+          the banner) when scrolled to the very end. */}
+      <div ref={containerRef} className="safe-pb-24 mx-auto max-w-5xl overflow-x-auto bg-[#F2F2F2] px-3 pt-4 [overscroll-behavior-x:contain] sm:px-4">
+        <div ref={contentRef} data-mushaf-zoomcol style={{ zoom: String(scale), touchAction: 'pan-x pan-y' }}>
           {!mounted ? (
             <div className="rounded-2xl border border-[#E8EAED] bg-white p-6 text-center text-sm text-[#6B7280]">
               {t('reader.loadingReader')}
             </div>
           ) : (
-            pageList.map((n) => {
-              const inWindow = n >= winLo && n <= winHi;
-              if (!inWindow) {
-                return (
-                  <PlaceholderSlot
-                    key={n}
-                    page={n}
-                    height={heights.get(n)}
-                    registerSlot={registerSlot}
-                  />
-                );
-              }
+            (() => {
+              /* Spacer virtualisation (v1.16): pages outside the
+               * window collapse into ONE top and ONE bottom spacer
+               * with the exact cumulative height (measured heights
+               * where known) instead of 604 placeholder nodes.
+               * Scroll maths already runs on cumRef estimates. */
+              const frameH = mushafFrameHeight(mushafDesignSpec(edition));
+              const slotH = (n: number) => (heights.get(n) ?? frameH) + SLOT_GAP;
+              let topH = 0;
+              for (let n = 1; n < winLo; n++) topH += slotH(n);
+              let bottomH = 0;
+              for (let n = winHi + 1; n <= totalPages; n++) bottomH += slotH(n);
               return (
-                <ReaderSlot
-                  key={n}
-                  page={n}
-                  verses={pages.get(n)}
-                  failed={failed.has(n)}
-                  height={heights.get(n)}
-                  script={script}
-                  compactText={compactText}
-                  hidden={hideVerses}
-                  revealed={revealedFor(n)}
-                  frequentMistakes={frequentMistakes}
-                  mistakeMarkingOn={mistakeMarkingOn}
-                  tajweedOn={tajweedOn}
-                  activeWord={listenPage === n ? activeWord : null}
-                  onLineTap={tapTransOn ? handleLineTap : undefined}
-                  registerSlot={registerSlot}
-                  onRetry={retryPage}
-                />
+                <>
+                  {topH > 0 && <div data-page-spacer="top" style={{ height: topH }} aria-hidden="true" />}
+                  {pageList
+                    .filter((n) => n >= winLo && n <= winHi)
+                    .map((n) => (
+                      <ReaderSlot
+                        key={n}
+                        page={n}
+                        verses={pages.get(n)}
+                        failed={failed.has(n)}
+                        height={heights.get(n)}
+                        script={script}
+                        edition={edition}
+                        compactText={compactText}
+                        hidden={hideVerses}
+                        revealed={revealedFor(n)}
+                        frequentMistakes={frequentMistakes}
+                        mistakeMarkingOn={mistakeMarkingOn}
+                        tajweedOn={tajweedOn}
+                        activeWord={listenPage === n ? activeWord : null}
+                        onLineTap={tapTransOn ? handleLineTap : undefined}
+                        registerSlot={registerSlot}
+                        onRetry={retryPage}
+                        onPageStatus={n === currentPage ? setPageStatus : undefined}
+                      />
+                    ))}
+                  {bottomH > 0 && (
+                    <div data-page-spacer="bottom" style={{ height: bottomH }} aria-hidden="true" />
+                  )}
+                </>
               );
-            })
+            })()
           )}
         </div>
         <p className="mt-2 text-center text-xs text-[#6B7280]">
@@ -2160,8 +2491,8 @@ export default function MushafReader() {
 
       {/* Peek controls while words are hidden — floating above the
           bottom bar so they are always in reach. */}
-      {hideVerses && (
-        <div className="pointer-events-none fixed inset-x-0 bottom-[152px] z-40">
+      {hideVerses && !immersive && (
+        <div className="safe-bottom-68 pointer-events-none fixed inset-x-0 z-40">
           <div className="mx-auto flex w-fit max-w-[calc(100vw-1.5rem)] flex-wrap items-center justify-center gap-2 px-3">
             <button
               type="button"
@@ -2194,7 +2525,8 @@ export default function MushafReader() {
         </div>
       )}
 
-      {/* Bottom bar: Mistakes / bookmarks / hide / practice modes + the big mic orb. */}
+      {/* Bottom bar: Mistakes / bookmarks / hide / practice modes + mic, one compact row. */}
+      {!immersive && (
       <MushafBottomBar
         hideActive={hideVerses}
         onToggleHide={() => {
@@ -2205,14 +2537,16 @@ export default function MushafReader() {
         onMic={() => selectPracticeMode('recite')}
         onSelectMode={selectPracticeMode}
       />
+      )}
+      <ImmersiveHint show={immersive && immersiveHint} />
 
       {/* Listen bar (word-by-word follow-along): floats above the
           bottom bar while Listen is running — play/pause, the ayah now
           sounding, the reciter, stop. The floating mode switcher's
           Listen entry starts this in place. */}
       <audio ref={listenAudioRef} preload="auto" className="hidden" aria-hidden="true" />
-      {listenActive && (
-        <div className="pointer-events-none fixed inset-x-0 bottom-[216px] z-40">
+      {listenActive && !immersive && (
+        <div className="safe-bottom-132 pointer-events-none fixed inset-x-0 z-40">
           <div className="mx-auto flex w-fit max-w-[calc(100vw-1.5rem)] flex-col items-center gap-2 px-3">
             <div className="pointer-events-auto flex min-h-11 flex-wrap items-center justify-center gap-1 rounded-full bg-[#102E26] py-1 pl-2 pr-1 text-white shadow-md">
               <button
@@ -2223,9 +2557,28 @@ export default function MushafReader() {
               >
                 {listenPaused ? t('test.resume') : t('test.pause')}
               </button>
-              <span className="px-2 text-sm font-semibold">
-                {listenAyah ? t('reader.listeningAyah').replace('{ayah}', listenAyah) : t('mode.listen')}
-              </span>
+              {listenFollow ? (
+                <span className="px-2 text-sm font-semibold">
+                  {listenAyah ? t('reader.listeningAyah').replace('{ayah}', listenAyah) : t('mode.listen')}
+                </span>
+              ) : (
+                // Return-to-ayah affordance (v1.35): shown only after
+                // the user scrolled away during Listen; tapping
+                // re-enables follow and jumps back to the sounding
+                // ayah's page. Same label text — no new copy.
+                <button
+                  type="button"
+                  data-testid="listen-return-to-ayah"
+                  onClick={() => {
+                    listenFollowRef.current = true;
+                    setListenFollow(true);
+                    if (listenPage > 0) jumpToPage(listenPage, 0, false);
+                  }}
+                  className="min-h-9 rounded-full bg-white/15 px-3 py-1 text-sm font-semibold underline decoration-dotted underline-offset-4 hover:bg-white/25"
+                >
+                  {listenAyah ? t('reader.listeningAyah').replace('{ayah}', listenAyah) : t('mode.listen')}
+                </button>
+              )}
               <span className="hidden px-1 text-xs text-white/70 sm:inline">{reciterName}</span>
               <button
                 type="button"
@@ -2251,7 +2604,7 @@ export default function MushafReader() {
           withheld — it would reveal the hidden words. */}
       {transPanel && (
         <div
-          className="fixed inset-x-0 bottom-[152px] z-50"
+          className="safe-bottom-68 fixed inset-x-0 z-50"
           role="dialog"
           aria-label={t('common.translation')}
         >
@@ -2285,7 +2638,7 @@ export default function MushafReader() {
                         </p>
                       )}
                       {entry === undefined ? (
-                        <p className="mt-1 text-sm text-[#6B7280]">Loading…</p>
+                        <p className="mt-1 text-sm text-[#6B7280]">{t('common.loading')}</p>
                       ) : entry.failed ? (
                         <p className="mt-1 text-sm text-[#6B7280]">
                           {t('reader.translationFailed')}
@@ -2318,5 +2671,16 @@ export default function MushafReader() {
         </div>
       )}
     </div>
+  );
+}
+
+// CAPACITOR (static export): useSearchParams() must sit under a Suspense
+// boundary or the build fails. The inner component keeps the hook; this
+// wrapper supplies the boundary for every parent (mushaf page, ReaderScreen).
+export default function MushafReader() {
+  return (
+    <Suspense fallback={null}>
+      <MushafReaderInner />
+    </Suspense>
   );
 }

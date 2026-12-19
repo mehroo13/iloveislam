@@ -36,6 +36,7 @@ import {
   formatMistakeDate,
   mistakeTypeLabelT,
   practiseHref,
+  prefetchSurahAudio,
 } from './MistakeAudioButton';
 
 type Filter = 'all' | 'uncorrected';
@@ -49,15 +50,20 @@ function washClass(n: number): string {
   return n >= 6 ? 'wash-most' : n >= 3 ? 'wash-often' : n >= 2 ? 'wash-some' : 'wash-few';
 }
 
+/** Shared mistake-badge shape (v1.35): nowrap so the label wraps as
+ *  a whole to the next line, never mid-label ("Said" /
+ *  "differently" on two lines); inline-flex + shrink-0 so rows can
+ *  wrap around it with a gap instead of squeezing it. */
+export const MISTAKE_BADGE_CLASS =
+  'inline-flex shrink-0 items-center whitespace-nowrap rounded-full px-2.5 py-1 text-xs font-semibold leading-tight';
+
 function typeBadgeClass(): string {
-  // whitespace-nowrap: the label wraps as a whole to the next line,
-  // never mid-label ("Said" / "differently" on two lines).
-  return 'whitespace-nowrap rounded-full bg-white px-2 py-0.5 text-xs font-semibold text-[#6B7280] ring-1 ring-[#E8EAED]';
+  return `${MISTAKE_BADGE_CLASS} bg-white text-[#6B7280] ring-1 ring-[#E8EAED]`;
 }
 
 /** Inline detail for one ranked word or one recent entry — the My
  *  Progress weak-spot detail pattern, with existing data only. */
-function WordDetailPanel({
+export function WordDetailPanel({
   word,
   surah,
   ayah,
@@ -74,6 +80,7 @@ function WordDetailPanel({
   practiseSlug,
   coachSessions,
   onMarkCorrected,
+  hideMarkCorrected,
 }: {
   word: string;
   surah: number;
@@ -93,17 +100,20 @@ function WordDetailPanel({
   practiseSlug: string | null;
   coachSessions: CoachSessionRecord[];
   onMarkCorrected: () => void;
+  /** Current-take rows (ReaderMistakes) have no stored entry to mark,
+   *  so the button is hidden rather than left as a dead control. */
+  hideMarkCorrected?: boolean;
 }) {
   const t = useT();
   const surahInfo = getSurahById(surah);
   const audio = audioStatusForMistake(audioEntry, coachSessions);
   return (
-    <div className="mt-3 rounded-xl border border-[#1FA36B] bg-white p-4 text-sm">
-      <p className="font-bold text-[#111827]">
-        <span dir="rtl" lang="ar" className={`font-quran text-xl ${washClass(attempts)}`}>
+    <div className="mt-3 rounded-xl border border-[#15803D] bg-white p-4 text-sm">
+      <p className="flex flex-wrap items-center gap-x-2 gap-y-1 font-bold text-[#111827]">
+        <span dir="rtl" lang="ar" className={`font-quran text-xl leading-[1.9] ${washClass(attempts)}`}>
           {word}
-        </span>{' '}
-        · {surahInfo ? surahInfo.name : `Surah ${surah}`} {surah}:{ayah}{' '}
+        </span>
+        <span>· {surahInfo ? surahInfo.name : `Surah ${surah}`} {surah}:{ayah}</span>
         <span className={typeBadgeClass()}>{mistakeTypeLabelT(type, t)}</span>
       </p>
       <div className="mt-2">
@@ -134,7 +144,7 @@ function WordDetailPanel({
                       {' · '}
                       <Link
                         href={practiseHref(locSurah.slug, loc.ayah, loc.wordIndex ?? null, word)}
-                        className="font-semibold text-[#1FA36B] underline"
+                        className="font-semibold text-[#15803D] underline"
                       >
                         {t('prog.practiseWord')}
                       </Link>
@@ -148,7 +158,7 @@ function WordDetailPanel({
       )}
       {corrected && (
         <p className="mt-2">
-          <span className="rounded-full bg-[#E4FFF2] px-2 py-0.5 text-xs font-bold text-[#1FA36B]">
+          <span className={`${MISTAKE_BADGE_CLASS} bg-[#E4FFF2] font-bold text-[#15803D]`}>
             ✓ {t('mistakes.correctedLabel')}
           </span>
           {correctedAt && formatMistakeDate(correctedAt)
@@ -163,15 +173,15 @@ function WordDetailPanel({
         />
         <ReciterWordButton surah={surah} ayah={ayah} wordIndex={wordIndex ?? null} word={word} />
         {practiseSlug && (
-          <Link href={practiseHref(practiseSlug, ayah, wordIndex ?? null, word)} className="font-semibold text-[#1FA36B] underline">
+          <Link href={practiseHref(practiseSlug, ayah, wordIndex ?? null, word)} className="font-semibold text-[#15803D] underline">
             {t('prog.practiseWord')}
           </Link>
         )}
-        {!corrected && (
+        {!corrected && !hideMarkCorrected && (
           <button
             type="button"
             onClick={onMarkCorrected}
-            className="inline-flex min-h-9 items-center justify-center rounded-full border border-[#1FA36B] px-3 py-1 text-xs font-semibold text-[#1FA36B] hover:bg-[#E4FFF2]"
+            className="inline-flex min-h-9 items-center justify-center rounded-full border border-[#15803D] px-3 py-1 text-xs font-semibold text-[#15803D] hover:bg-[#E4FFF2]"
           >
             {t('mistakes.markCorrected')}
           </button>
@@ -210,6 +220,30 @@ export default function MistakesOverviewClient() {
       /* session audio is a progressive enhancement */
     }
   }, []);
+
+  /* v1.6 FIX 1 — idle prefetch: warm the by_chapter cache for every
+   *  surah this screen shows, in idle time after the list renders.
+   *  The first tap then shows the ayah text and word audio at once
+   *  instead of waiting on a cold whole-surah fetch. */
+  useEffect(() => {
+    if (!loaded) return;
+    const surahs = new Set<number>();
+    for (const m of mistakes) surahs.add(m.surah);
+    if (surahs.size === 0) return;
+    const run = () => {
+      for (const surah of surahs) prefetchSurahAudio(surah);
+    };
+    const idle = window as unknown as {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof idle.requestIdleCallback === 'function') {
+      const id = idle.requestIdleCallback(run, { timeout: 3000 });
+      return () => idle.cancelIdleCallback?.(id);
+    }
+    const timer = window.setTimeout(run, 400);
+    return () => window.clearTimeout(timer);
+  }, [loaded, mistakes]);
 
   const uncorrectedOnly = filter === 'uncorrected';
 
@@ -349,11 +383,11 @@ export default function MistakesOverviewClient() {
       {undoMsg && (
         <p
           role="status"
-          className="flex flex-wrap items-center gap-2 rounded-xl border border-[#1FA36B] bg-[#E4FFF2] px-4 py-3 text-sm font-semibold text-[#111827]"
+          className="flex flex-wrap items-center gap-2 rounded-xl border border-[#15803D] bg-[#E4FFF2] px-4 py-3 text-sm font-semibold text-[#111827]"
         >
           {undoMsg === 'marked' ? t('mistakes.markedCorrected') : t('mistakes.undone')}
           {undoPrev && (
-            <button type="button" onClick={undoLast} className="font-semibold text-[#1FA36B] underline">
+            <button type="button" onClick={undoLast} className="font-semibold text-[#15803D] underline">
               {t('prog.undo')}
             </button>
           )}
@@ -365,7 +399,7 @@ export default function MistakesOverviewClient() {
           <p className="text-base font-bold text-[#111827]">{t('mistakes.empty')}</p>
           <Link
             href="/hifz/recite"
-            className="mt-4 inline-flex min-h-11 items-center justify-center rounded-full bg-[#102E26] px-5 py-2 text-sm font-semibold text-white hover:bg-[#1FA36B]"
+            className="mt-4 inline-flex min-h-11 items-center justify-center rounded-full bg-[#102E26] px-5 py-2 text-sm font-semibold text-white hover:bg-[#15803D]"
           >
             {t('mistakes.emptyRecite')}
           </Link>
@@ -397,7 +431,7 @@ export default function MistakesOverviewClient() {
                 aria-pressed={filter === f}
                 onClick={() => setFilter(f)}
                 className={`min-h-11 rounded-full px-4 py-1.5 text-sm font-semibold ${
-                  filter === f ? 'bg-[#102E26] text-white' : 'border border-[#E8EAED] bg-white hover:border-[#1FA36B]'
+                  filter === f ? 'bg-[#102E26] text-white' : 'border border-[#E8EAED] bg-white hover:border-[#15803D]'
                 }`}
               >
                 {f === 'all' ? t('mistakes.filterAll') : t('mistakes.filterUncorrected')}
@@ -406,7 +440,7 @@ export default function MistakesOverviewClient() {
             {drillQueue.length > 0 ? (
               <Link
                 href={drillHref ?? `/hifz/recite?drill=${drillParam}&from=mistakes`}
-                className="inline-flex min-h-11 items-center justify-center rounded-full bg-[#1FA36B] px-4 py-1.5 text-sm font-semibold text-white hover:bg-[#102E26]"
+                className="inline-flex min-h-11 items-center justify-center rounded-full bg-[#15803D] px-4 py-1.5 text-sm font-semibold text-white hover:bg-[#102E26]"
               >
                 {t('mistakes.drillButton').replace('{n}', String(drillQueue.length))}
               </Link>
@@ -439,7 +473,7 @@ export default function MistakesOverviewClient() {
                   ['wash-few', '1'],
                 ].map(([cls, label]) => (
                   <span key={cls} className="inline-flex items-center gap-1">
-                    <span dir="rtl" lang="ar" className={`font-quran text-base ${cls}`}>
+                    <span dir="rtl" lang="ar" className={`font-quran text-base leading-[1.9] ${cls}`}>
                       ا
                     </span>
                     {label}
@@ -469,7 +503,7 @@ export default function MistakesOverviewClient() {
                     <div
                       key={w.word}
                       role="listitem"
-                      className={`rounded-xl px-3 py-2 ${isSelected ? 'bg-[#E4FFF2] ring-2 ring-[#1FA36B]' : 'bg-[#F4F5F7]'}`}
+                      className={`rounded-xl px-3 py-2 ${isSelected ? 'bg-[#E4FFF2] ring-2 ring-[#15803D]' : 'bg-[#F4F5F7]'}`}
                     >
                       <button
                         type="button"
@@ -477,9 +511,9 @@ export default function MistakesOverviewClient() {
                         onClick={() => setSelectedWord(isSelected ? null : w.word)}
                         className="block w-full text-left"
                       >
-                        <span className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
-                          <span>
-                            <span dir="rtl" lang="ar" className={`font-quran text-lg ${washClass(w.attempts)}`}>{w.word}</span>
+                        <span className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 text-sm">
+                          <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                            <span dir="rtl" lang="ar" className={`font-quran text-lg leading-[1.9] ${washClass(w.attempts)}`}>{w.word}</span>
                             {' '}
                             <span className="text-[#6B7280]">
                               {surah ? surah.name : `Surah ${w.surah}`} {w.surah}:{w.ayah}
@@ -496,21 +530,21 @@ export default function MistakesOverviewClient() {
                         </span>
                         <span className="mt-1.5 block h-3 overflow-hidden rounded-full bg-[#E8EAED]" aria-hidden="true">
                           <span
-                            className="block h-full rounded-full bg-[#1FA36B]"
+                            className="block h-full rounded-full bg-[#15803D]"
                             style={{ width: `${Math.max(4, (w.attempts / maxAttempts) * 100)}%` }}
                           />
                         </span>
                       </button>
                       <span className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2">
                         {w.corrected ? (
-                          <span className="rounded-full bg-[#E4FFF2] px-2 py-0.5 text-xs font-bold text-[#1FA36B]">
+                          <span className={`${MISTAKE_BADGE_CLASS} bg-[#E4FFF2] font-bold text-[#15803D]`}>
                             ✓ {t('mistakes.correctedLabel')}
                           </span>
                         ) : (
                           <button
                             type="button"
                             onClick={() => markWord(w.word)}
-                            className="inline-flex min-h-9 items-center justify-center rounded-full border border-[#1FA36B] px-3 py-1 text-xs font-semibold text-[#1FA36B] hover:bg-[#E4FFF2]"
+                            className="inline-flex min-h-9 items-center justify-center rounded-full border border-[#15803D] px-3 py-1 text-xs font-semibold text-[#15803D] hover:bg-[#E4FFF2]"
                           >
                             {t('mistakes.markCorrected')}
                           </button>
@@ -518,7 +552,7 @@ export default function MistakesOverviewClient() {
                         {surah && (
                           <Link
                             href={practiseHref(surah.slug, w.ayah, w.wordIndex, w.word)}
-                            className="text-xs font-semibold text-[#1FA36B] underline"
+                            className="text-xs font-semibold text-[#15803D] underline"
                           >
                             {t('prog.practiseWord')}
                           </Link>
@@ -598,7 +632,7 @@ export default function MistakesOverviewClient() {
                       </span>
                       <span className="mt-1.5 block h-3 overflow-hidden rounded-full bg-[#E8EAED]" aria-hidden="true">
                         <span
-                          className="block h-full rounded-full bg-[#1FA36B]"
+                          className="block h-full rounded-full bg-[#15803D]"
                           style={{ width: `${Math.max(4, (s.attempts / maxAttempts) * 100)}%` }}
                         />
                       </span>
@@ -636,7 +670,7 @@ export default function MistakesOverviewClient() {
                       aria-label={`${p.label}: ${p.count} ${timesLabel(t, p.count)}`}
                       aria-pressed={selectedDay === p.date}
                       onClick={() => setSelectedDay(selectedDay === p.date ? null : p.date)}
-                      className={`min-w-0 flex-1 rounded-t ${p.count > 0 ? 'bg-[#1FA36B]' : 'bg-[#E8EAED]'} ${
+                      className={`min-w-0 flex-1 rounded-t ${p.count > 0 ? 'bg-[#15803D]' : 'bg-[#E8EAED]'} ${
                         selectedDay === p.date ? 'outline outline-2 outline-[#102E26]' : ''
                       }`}
                       style={{ height: `${p.count > 0 ? Math.max(4, (p.count / trendMax) * 100) : 4}%` }}
@@ -683,7 +717,7 @@ export default function MistakesOverviewClient() {
                   const isSelected = selectedRecent === idx;
                   const audio = audioStatusForMistake(m, coachSessions);
                   return (
-                    <li key={`${m.surah}:${m.ayah}:${m.word}:${m.date}:${idx}`} className={`rounded-xl px-3 py-2 text-sm ${isSelected ? 'bg-[#E4FFF2] ring-2 ring-[#1FA36B]' : 'bg-[#F4F5F7]'}`}>
+                    <li key={`${m.surah}:${m.ayah}:${m.word}:${m.date}:${idx}`} className={`rounded-xl px-3 py-2 text-sm ${isSelected ? 'bg-[#E4FFF2] ring-2 ring-[#15803D]' : 'bg-[#F4F5F7]'}`}>
                       <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
@@ -691,7 +725,7 @@ export default function MistakesOverviewClient() {
                           onClick={() => setSelectedRecent(isSelected ? null : idx)}
                           className="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-left"
                         >
-                          <span dir="rtl" lang="ar" className="font-quran text-lg">{m.word}</span>
+                          <span dir="rtl" lang="ar" className="font-quran text-lg leading-[1.9]">{m.word}</span>
                           <span>
                             {surah ? surah.name : `Surah ${m.surah}`} {m.surah}:{m.ayah} · {m.attempts}{' '}
                             {timesLabel(t, m.attempts)}
@@ -702,14 +736,14 @@ export default function MistakesOverviewClient() {
                           <span className={typeBadgeClass()}>{mistakeTypeLabelT(m.type, t)}</span>
                         </button>
                         {m.corrected ? (
-                          <span className="ml-auto rounded-full bg-[#E4FFF2] px-2 py-0.5 text-xs font-bold text-[#1FA36B]">
+                          <span className={`ml-auto ${MISTAKE_BADGE_CLASS} bg-[#E4FFF2] font-bold text-[#15803D]`}>
                             ✓ {t('mistakes.correctedLabel')}
                           </span>
                         ) : (
                           <button
                             type="button"
                             onClick={() => markOne(idx)}
-                            className="ml-auto inline-flex min-h-9 items-center justify-center rounded-full border border-[#1FA36B] px-3 py-1 text-xs font-semibold text-[#1FA36B] hover:bg-[#E4FFF2]"
+                            className="ml-auto inline-flex min-h-9 items-center justify-center rounded-full border border-[#15803D] px-3 py-1 text-xs font-semibold text-[#15803D] hover:bg-[#E4FFF2]"
                           >
                             {t('mistakes.markCorrected')}
                           </button>
@@ -724,7 +758,7 @@ export default function MistakesOverviewClient() {
                         {surah && (
                           <Link
                             href={practiseHref(surah.slug, m.ayah, m.wordIndex, m.word)}
-                            className="text-xs font-semibold text-[#1FA36B] underline"
+                            className="text-xs font-semibold text-[#15803D] underline"
                           >
                             {t('prog.practiseWord')}
                           </Link>

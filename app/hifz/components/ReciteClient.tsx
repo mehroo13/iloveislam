@@ -7,7 +7,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import dynamic from 'next/dynamic';
 import { API, KHATTAB_TRANSLATION_ID, cleanIndopak, cleanUthmani } from '../../quran/lib';
 import { ALL_SURAHS, getSurahById, type HifzSurah } from '../surahs';
@@ -20,10 +20,11 @@ import {
 } from '../progress';
 import { lastReadSlug } from '../lib/mode';
 import { audioSpokenKeys } from '../lib/reader-words';
+import { offlineEntriesForSurah } from '../lib/offline-word-audio';
 import { isNonSpokenToken, splitWords } from '../lib/alignment';
 import { alignWordLists, refAndDisplayLists } from '../lib/word-numbering';
 import { useT } from '../lib/i18n';
-import { ATTRIBUTION } from '../lib/fetch';
+import { useModalBackHandler } from './HifzShared';
 import type { AudioSegment, CoachAyah } from './RecitationCoach';
 
 const RecitationCoach = dynamic(() => import('./RecitationCoach'), { ssr: false });
@@ -198,7 +199,7 @@ function DrillEndPanel({
     <div className="mt-4 rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-sm">
       <p className="text-base font-bold text-[#1C2420]">{t('mistakes.drillDoneTitle')}</p>
       {undoMsg && (
-        <p role="status" className="mt-2 text-sm font-semibold text-[#1FA36B]">
+        <p role="status" className="mt-2 text-sm font-semibold text-[#15803D]">
           {t('mistakes.undone')}
         </p>
       )}
@@ -223,10 +224,10 @@ function DrillEndPanel({
                 </span>
               )}
               <span className="text-[#5b6b62]">
-                {surah ? surah.name : `Surah ${item.surah}`} {item.surah}:{item.ayah}
+                {surah ? surah.name : `${t('common.surah')} ${item.surah}`} {item.surah}:{item.ayah}
               </span>
               {cleared ? (
-                <span className="ml-auto rounded-full bg-[#E4FFF2] px-2 py-0.5 text-xs font-bold text-[#1FA36B]">
+                <span className="ml-auto rounded-full bg-[#E4FFF2] px-2 py-0.5 text-xs font-bold text-[#15803D]">
                   ✓ {t('mistakes.drillCleared')}
                 </span>
               ) : (
@@ -236,7 +237,7 @@ function DrillEndPanel({
                     <button
                       type="button"
                       onClick={() => markItem(item, word)}
-                      className="inline-flex min-h-9 items-center justify-center rounded-full border border-[#1FA36B] px-3 py-1 text-xs font-semibold text-[#1FA36B] hover:bg-[#E4FFF2]"
+                      className="inline-flex min-h-9 items-center justify-center rounded-full border border-[#15803D] px-3 py-1 text-xs font-semibold text-[#15803D] hover:bg-[#E4FFF2]"
                     >
                       {t('mistakes.markCorrected')}
                     </button>
@@ -251,7 +252,7 @@ function DrillEndPanel({
         <button
           type="button"
           onClick={onRestart}
-          className="inline-flex min-h-11 items-center justify-center rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1FA36B]"
+          className="inline-flex min-h-11 items-center justify-center rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#15803D]"
         >
           {t('mistakes.drillAgain')}
         </button>
@@ -307,31 +308,56 @@ export default function ReciteClient({
   /** ?drill= compact surah:ayah:wordIndex triples (weak-words drill). */
   initialDrill?: string;
 }) {
+  const t = useT();
   const router = useRouter();
+  // CAPACITOR (packaged app, static export): the server page no longer
+  // passes ?surah=/?ayah=/?from=/?word=/?drill= as props, so read them
+  // client-side. useSearchParams updates on back/forward, so the
+  // URL-follow effect below keeps following the URL exactly as before.
+  const sp = useSearchParams();
+  const effSurah = sp.get('surah') ?? initialSurah;
+  const effAyah = (() => {
+    const raw = sp.get('ayah');
+    const n = raw !== null ? Number(raw) : NaN;
+    return Number.isFinite(n) ? n : initialAyah;
+  })();
+  const effFrom = sp.get('from') ?? initialFrom;
+  const effWordIndex = (() => {
+    const raw = sp.get('word');
+    const n = raw !== null ? Number(raw) : NaN;
+    return Number.isFinite(n) ? n : initialWordIndex;
+  })();
+  const effWordText = sp.get('wordText') ?? initialWordText;
+  const effDrill = sp.get('drill') ?? initialDrill;
   // Initial state is param-only (resolveSurahFromParam): it must match
   // the server render (Al-Fatihah when no ?surah=). The saved
   // last-read surah is applied after mount by the URL-follow effect.
-  const [surah, setSurah] = useState<HifzSurah>(() => resolveSurahFromParam(initialSurah) ?? ALL_SURAHS[0]);
+  const [surah, setSurah] = useState<HifzSurah>(() => resolveSurahFromParam(effSurah) ?? ALL_SURAHS[0]);
   const [ayah, setAyah] = useState<number>(() => {
-    const s = resolveSurahFromParam(initialSurah) ?? ALL_SURAHS[0];
-    const a = initialAyah ?? 1;
+    const s = resolveSurahFromParam(effSurah) ?? ALL_SURAHS[0];
+    const a = effAyah ?? 1;
     return Math.max(1, Math.min(a, s.ayahCount));
   });
-  const [from, setFrom] = useState<string | undefined>(initialFrom);
-  const [wordIndex, setWordIndex] = useState<number | null>(() => initialWordIndex ?? null);
-  const [wordText, setWordText] = useState<string | undefined>(initialWordText);
-  const [drillParam, setDrillParam] = useState<string | undefined>(initialDrill);
-  const [drillQueue, setDrillQueue] = useState<DrillItem[]>(() => parseDrillParam(initialDrill));
+  const [from, setFrom] = useState<string | undefined>(effFrom);
+  const [wordIndex, setWordIndex] = useState<number | null>(() => effWordIndex ?? null);
+  const [wordText, setWordText] = useState<string | undefined>(effWordText);
+  const [drillParam, setDrillParam] = useState<string | undefined>(effDrill);
+  const [drillQueue, setDrillQueue] = useState<DrillItem[]>(() => parseDrillParam(effDrill));
   const [drillPos, setDrillPos] = useState(0);
   const [drillDone, setDrillDone] = useState(false);
   /** Word display text per drill item, resolved from the ayah text
    *  as each item is visited (the drill URL carries no Arabic). */
   const [drillWords, setDrillWords] = useState<Record<string, string>>({});
-  const lastDrillRef = useRef<string | undefined>(initialDrill);
+  const lastDrillRef = useRef<string | undefined>(effDrill);
   const [coachAyah, setCoachAyah] = useState<CoachAyah | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
+  // v1.8 (item 6): system Back closes the surah/ayah sheet first.
+  useModalBackHandler(sheetOpen, () => {
+    setSheetOpen(false);
+    return true;
+  });
   const [sheetSurah, setSheetSurah] = useState<HifzSurah>(surah);
   const [sheetAyah, setSheetAyah] = useState(ayah);
   const runRef = useRef(0);
@@ -340,26 +366,26 @@ export default function ReciteClient({
   // or a link from the surah page) — the state is otherwise the source
   // of truth and the URL is kept in step by navigation below.
   useEffect(() => {
-    const next = resolveSurah(initialSurah);
-    const nextAyah = Math.max(1, Math.min(initialAyah ?? 1, next.ayahCount));
+    const next = resolveSurah(effSurah);
+    const nextAyah = Math.max(1, Math.min(effAyah ?? 1, next.ayahCount));
     setSurah((prev) => (prev.id === next.id ? prev : next));
     setAyah((prev) => (prev === nextAyah ? prev : nextAyah));
-    setFrom((prev) => (prev === initialFrom ? prev : initialFrom));
-    setWordIndex(initialWordIndex ?? null);
-    setWordText(initialWordText);
+    setFrom((prev) => (prev === effFrom ? prev : effFrom));
+    setWordIndex(effWordIndex ?? null);
+    setWordText(effWordText);
     // A new drill string means a fresh drill (a link in, or
     // back/forward to another drill); the same string carried by
     // goTo must NOT reset the position mid-drill.
-    if (initialDrill !== lastDrillRef.current) {
-      lastDrillRef.current = initialDrill;
-      setDrillParam(initialDrill);
-      setDrillQueue(parseDrillParam(initialDrill));
+    if (effDrill !== lastDrillRef.current) {
+      lastDrillRef.current = effDrill;
+      setDrillParam(effDrill);
+      setDrillQueue(parseDrillParam(effDrill));
       setDrillPos(0);
       setDrillDone(false);
       setDrillWords({});
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialSurah, initialAyah, initialFrom, initialWordIndex, initialWordText, initialDrill]);
+  }, [effSurah, effAyah, effFrom, effWordIndex, effWordText, effDrill]);
 
   // Back destination (2026-11-28, Issue 2; extended 2026-12-01):
   // the coach returns to where the user came from — Home (/) from
@@ -376,31 +402,31 @@ export default function ReciteClient({
   // the label from the href prefix mislabels feature pages as
   // "Back to surah".
   const back = ((): { href: string; label: string } => {
-    if (from === 'home') return { href: '/', label: 'Back to Home' };
-    if (from === 'mistakes') return { href: '/hifz/mistakes', label: 'Back to mistakes' };
-    if (from === 'memorize') return { href: '/hifz/memorize', label: 'Back to Memorize' };
-    if (from === 'my-progress') return { href: '/hifz/my-progress', label: 'Back to My Progress' };
-    if (from === 'test') return { href: '/hifz/test', label: 'Back to Test' };
-    if (from === 'challenges') return { href: '/hifz/challenges', label: 'Back to Challenges' };
-    if (from === 'plans') return { href: '/hifz/plans', label: 'Back to Plans' };
-    if (from === 'juz-amma') return { href: '/hifz/juz-amma', label: 'Back to Juz Amma' };
-    if (from === 'ayat-al-kursi') return { href: '/hifz/ayat-al-kursi', label: 'Back to Ayat al-Kursi' };
-    if (from === 'hub') return { href: '/hifz', label: 'Back to Hifz' };
-    if (from === 'goals') return { href: '/hifz/goals', label: 'Back to Goals' };
+    if (from === 'home') return { href: '/', label: t('recite.back.home') };
+    if (from === 'mistakes') return { href: '/hifz/mistakes', label: t('recite.back.mistakes') };
+    if (from === 'memorize') return { href: '/hifz/memorize', label: t('recite.back.memorize') };
+    if (from === 'my-progress') return { href: '/hifz/my-progress', label: t('recite.back.myProgress') };
+    if (from === 'test') return { href: '/hifz/test', label: t('recite.back.test') };
+    if (from === 'challenges') return { href: '/hifz/challenges', label: t('recite.back.challenges') };
+    if (from === 'plans') return { href: '/hifz/plans', label: t('recite.back.plans') };
+    if (from === 'juz-amma') return { href: '/hifz/juz-amma', label: t('recite.back.juzAmma') };
+    if (from === 'ayat-al-kursi') return { href: '/hifz/ayat-al-kursi', label: t('recite.back.kursi') };
+    if (from === 'hub') return { href: '/hifz', label: t('recite.back.hifz') };
+    if (from === 'goals') return { href: '/hifz/goals', label: t('recite.back.goals') };
     if (from?.startsWith('search:')) {
       const raw = from.slice('search:'.length);
       try {
         const decoded = decodeURIComponent(raw);
-        if (decoded) return { href: `/hifz/search?q=${encodeURIComponent(decoded)}`, label: 'Back to search' };
+        if (decoded) return { href: `/hifz/search?q=${encodeURIComponent(decoded)}`, label: t('recite.back.search') };
       } catch {
         /* malformed — fall through to the bare search page */
       }
-      return { href: '/hifz/search', label: 'Back to search' };
+      return { href: '/hifz/search', label: t('recite.back.search') };
     }
     if (from?.startsWith('surah:')) {
       const slug = from.slice('surah:'.length);
       if (/^[a-z0-9-]+$/.test(slug) && ALL_SURAHS.some((s) => s.slug === slug))
-        return { href: `/hifz/${slug}`, label: 'Back to surah' };
+        return { href: `/hifz/${slug}`, label: t('recite.back.surah') };
     }
     if (from?.startsWith('ayah:')) {
       const [slug, n] = from.slice('ayah:'.length).split(':');
@@ -409,14 +435,14 @@ export default function ReciteClient({
       // The ayah page route is /hifz/<slug>/<surahId>-<ayah> — a bare
       // /hifz/<slug>/<ayah> 404s ([ref] must match /^\d+-\d+$/).
       if (s && /^[a-z0-9-]+$/.test(slug) && Number.isInteger(num) && num >= 1 && num <= s.ayahCount)
-        return { href: `/hifz/${slug}/${s.id}-${num}`, label: 'Back to ayah' };
+        return { href: `/hifz/${slug}/${s.id}-${num}`, label: t('recite.back.ayah') };
     }
     if (from?.startsWith('juz:')) {
       const n = Number(from.slice('juz:'.length));
       if (Number.isInteger(n) && n >= 1 && n <= 30)
-        return { href: `/hifz/juz/${n}`, label: 'Back to Juz' };
+        return { href: `/hifz/juz/${n}`, label: t('recite.back.juz') };
     }
-    return { href: '/?dashboard=1', label: 'Back to Features' };
+    return { href: '/?dashboard=1', label: t('recite.back.features') };
   })();
   const backHref = back.href;
   const backLabel = back.label;
@@ -448,7 +474,7 @@ export default function ReciteClient({
         // Khattab (131) is not a v4 resource: substitute its text from
         // the same route the ayah page uses.
         try {
-          const kRes = await fetch(`/api/quran/khattab/${s.id}`);
+          const kRes = await fetch(`https://www.iloveislam.life/api/quran/khattab/${s.id}`);
           if (kRes.ok) {
             const kData = (await kRes.json()) as { translations?: Record<number, string> };
             const text = kData.translations?.[a];
@@ -468,7 +494,13 @@ export default function ReciteClient({
         // Indo-Pak, the engine's numbering is Uthmani spoken.
         uthmaniText: verse.text_uthmani ? cleanUthmani(verse.text_uthmani) : undefined,
         translation: translation.replace(/<[^>]*>/g, '').trim() || undefined,
-        audioUrl: verse.audio?.url,
+        // v1.6 FIX 5 — offline pack: a packed ayah with the default
+        // reciter plays the bundled MP3 (instant, works offline) instead
+        // of the network one. Other reciters / ayahs keep the API URL.
+        audioUrl: (() => {
+          const packed = offlineEntriesForSurah(s.id, reciterId).find((e) => e.ayah === a);
+          return packed ? packed.url : verse.audio?.url;
+        })(),
         segments: verse.audio?.segments,
         // Spoken numbering (audioSpokenKeys), not the reader's
         // token-numbered audioDisplayKeys: the coach's word list is
@@ -615,7 +647,7 @@ export default function ReciteClient({
   };
 
   return (
-    <div className="mx-auto w-full max-w-xl px-4 pb-16 pt-4">
+    <div className="safe-pt-4 safe-pb-16 safe-px-4 mx-auto w-full max-w-xl px-4">
       {/* Header: back to where the user came from (Home, a surah page,
           or the Features menu — see backHref above), and the surah/ayah
           picker. */}
@@ -623,9 +655,9 @@ export default function ReciteClient({
         <Link
           href={backHref}
           aria-label={backLabel}
-          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-[#E5E7EB] bg-white text-xl text-[#1C2420] hover:border-[#1C2420] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
+          className="press flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-hairline bg-card text-ink"
         >
-          ←
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5 rtl:-scale-x-100" aria-hidden="true"><path d="M15.75 19.5 8.25 12l7.5-7.5" /></svg>
         </Link>
         <button
           type="button"
@@ -641,21 +673,23 @@ export default function ReciteClient({
       {/* The coach. */}
       <div className="mt-4">
         {loading && !coachAyah && (
-          <div className="rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-sm">
-            <p role="status" className="text-sm text-[#5b6b62]">Loading the ayah…</p>
+          <div className="rounded-2xl border border-hairline bg-card p-5 shadow-card" aria-busy="true" aria-label={t('recite.loadingAyah')}>
+            <div className="skeleton-bar ml-auto h-8 w-3/4 animate-pulse" />
+            <div className="skeleton-bar mt-4 h-4 w-2/3 animate-pulse" />
+            <div className="skeleton-bar mx-auto mt-6 h-20 w-20 animate-pulse" />
           </div>
         )}
         {loadFailed && (
           <div className="rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-sm">
             <p role="alert" className="text-sm text-[#1C2420]">
-              Couldn&apos;t load this ayah — check your connection and try again.
+              {t('recite.loadFailed')}
             </p>
             <button
               type="button"
               onClick={() => void fetchAyah(surah, ayah)}
               className="mt-3 min-h-11 rounded-full border border-[#E5E7EB] bg-white px-5 py-2.5 text-sm font-semibold text-[#1C2420] hover:border-[#1C2420] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
             >
-              Try again
+              {t('recite.tryAgain')}
             </button>
           </div>
         )}
@@ -671,7 +705,7 @@ export default function ReciteClient({
             onSettingsChange={() => void fetchAyah(surah, ayah)}
             targetWord={targetWord}
             drillMode={drilling}
-            nextLabel={drilling ? (drillPos < drillQueue.length - 1 ? 'Next word' : 'Finish drill') : undefined}
+            nextLabel={drilling ? (drillPos < drillQueue.length - 1 ? t('recite.nextWord') : t('recite.finishDrill')) : undefined}
           />
         )}
         {drilling && drillDone && (
@@ -689,13 +723,12 @@ export default function ReciteClient({
         )}
       </div>
 
-      <p className="mt-6 text-center text-xs leading-relaxed text-[#5b6b62]">{ATTRIBUTION}</p>
 
       {/* Surah + ayah sheet. */}
       {sheetOpen && (
         <div
           role="dialog"
-          aria-label="Choose a surah and ayah"
+          aria-label={t('recite.chooseSurahAyah')}
           className="fixed inset-0 z-50 flex items-end justify-center bg-black/40"
           onClick={() => setSheetOpen(false)}
         >
@@ -704,11 +737,11 @@ export default function ReciteClient({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-[#E5E7EB] px-4 py-3">
-              <p className="text-base font-bold text-[#1C2420]">Choose a surah and ayah</p>
+              <p className="text-base font-bold text-[#1C2420]">{t('recite.chooseSurahAyah')}</p>
               <button
                 type="button"
                 onClick={() => setSheetOpen(false)}
-                aria-label="Close"
+                aria-label={t('common.close')}
                 className="flex h-9 w-9 items-center justify-center rounded-full border border-[#E5E7EB] text-[#1C2420] hover:border-[#1C2420] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
               >
                 ✕
@@ -716,7 +749,7 @@ export default function ReciteClient({
             </div>
             <div className="flex items-center gap-3 px-4 py-3">
               <label className="flex items-center gap-2 text-sm font-semibold text-[#1C2420]">
-                Ayah
+                {t('common.ayahCap')}
                 <select
                   value={sheetAyah}
                   onChange={(e) => setSheetAyah(Number(e.target.value))}
@@ -737,10 +770,10 @@ export default function ReciteClient({
                 }}
                 className="min-h-11 rounded-full border border-[#1C2420] bg-white px-5 py-2.5 text-sm font-semibold text-[#1C2420] hover:bg-[#F4F5F7] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
               >
-                Go
+                {t('common.go')}
               </button>
             </div>
-            <ul className="max-h-[55vh] overflow-y-auto px-2 pb-4">
+            <ul className="safe-pb-4 max-h-[55vh] overflow-y-auto px-2">
               {ALL_SURAHS.map((s) => (
                 <li key={s.slug}>
                   <button
@@ -758,7 +791,7 @@ export default function ReciteClient({
                       {s.id}. {s.name}
                       <span className="ml-2 font-normal text-[#5b6b62]">{s.meaning}</span>
                     </span>
-                    <span className="shrink-0 text-xs text-[#5b6b62]">{s.ayahCount} ayahs</span>
+                    <span className="shrink-0 text-xs text-[#5b6b62]">{s.ayahCount} {t('common.ayahs')}</span>
                   </button>
                 </li>
               ))}

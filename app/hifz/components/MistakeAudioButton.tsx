@@ -12,8 +12,9 @@
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { AUDIO_BASE } from '../../quran/lib';
-import { DEFAULT_RECITER_ID, loadSettings, type MistakeEntry, type MistakeType } from '../progress';
+import { DEFAULT_RECITER_ID, loadSettings, localDayOfIso, type MistakeEntry, type MistakeType } from '../progress';
 import { audioSpokenKeys } from '../lib/reader-words';
+import { offlineEntriesForSurah } from '../lib/offline-word-audio';
 import { normalizeArabic, splitSpokenWords, splitWords } from '../lib/alignment';
 import {
   segmentForSpokenRank,
@@ -22,7 +23,7 @@ import {
 } from '../lib/word-numbering';
 import { loadSessionAudio } from '../lib/store';
 import type { CoachSessionRecord } from '../lib/session-records';
-import { useT } from '../lib/i18n';
+import { useT, localeTag } from '../lib/i18n';
 
 export type AudioSegment = [number, number, number, number];
 
@@ -95,12 +96,12 @@ export function audioStatusForMistake(
 ): MistakeAudioStatus {
   if (m.sessionId) return { kind: 'ready', sessionId: m.sessionId };
   if (typeof m.date !== 'string') return { kind: 'no-session' };
-  const day = m.date.slice(0, 10);
+  const day = localDayOfIso(m.date);
   let best: CoachSessionRecord | null = null;
   let anyMatch = false;
   for (const s of sessions) {
     if (typeof s.date !== 'string' || typeof s.range !== 'string') continue;
-    if (s.date.slice(0, 10) !== day) continue;
+    if (localDayOfIso(s.date) !== day) continue;
     // The reader prefixes the range with the surah name
     // ("Al-Fatihah 1:1–7") — strip leading non-digit text before the
     // `^(\d+)` match, or reader sessions never match.
@@ -134,9 +135,9 @@ export function formatMistakeDate(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '';
   return (
-    d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) +
+    d.toLocaleDateString(localeTag(), { month: 'short', day: 'numeric' }) +
     ' · ' +
-    d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })
+    d.toLocaleTimeString(localeTag(), { hour: 'numeric', minute: '2-digit' })
   );
 }
 
@@ -194,7 +195,7 @@ export function MistakeAudioButton({
         <span className="text-xs text-[#6B7280]" title={t('share.historyNoAudio')}>
           {t('mistakes.noRecordingOff')}
           {' · '}
-          <Link href="/hifz/settings" className="font-semibold text-[#1FA36B] underline">
+          <Link href="/hifz/settings" className="font-semibold text-[#15803D] underline">
             {t('mistakes.turnOnInSettings')}
           </Link>
         </span>
@@ -240,7 +241,7 @@ export function MistakeAudioButton({
       type="button"
       onClick={play}
       disabled={state === 'loading'}
-      className="font-semibold text-[#1FA36B] underline disabled:opacity-50"
+      className="font-semibold text-[#15803D] underline disabled:opacity-50"
     >
       {state === 'loading'
         ? t('common.loading')
@@ -289,31 +290,53 @@ export function getSurahVerseAudio(surah: number, reciterId?: number): Promise<M
   const hit = surahAudioCache.get(key);
   if (hit) return hit;
   const p = (async () => {
-    const res = await fetch(
-      `/api/quran/verses/by_chapter/${surah}?fields=text_uthmani&words=true&word_fields=text_uthmani&audio=${reciter}&per_page=all`,
-    );
-    if (!res.ok) throw new Error(`by_chapter ${surah}: ${res.status}`);
-    const d = (await res.json()) as {
-      verses?: {
-        verse_key: string;
-        verse_number: number;
-        text_uthmani?: string;
-        words?: { text_uthmani?: string; text?: string; char_type_name?: string }[];
-        audio?: { url?: string; segments?: AudioSegment[] };
-      }[];
-    };
-    const out = new Map<number, SurahVerseAudio>();
-    for (const v of d.verses ?? []) {
-      if (!v.audio?.url) continue;
-      out.set(v.verse_number, {
-        text: v.text_uthmani ?? '',
-        url: v.audio.url,
-        segments: v.audio.segments ?? [],
-        segKeys: audioSpokenKeys(v),
-        words: v.words ?? [],
+    // v1.6 FIX 5 — offline pack: bundled MP3s + segments for the
+    // most-recited ayahs (Fatihah, Ayat al-Kursi, 109-114), default
+    // reciter only. Offline entries win for packed ayahs; the network
+    // still supplies every other ayah of the surah.
+    const offlineMap = new Map<number, SurahVerseAudio>();
+    for (const e of offlineEntriesForSurah(surah, reciter)) {
+      offlineMap.set(e.ayah, {
+        text: e.text,
+        url: e.url,
+        segments: e.segments,
+        segKeys: audioSpokenKeys({ verse_key: `${e.surah}:${e.ayah}`, words: e.words }),
+        words: e.words,
       });
     }
-    return out;
+    try {
+      const res = await fetch(
+        `https://www.iloveislam.life/api/quran/verses/by_chapter/${surah}?fields=text_uthmani&words=true&word_fields=text_uthmani&audio=${reciter}&per_page=all`,
+      );
+      if (!res.ok) throw new Error(`by_chapter ${surah}: ${res.status}`);
+      const d = (await res.json()) as {
+        verses?: {
+          verse_key: string;
+          verse_number: number;
+          text_uthmani?: string;
+          words?: { text_uthmani?: string; text?: string; char_type_name?: string }[];
+          audio?: { url?: string; segments?: AudioSegment[] };
+        }[];
+      };
+      const out = new Map<number, SurahVerseAudio>();
+      for (const v of d.verses ?? []) {
+        if (!v.audio?.url) continue;
+        out.set(v.verse_number, {
+          text: v.text_uthmani ?? '',
+          url: v.audio.url,
+          segments: v.audio.segments ?? [],
+          segKeys: audioSpokenKeys(v),
+          words: v.words ?? [],
+        });
+      }
+      for (const [ayah, entry] of offlineMap) out.set(ayah, entry);
+      return out;
+    } catch (err) {
+      // Offline or the API failed: packed ayahs still work from the
+      // bundled pack instead of failing the whole tap.
+      if (offlineMap.size > 0) return offlineMap;
+      throw err;
+    }
   })();
   surahAudioCache.set(key, p);
   // A failed fetch must not poison the cache — a retry can succeed.
@@ -321,6 +344,50 @@ export function getSurahVerseAudio(surah: number, reciterId?: number): Promise<M
     if (surahAudioCache.get(key) === p) surahAudioCache.delete(key);
   });
   return p;
+}
+
+/** D-09 (v1.7): cache-first single-ayah lookup. When the bundled
+ *  offline pack covers this ayah, its entry resolves at once —
+ *  the tap no longer waits on a cold whole-surah by_chapter fetch
+ *  before showing the mistake detail. The full-surah fetch still
+ *  runs in the background to warm the cache for the next ayah.
+ *  Unpacked ayahs fall through to the whole-surah fetch as before. */
+export function getVerseAudio(
+  surah: number,
+  ayah: number,
+  reciterId?: number,
+): Promise<SurahVerseAudio | undefined> {
+  const reciter = reciterId ?? DEFAULT_RECITER_ID;
+  const packed = offlineEntriesForSurah(surah, reciter).find((e) => e.ayah === ayah);
+  if (packed) {
+    // Warm the surah cache behind the detail — never blocks the tap.
+    void getSurahVerseAudio(surah, reciter).catch(() => {
+      /* background warm only */
+    });
+    return Promise.resolve({
+      text: packed.text,
+      url: packed.url,
+      segments: packed.segments,
+      segKeys: audioSpokenKeys({ verse_key: `${packed.surah}:${packed.ayah}`, words: packed.words }),
+      words: packed.words,
+    });
+  }
+  return getSurahVerseAudio(surah, reciter).then((byAyah) => byAyah.get(ayah));
+}
+
+/** v1.6 FIX 1 — idle prefetch: warm the by_chapter cache for a surah
+ *  so tapping a mistake on a mistakes screen shows the ayah text and
+ *  the word audio at once instead of waiting on a cold whole-surah
+ *  fetch. Never throws and never blocks the caller — a failed prefetch
+ *  just means the tap fetches as before. */
+export function prefetchSurahAudio(surah: number, reciterId?: number): void {
+  try {
+    void getSurahVerseAudio(surah, reciterId).catch(() => {
+      /* prefetch only — the tap-time fetch retries */
+    });
+  } catch {
+    /* prefetch only */
+  }
 }
 
 /**
@@ -439,8 +506,7 @@ export function ReciterWordButton({
       } catch {
         /* default reciter */
       }
-      const byAyah = await getSurahVerseAudio(surah, reciterId);
-      const verse = byAyah.get(ayah);
+      const verse = await getVerseAudio(surah, ayah, reciterId);
       const seg = verse
         ? segmentForWord(verse, surah, ayah, typeof wordIndex === 'number' ? wordIndex : null, word ?? '')
         : undefined;
@@ -479,7 +545,7 @@ export function ReciterWordButton({
           audio.pause();
         }
       };
-      audio.src = `${AUDIO_BASE}${verse.url}`;
+      audio.src = verse.url.startsWith('/') ? verse.url : `${AUDIO_BASE}${verse.url}`;
       audio.load();
       // Seek needs metadata; wait for it (bounded) instead of
       // playing the ayah from the start.
@@ -512,7 +578,7 @@ export function ReciterWordButton({
         type="button"
         onClick={play}
         disabled={state === 'loading'}
-        className="font-semibold text-[#1FA36B] underline disabled:opacity-50"
+        className="font-semibold text-[#15803D] underline disabled:opacity-50"
       >
         {state === 'loading'
           ? t('common.loading')
@@ -536,10 +602,20 @@ export function ReciterWordButton({
 /* ------------------------------------------------------------------ */
 
 export function AyahText({ surah, ayah }: { surah: number; ayah: number }) {
+  const t = useT();
   const [text, setText] = useState<string | null>(null);
+  // D-09 (v1.7): a failed load is an explicit state with a retry,
+  // not a silently empty panel — the v1.6 code returned null when
+  // the text came back '' after a failure.
+  const [failed, setFailed] = useState(false);
+  const [retryCount, setRetryCount] = useState(0);
   useEffect(() => {
     let cancelled = false;
     void (async () => {
+      // Reset for the new ayah/retry — inside the async callback, so
+      // the effect body itself sets no state (react-hooks rule).
+      setText(null);
+      setFailed(false);
       try {
         let reciterId = DEFAULT_RECITER_ID;
         try {
@@ -547,17 +623,50 @@ export function AyahText({ surah, ayah }: { surah: number; ayah: number }) {
         } catch {
           /* default reciter */
         }
-        const byAyah = await getSurahVerseAudio(surah, reciterId);
-        if (!cancelled) setText(byAyah.get(ayah)?.text ?? '');
+        const verse = await getVerseAudio(surah, ayah, reciterId);
+        if (!cancelled) {
+          if (verse?.text) {
+            setText(verse.text);
+          } else {
+            setText('');
+            setFailed(true);
+          }
+        }
       } catch {
-        if (!cancelled) setText('');
+        if (!cancelled) {
+          setText('');
+          setFailed(true);
+        }
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [surah, ayah]);
-  if (!text) return null;
+  }, [surah, ayah, retryCount]);
+  if (text === null) {
+    // Still fetching (cold by_chapter on first tap) — say so, so the
+    // panel never looks frozen. The v1.6 prefetch usually makes this
+    // flash past, not linger.
+    return <p className="text-sm text-[#6B7280]">{t('common.loading')}</p>;
+  }
+  if (!text || failed) {
+    return (
+      <div className="text-left">
+        <p className="text-sm text-[#6B7280]">
+          {typeof navigator !== 'undefined' && !navigator.onLine
+            ? t('mistake.ayahTextOffline')
+            : t('mistake.ayahTextFail')}
+        </p>
+        <button
+          type="button"
+          onClick={() => setRetryCount((n) => n + 1)}
+          className="mt-2 h-9 rounded-full border border-[#D1D5DB] bg-white px-3 text-[13px] font-bold text-[#111827]"
+        >
+          {t('coach.tryAgain')}
+        </button>
+      </div>
+    );
+  }
   return (
     <p dir="rtl" lang="ar" className="font-quran text-right text-xl leading-loose text-[#111827]">
       {text}

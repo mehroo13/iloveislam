@@ -23,12 +23,13 @@ import { ALL_SURAHS } from '../surahs';
 import { buildKhatmPlan, KHATM_MONTHS, isPlanDayDone, planDayToday, activePlanShortLabel, type KhatmMonths } from '../plans';
 import { loadProgress, saveProgress, getStorageNotice } from '../progress';
 import { useHifzProgress } from './ProgressWidget';
-import { useT } from '../lib/i18n';
+import { formatNumber, useT, useUiLocale } from '../lib/i18n';
 
 const KHATM_KEY = 'ili_khatm_plan_v1';
 
 export default function KhatmPlanCard() {
   const t = useT();
+  const locale = useUiLocale();
   const progress = useHifzProgress();
   const [months, setMonths] = useState<KhatmMonths>(3);
   const [started, setStarted] = useState(false);
@@ -69,7 +70,7 @@ export default function KhatmPlanCard() {
       }
       setStarted(true);
       setConfirming(false);
-      const n = getStorageNotice();
+      const n0 = getStorageNotice(); const n = n0 ? t(n0) : null;
       if (n) setNotice(n);
     } catch {
       setNotice(t('plan.saveFailed'));
@@ -95,14 +96,12 @@ export default function KhatmPlanCard() {
   return (
     <article className="rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-sm">
       <h3 className="text-lg font-bold text-[#102E26]">
-        Khatm — the whole Quran in {months} {months === 1 ? 'month' : 'months'}
+        {t('plan.khatmTitle').replace('{n}', formatNumber(months, locale)).replace('{unit}', months === 1 ? t('plan.monthOne') : t('plan.monthMany'))}
       </h3>
       <p className="mt-1 text-sm text-[#5b6b62]">
-        {plan.totalAyahs.toLocaleString()} ayahs over {plan.totalDays} days — about{' '}
-        {plan.ayahsPerDay} ayahs a day. Every day names its exact ayahs, with a Recite link
-        to the coach.
+        {t('plan.khatmNote').replace('{ayahs}', formatNumber(plan.totalAyahs, locale)).replace('{days}', formatNumber(plan.totalDays, locale)).replace('{perDay}', formatNumber(plan.ayahsPerDay, locale))}
       </p>
-      <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Khatm length">
+      <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label={t('plan.khatmLength')}>
         {KHATM_MONTHS.map((m) => (
           <button
             key={m}
@@ -117,7 +116,7 @@ export default function KhatmPlanCard() {
               months === m ? 'bg-[#102E26] text-white' : 'border border-[#E8EAED]'
             }`}
           >
-            {m} {m === 1 ? 'month' : 'months'}
+            {formatNumber(m, locale)} {m === 1 ? t('plan.monthOne') : t('plan.monthMany')}
           </button>
         ))}
       </div>
@@ -127,18 +126,18 @@ export default function KhatmPlanCard() {
           const done = progress !== null && isPlanDayDone(plan, d.day, progress.ayahs);
           return (
             <li key={d.day} className="flex items-baseline gap-2 text-sm">
-              <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#E4FFF2] text-xs font-bold text-[#1FA36B]">
+              <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[#E4FFF2] text-xs font-bold text-[#15803D]">
                 {d.day}
               </span>
               <span>{d.label}</span>
               {done && (
-                <span className="shrink-0 font-bold text-[#1FA36B]" aria-label={t('plan.dayDone')}>
+                <span className="shrink-0 font-bold text-[#15803D]" aria-label={t('plan.dayDone')}>
                   ✓
                 </span>
               )}
               <Link
                 href={`/hifz/recite?surah=${slug}&ayah=${d.startAyah}&from=plans`}
-                className="ml-auto inline-block shrink-0 py-1 text-xs font-semibold text-[#1FA36B] underline"
+                className="ml-auto inline-block shrink-0 py-1 text-xs font-semibold text-[#15803D] underline"
               >
                 {t('common.recite')}
               </Link>
@@ -151,13 +150,13 @@ export default function KhatmPlanCard() {
           type="button"
           aria-expanded={showAll}
           onClick={() => setShowAll((v) => !v)}
-          className="mt-2 text-sm font-semibold text-[#1FA36B] underline"
+          className="mt-2 text-sm font-semibold text-[#15803D] underline"
         >
-          {showAll ? 'Show fewer days' : `Show all ${plan.days.length} days`}
+          {showAll ? t('plan.showFewerDays') : t('plan.showAllDays').replace('{n}', formatNumber(plan.days.length, locale))}
         </button>
       )}
       {isActive && today !== null && !started && (
-        <p className="mt-3 rounded-lg bg-[#E4FFF2] px-3 py-2 text-sm font-semibold text-[#1FA36B]">
+        <p className="mt-3 rounded-lg bg-[#E4FFF2] px-3 py-2 text-sm font-semibold text-[#15803D]">
           ✓ {t('plan.isActive').replace('{day}', String(today))}
         </p>
       )}
@@ -165,11 +164,11 @@ export default function KhatmPlanCard() {
         <button
           type="button"
           onClick={requestStart}
-          className="min-h-11 rounded-full bg-[#102E26] px-5 py-2 text-sm font-semibold text-white hover:bg-[#1FA36B] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1FA36B]"
+          className="min-h-11 rounded-full bg-[#102E26] px-5 py-2 text-sm font-semibold text-white hover:bg-[#15803D] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
         >
           {t('plan.start')}
         </button>
-        <Link href="/hifz/my-progress" className="inline-block py-1 text-sm font-semibold text-[#1FA36B] underline">
+        <Link href="/hifz/my-progress" className="inline-block py-1 text-sm font-semibold text-[#15803D] underline">
           {t('plan.seeProgress')}
         </Link>
       </div>
@@ -182,14 +181,14 @@ export default function KhatmPlanCard() {
             <button
               type="button"
               onClick={doStart}
-              className="min-h-11 rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#1FA36B]"
+              className="min-h-11 rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white hover:bg-[#15803D]"
             >
               {t('plan.replaceIt')}
             </button>
             <button
               type="button"
               onClick={() => setConfirming(false)}
-              className="min-h-11 rounded-full border border-[#E5E7EB] px-4 py-2 text-sm font-semibold hover:border-[#1FA36B]"
+              className="min-h-11 rounded-full border border-[#E5E7EB] px-4 py-2 text-sm font-semibold hover:border-[#15803D]"
             >
               {t('plan.keepMine')}
             </button>

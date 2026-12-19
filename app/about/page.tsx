@@ -5,9 +5,6 @@
 // personal name appears anywhere in shipped copy. Content is the same
 // honest description of the app, corrected where the old copy was
 // out of date (accounts are optional now, not absent), plus a real
-// "Support this app" section — the Donate button in Settings lands
-// here (#support). There is no donation payment channel in the app:
-// the section says so plainly by naming sharing as the support.
 // (2026-11-30) Maintainer note: the project is maintained by the
 // I Love Islam project team — named as the project, never a personal
 // name — with a "How we check our content" note and dates.
@@ -17,7 +14,7 @@ import { jsonLdHtml } from '../guides/guide-shared';
 const SECTIONS: { title: string; body: string }[] = [
   {
     title: 'Our Mission',
-    body: 'Our mission is simple: help every Muslim memorise the Quran, wherever they are, whatever their level. Memorization used to need a teacher beside you at all times; this app gives you a patient coach that is available any hour, for free, for everyone. We believe access to the Quran is a right, not a privilege — so the whole app is free, and it stays free.',
+    body: 'Our mission is simple: help every Muslim memorise the Quran, wherever they are, whatever their level. Memorization used to need a teacher beside you at all times; this app gives you a patient coach that is available any hour, for everyone. We believe access to the Quran is a right, not a privilege.',
   },
   {
     title: 'What the app does',
@@ -33,7 +30,7 @@ const SECTIONS: { title: string; body: string }[] = [
   },
   {
     title: 'Privacy',
-    body: 'We collect no personal data. There is no need for an account — everything works without one. An optional account only backs up your progress to your other devices. Your recitation audio is processed on your device and never uploaded. Your progress — streaks, memorised ayahs, mistakes — is stored only in your own browser, unless you choose an optional account to back it up, and you can export or delete it at any time. No ads are shown right now — our Google AdSense application is still outstanding. If ads are ever shown, they will run only if you accept cookies; the app works fully whether you accept or decline.',
+    body: 'We collect no personal data. There is no need for an account — everything works without one. An optional account only backs up your progress to your other devices. Your recitation audio is processed on your device and never uploaded. Your progress — streaks, memorised ayahs, mistakes — is stored only in your own browser, unless you choose an optional account to back it up, and you can export or delete it at any time. The Android app shows a bottom banner ad. On the website, advertising services run only if you accept cookies; the app works fully whether you accept or decline.',
   },
   {
     title: 'How we check our content',
@@ -41,7 +38,7 @@ const SECTIONS: { title: string; body: string }[] = [
   },
   {
     title: 'Who runs it',
-    body: 'I Love Islam is an independent project, run as an ongoing charity (sadaqah jariyah) for the Ummah. It is maintained by the I Love Islam project — a small team building and looking after this app as an ongoing charity, not a company: there is no paid tier, no paywall, and no advertising of the app itself. The project’s aim is simple: keep the whole Quran free and available to everyone, with a coach that helps you memorise it, and keep improving it from the feedback people send in. It is maintained with the hope that every ayah memorised through it becomes a source of reward. If the app helps you, the best support you can give is to share it with family and friends.',
+    body: 'I Love Islam is an independent project, run as an ongoing charity (sadaqah jariyah) for the Ummah. It is maintained by the I Love Islam project — a small team building and looking after this app as an ongoing charity, not a company. The project’s aim is simple: keep the whole Quran available to everyone, with a coach that helps you memorise it, and keep improving it from the feedback people send in. It is maintained with the hope that every ayah memorised through it becomes a source of reward. If the app helps you, the best support you can give is to share it with family and friends.',
   },
   {
     title: 'Community & feedback',
@@ -57,7 +54,7 @@ export default function About() {
     url: 'https://www.iloveislam.life/about',
     name: 'About Us — I Love Islam',
     description:
-      'I Love Islam is an independent project, run as an ongoing charity (sadaqah jariyah) for the Ummah: a free AI recitation coach to help you memorise the Quran.',
+      'I Love Islam is an independent project, run as an ongoing charity (sadaqah jariyah) for the Ummah: an AI recitation coach to help you memorise the Quran.',
     inLanguage: 'en',
     author: { '@id': '#organization' },
     publisher: { '@id': '#organization' },
@@ -75,7 +72,7 @@ export default function About() {
         <div className="rounded-[12px] border border-[#E5E7EB] bg-white p-6 text-center shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
           <h2 className="text-2xl font-bold">I Love Islam</h2>
           <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-[#6B7280]">
-            Memorise the Quran with an AI recitation coach — free forever, no sign-up needed.
+            Memorise the Quran with an AI recitation coach.
           </p>
           <p className="mt-3 text-xs text-[#6B7280]">
             First published November 2026 · Last updated 30 November 2026
@@ -86,15 +83,14 @@ export default function About() {
         <div className="rounded-[12px] border border-[#E5E7EB] bg-white p-6 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
           <h3 className="text-lg font-bold">What this app is</h3>
           <p className="mt-2 text-sm leading-relaxed text-[#6B7280]">
-            I Love Islam is a free web app that helps you memorise the Quran. You recite aloud,
+            I Love Islam is an app that helps you memorise the Quran. You recite aloud,
             and the AI coach listens and flags mistakes word by word, right in your browser. The
             whole Quran is here — all 114 surahs and all 30 juz — with hifz plans, a Mushaf
             reading mode that looks like the printed Quran, Test Mode, Voice Search, group
             challenges, streaks and a mistake log.
           </p>
           <p className="mt-3 text-sm leading-relaxed text-[#6B7280]">
-            There is nothing to install and nothing to pay for. No sign-up needed, no
-            subscription. An account is optional — only to back up your progress. Your recitation
+            An account is optional — only to back up your progress. Your recitation
             audio never leaves your device — the coach runs on-device, so your practice stays
             private.
           </p>
@@ -110,23 +106,6 @@ export default function About() {
             <p className="mt-2 text-sm leading-relaxed text-[#6B7280]">{section.body}</p>
           </div>
         ))}
-
-        {/* Support — the Donate button in Settings lands here (#support).
-            There is no donation payment channel in the app, so the
-            section names sharing as the support; nothing is invented. */}
-        <div
-          id="support"
-          className="scroll-mt-6 rounded-[12px] border border-[#E5E7EB] bg-white p-6 shadow-[0_1px_3px_rgba(0,0,0,0.05)]"
-        >
-          <h3 className="text-lg font-bold">Support this app</h3>
-          <p className="mt-2 text-sm leading-relaxed text-[#6B7280]">
-            I Love Islam is free forever: no paid tier, no paywall. No ads are shown right
-            now — our Google AdSense application is still outstanding. Donations are
-            optional and never unlock anything — everything is already free. If it helps your
-            hifz, the best support you can give is to share it with family and friends — that
-            is what keeps it growing.
-          </p>
-        </div>
 
         {/* Closing */}
         <div className="rounded-[12px] border border-[#E5E7EB] bg-white p-6 text-center shadow-[0_1px_3px_rgba(0,0,0,0.05)]">

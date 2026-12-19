@@ -19,11 +19,11 @@ import { loadSettings } from '../progress';
 
 export type SoundEffectId = 'chime' | 'pop' | 'ding' | 'buzz';
 
-export const SOUND_EFFECTS: { id: SoundEffectId; name: string; blurb: string }[] = [
-  { id: 'chime', name: 'Chime', blurb: 'Two soft bell notes' },
-  { id: 'pop', name: 'Pop', blurb: 'One short bright blip' },
-  { id: 'ding', name: 'Ding', blurb: 'A single clear bell note' },
-  { id: 'buzz', name: 'Buzz', blurb: 'A low double buzz' },
+export const SOUND_EFFECTS: { id: SoundEffectId; name: string; blurb: string; nameKey: string; blurbKey: string }[] = [
+  { id: 'chime', name: 'Chime', blurb: 'Two soft bell notes', nameKey: 'sound.chime.name', blurbKey: 'sound.chime.blurb' },
+  { id: 'pop', name: 'Pop', blurb: 'One short bright blip', nameKey: 'sound.pop.name', blurbKey: 'sound.pop.blurb' },
+  { id: 'ding', name: 'Ding', blurb: 'A single clear bell note', nameKey: 'sound.ding.name', blurbKey: 'sound.ding.blurb' },
+  { id: 'buzz', name: 'Buzz', blurb: 'A low double buzz', nameKey: 'sound.buzz.name', blurbKey: 'sound.buzz.blurb' },
 ];
 
 let ctx: AudioContext | null = null;

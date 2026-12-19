@@ -8,19 +8,19 @@ import type { Metadata } from 'next';
 import ProgressWidget from './components/ProgressWidget';
 import SurahList from './components/SurahList';
 import HubClient, { HubMoreLinks } from './components/HubClient';
-import { Breadcrumb, Attribution} from './components/HifzShared';
+import { Breadcrumb} from './components/HifzShared';
 import { SITE_URL } from './lib/fetch';
 import { ALL_SURAHS } from './surahs';
 
 export const metadata: Metadata = {
   title: 'Memorise the Quran — Hifz Hub | I Love Islam',
   description:
-    'Recite Quran aloud and get instant word-by-word feedback. Memorise the whole Quran — all 114 surahs and all 30 juz — with 7-day and 30-day hifz plans. Free, no sign-up.',
+    'Recite Quran aloud and get instant word-by-word feedback. Memorise the whole Quran — all 114 surahs and all 30 juz — with 7-day and 30-day hifz plans..',
   alternates: { canonical: `${SITE_URL}/hifz` },
   openGraph: {
     title: 'Memorise the Quran — Hifz Hub | I Love Islam',
     description:
-      'Recite Quran aloud and get instant word-by-word feedback. Memorise with 7-day and 30-day hifz plans. Free, no sign-up.',
+      'Recite Quran aloud and get instant word-by-word feedback. Memorise with 7-day and 30-day hifz plans..',
     url: `${SITE_URL}/hifz`,
     siteName: 'I Love Islam',
     type: 'website',
@@ -39,7 +39,7 @@ export default function HifzHubPage() {
       'Recite Quran aloud and get instant word-by-word feedback. Memorise the whole Quran — all 114 surahs and all 30 juz — with 7-day and 30-day hifz plans.',
   };
   return (
-    <main className="mx-auto max-w-3xl px-4 pb-16 pt-6 sm:pt-8">
+    <main className="mx-auto max-w-3xl safe-page-pt-6 safe-pb-16 safe-px-5 px-5">
       <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }} />
       <Breadcrumb items={[{ label: 'Home', href: '/' }, { label: 'Hifz' }]} />
 
@@ -78,7 +78,7 @@ export default function HifzHubPage() {
       <nav aria-label="Quran memorisation guides" className="sr-only">
         <a href="/guides">Quran memorisation guides</a>
         <a href="/guides/how-to-memorize-the-quran">How to Memorize the Quran</a>
-        <a href="/guides/memorize-quran-online-free">Memorize Quran Online Free</a>
+        <a href="/guides/memorize-quran-online-free">Memorize Quran Online</a>
         <a href="/guides/quran-recitation-checker">Quran Recitation Checker</a>
         <a href="/guides/learn-quran-online">Learn Quran Online</a>
         <a href="/guides/best-hifz-app">Best Hifz App</a>
@@ -87,7 +87,6 @@ export default function HifzHubPage() {
         <a href="/guides/revision-murajahah">Revision (Murajahah)</a>
       </nav>
 
-      <Attribution reciterName="Mishary Alafasy" />
     </main>
   );
 }

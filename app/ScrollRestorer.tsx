@@ -19,7 +19,7 @@
  * Place <ScrollRestorer /> inside your RootLayout, inside <body>, before {children}.
  */
 
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { usePathname } from 'next/navigation';
 
 const STORAGE_PREFIX = 'scroll_';
@@ -45,6 +45,7 @@ function hasSavedMushafPos(): boolean {
 
 export default function ScrollRestorer() {
   const pathname = usePathname();
+  const restoringRef = useRef(false);
 
   // Step 1: On every mount for any pathname, restore immediately
   useEffect(() => {
@@ -61,7 +62,7 @@ export default function ScrollRestorer() {
     // reader would then save page 1 over the real position.
     if (pathname === '/hifz/mushaf' && hasSavedMushafPos()) return;
 
-    // Anchor links (e.g. /about#support from the Donate button) win
+    // Anchor links win
     // over both the saved position and the fresh-page top: without
     // this, the scrollTo(0) below yanked the page to the top and the
     // anchor target was never shown. scrollRestoration is 'manual',
@@ -83,18 +84,54 @@ export default function ScrollRestorer() {
     const saved = sessionStorage.getItem(key);
     const y = saved ? parseInt(saved, 10) : 0;
 
-    if (y > 0) {
-      // requestAnimationFrame ensures DOM is painted before we scroll
-      // Double-rAF is needed because Next.js does its scroll reset in the first frame
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          window.scrollTo({ top: y, behavior: 'instant' });
-        });
-      });
-    } else {
-      // Fresh page — go to top
+    if (!(y > 0)) {
       window.scrollTo({ top: 0, behavior: 'instant' });
+      return;
     }
+
+    // Exact restore (v1.13): the returning page may not have reached
+    // full height on the first frames. Reapply while layout settles;
+    // suppress saving meanwhile so a clamped position cannot replace
+    // the real saved one. Any deliberate user scroll takes over.
+    restoringRef.current = true;
+    let cancelled = false;
+    let stable = 0;
+    const timers: number[] = [];
+    let observer: ResizeObserver | null = null;
+    const finish = () => {
+      if (cancelled) return;
+      cancelled = true;
+      restoringRef.current = false;
+      observer?.disconnect();
+      for (const timer of timers) window.clearTimeout(timer);
+      window.removeEventListener('pointerdown', userTakeover);
+      window.removeEventListener('wheel', userTakeover);
+      window.removeEventListener('touchstart', userTakeover);
+    };
+    const userTakeover = () => finish();
+    const apply = () => {
+      if (cancelled) return;
+      window.scrollTo({ top: y, behavior: 'instant' });
+      if (Math.abs(window.scrollY - y) <= 1) {
+        stable += 1;
+        if (stable >= 3) finish();
+      } else {
+        stable = 0;
+      }
+    };
+    window.addEventListener('pointerdown', userTakeover, { passive: true });
+    window.addEventListener('wheel', userTakeover, { passive: true });
+    window.addEventListener('touchstart', userTakeover, { passive: true });
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(apply);
+      observer.observe(document.body);
+    }
+    apply();
+    for (const delay of [16, 50, 120, 250, 500, 900, 1400]) {
+      timers.push(window.setTimeout(apply, delay));
+    }
+    timers.push(window.setTimeout(finish, 1600));
+    return finish;
   }, [pathname]);
 
   // Step 2: Save scroll position continuously
@@ -102,9 +139,8 @@ export default function ScrollRestorer() {
     const key = getKey(pathname);
 
     const save = () => {
-      if (window.scrollY > 0) {
-        sessionStorage.setItem(key, String(Math.round(window.scrollY)));
-      }
+      if (restoringRef.current) return;
+      sessionStorage.setItem(key, String(Math.round(window.scrollY)));
     };
 
     window.addEventListener('scroll', save, { passive: true });

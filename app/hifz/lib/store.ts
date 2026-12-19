@@ -44,6 +44,11 @@ const KEYS = [
   'ili_hifz_test_in_progress_v1',
   'ili_test_ranges_v1',
   'ili_hifz_best_test_v1',
+  // v1.29: weak-ayah spaced-revision book.
+  'ili_coach31_v1',
+  // v1.34: FSRS book + private learning profile prefs.
+  'ili_fsrs_v1',
+  'ili_learning_profile_v1',
 ] as const;
 
 let dbPromise: Promise<IDBDatabase | null> | null = null;
@@ -62,8 +67,11 @@ function openDb(): Promise<IDBDatabase | null> {
           req.result.createObjectStore(AUDIO_STORE);
         }
       };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
+      req.onsuccess = () => {
+        req.result.onversionchange = () => { req.result.close(); dbPromise = null; };
+        resolve(req.result);
+      };
+      req.onerror = () => { dbPromise = null; resolve(null); };
     } catch {
       resolve(null);
     }
@@ -294,27 +302,80 @@ export async function deleteSessionAudio(sessionId: string): Promise<void> {
   }
 }
 
-/** Delete every stored recording. */
-export async function deleteAllSessionAudio(): Promise<void> {
-  try {
-    const db = await openDb();
-    if (!db) return;
-    const tx = db.transaction(AUDIO_STORE, 'readwrite');
-    tx.objectStore(AUDIO_STORE).clear();
-    await new Promise<void>((resolve) => {
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    });
-  } catch {
-    /* delete failure is never fatal */
+/**
+ * Count stored recordings without loading every blob (v1.28,
+ * Labs v1.27 adoption 5): IndexedDB count() in a readonly
+ * transaction. Throws when storage is unavailable, the
+ * transaction aborts, or the result is not a non-negative
+ * integer — callers must show an honest error, never a guessed 0.
+ */
+export async function countSessionAudio(): Promise<number> {
+  const db = await openDb();
+  if (!db) throw new Error('Storage unavailable');
+  const tx = db.transaction(AUDIO_STORE, 'readonly');
+  const count = await new Promise<number>((resolve, reject) => {
+    const req = tx.objectStore(AUDIO_STORE).count();
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error ?? new Error('Storage unavailable'));
+    tx.onabort = () => reject(tx.error ?? new Error('Storage unavailable'));
+  });
+  if (!Number.isInteger(count) || count < 0) {
+    throw new Error('Storage unavailable');
   }
+  return count;
+}
+
+/**
+ * Delete every stored recording, verified (v1.28): clear AND
+ * count in the SAME readwrite transaction, throwing unless the
+ * count is exactly 0. Previously errors were swallowed and the
+ * UI reported success unconditionally — a failed delete must
+ * never read as deleted.
+ */
+export async function deleteAllSessionAudio(): Promise<void> {
+  const db = await openDb();
+  if (!db) throw new Error('Storage unavailable');
+  const tx = db.transaction(AUDIO_STORE, 'readwrite');
+  const store = tx.objectStore(AUDIO_STORE);
+  store.clear();
+  const remaining = await new Promise<number>((resolve, reject) => {
+    let counted: number | null = null;
+    const req = store.count();
+    req.onsuccess = () => {
+      counted = req.result;
+    };
+    req.onerror = () => reject(req.error ?? new Error('Storage unavailable'));
+    tx.oncomplete = () => {
+      if (counted === null) reject(new Error('Storage unavailable'));
+      else resolve(counted);
+    };
+    tx.onerror = () => reject(tx.error ?? new Error('Storage unavailable'));
+    tx.onabort = () => reject(tx.error ?? new Error('Storage unavailable'));
+  });
+  if (remaining !== 0) throw new Error('Storage unavailable');
+}
+
+/**
+ * Is this localStorage key personal app data that Delete ALL must
+ * remove? Covers `ili_*`, `hifz_*`, `quran_bookmarks*` — and `ili-*`
+ * (v1.16 P1: the Supabase auth session lives under
+ * `ili-supabase-auth`, which the old `ili_` prefix missed, so a
+ * signed-in session survived every clear-all path). Pure.
+ */
+export function isPersonalStorageKey(key: string): boolean {
+  return (
+    key.startsWith('ili_') ||
+    key.startsWith('ili-') ||
+    key.startsWith('hifz_') ||
+    key.startsWith('quran_bookmarks')
+  );
 }
 
 /** Delete ALL on-device data. NOTE (commit E, 2026-11-25): the Delete
  * All Audio Data screen no longer calls this — it deletes AUDIO only
  * (deleteAllSessionAudio), preserving goals, sessions, bookmarks and
- * settings. This full wipe is kept for diagnostics / migration use;
- * nothing in the UI reaches it. Clears both IndexedDB stores — the
+ * settings. This full wipe backs every Delete ALL / delete-account
+ * path in the UI. Clears both IndexedDB stores — the
  * `kv` mirror of the localStorage progress keys AND the
  * `session-audio` recordings — so nothing survives to be re-read
  * later. Best-effort and never throws: the caller still clears
@@ -324,25 +385,128 @@ export async function deleteAllSessionAudio(): Promise<void> {
  * leave the user's progress on the device. 2026-12-03 (privacy audit
  * F10): also deletes the `ili-hifz-outbox` sync-outbox database, so
  * this wipe is complete like the Settings Delete ALL. */
-export async function deleteAllLocalData(): Promise<void> {
+export async function deleteAllLocalData(): Promise<boolean> {
+  // v1.17 QA: deletion is CONFIRMED before any caller may show
+  // success. Returns true only when both IndexedDB stores re-read
+  // empty and the personal caches are gone. Font packs + Tilawa
+  // model + downloaded audio packs are non-personal and stay.
+  let verified = true;
   try {
     const db = await openDb();
-    if (!db) return;
-    for (const name of [STORE, AUDIO_STORE]) {
+    if (!db && typeof indexedDB !== 'undefined') verified = false;
+    for (const name of db ? [STORE, AUDIO_STORE] : []) {
+      if (!db) break;
       if (!db.objectStoreNames.contains(name)) continue;
       const tx = db.transaction(name, 'readwrite');
       tx.objectStore(name).clear();
-      await new Promise<void>((resolve) => {
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => resolve();
+      const cleared = await new Promise<boolean>((resolve) => {
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+        tx.onabort = () => resolve(false);
       });
+      if (!cleared) { verified = false; continue; }
+      const remaining = await idbRequest<number>(
+        db.transaction(name, 'readonly').objectStore(name).count(),
+      ).catch(() => -1);
+      if (remaining !== 0) verified = false;
     }
   } catch {
-    /* delete failure is never fatal */
+    verified = false;
+  }
+  // v1.24: verified deletion — close our own connection first, then
+  // await real deletion of BOTH databases (the empty ili-hifz shell
+  // included, deliberately: a privacy wipe leaves nothing behind).
+  // A blocked/timed-out delete is reported as failure, never success.
+  try {
+    const db = await dbPromise?.catch(() => null);
+    db?.close();
+    dbPromise = null;
+    if (typeof indexedDB !== 'undefined') {
+      const [outboxGone, mainGone] = await Promise.all([
+        deleteDatabaseVerified(indexedDB, 'ili-hifz-outbox'),
+        deleteDatabaseVerified(indexedDB, DB_NAME),
+      ]);
+      if (!outboxGone || !mainGone) verified = false;
+    }
+  } catch {
+    verified = false;
   }
   try {
-    if (typeof indexedDB !== 'undefined') indexedDB.deleteDatabase('ili-hifz-outbox');
+    if (typeof caches !== 'undefined') {
+      const names = await caches.keys();
+      const personal = names.filter((n) =>
+        n === 'ili-reader-pages-v1' || n === 'ili-mushaf-data-v1' ||
+        n.startsWith('hifz-api-') || n.startsWith('hifz-dynamic-'));
+      const results = await Promise.all(personal.map((n) => caches.delete(n)));
+      if (results.some((r) => !r)) verified = false;
+      const after = await caches.keys();
+      if (after.some((n) => personal.includes(n))) verified = false;
+    }
   } catch {
-    /* delete failure is never fatal */
+    verified = false;
   }
+  return verified;
+}
+
+/** True when no personal localStorage key remains (delete-all proof). */
+export const NON_PERSONAL_MODEL_KEYS = ['ili_tilawa_v2_migrated', 'ili_tilawa_v3_migrated'] as const;
+
+/**
+ * Remove every personal localStorage key, preserving the non-personal
+ * Tilawa model-migration flags (B-10: deleting them wipes/re-downloads
+ * the cached recognition model, incl. a downloaded Full, on next mic
+ * use). Every delete-all path must use this — the Settings path did,
+ * the Your Data and Account paths did not (v1.24 Phase 2).
+ */
+export function wipePersonalLocalStorage(
+  storage: { length: number; key(i: number): string | null; getItem(k: string): string | null; setItem(k: string, v: string): void; removeItem(k: string): void },
+): void {
+  const flags = NON_PERSONAL_MODEL_KEYS.map((k) => [k, storage.getItem(k)] as const);
+  const keys: string[] = [];
+  for (let i = 0; i < storage.length; i++) {
+    const k = storage.key(i);
+    if (k) keys.push(k);
+  }
+  for (const k of keys) if (isPersonalStorageKey(k)) storage.removeItem(k);
+  for (const [k, v] of flags) if (v !== null) storage.setItem(k, v);
+}
+
+export function personalStorageIsEmpty(
+  storage: { length: number; key(i: number): string | null } | null | undefined,
+  except: readonly string[] = [],
+): boolean {
+  if (!storage) return false;
+  for (let i = 0; i < storage.length; i++) {
+    const k = storage.key(i);
+    if (k && isPersonalStorageKey(k) && !except.includes(k)) return false;
+  }
+  return true;
+}
+
+/** Await real IndexedDB deletion (v1.24). Blocked, errored or
+ *  timed-out deletion resolves false — it must never be reported
+ *  as a successful privacy wipe. */
+export function deleteDatabaseVerified(
+  factory: Pick<IDBFactory, 'deleteDatabase'>,
+  name: string,
+  timeoutMs = 5000,
+): Promise<boolean> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(ok);
+    };
+    const timer = setTimeout(() => done(false), timeoutMs);
+    try {
+      const req = factory.deleteDatabase(name);
+      req.onsuccess = () => done(true);
+      req.onerror = () => done(false);
+      req.onblocked = () => done(false);
+    } catch {
+      done(false);
+    }
+  });
 }
