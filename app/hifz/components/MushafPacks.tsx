@@ -66,6 +66,10 @@ interface PackUiState {
   fontPages: number;
   glyphPages: number;
   textPages: number;
+  /** Indo-Pak Nastaleeq chapters settled (0..114) during a text
+   *  download, so progress keeps moving after page text hits
+   *  100% instead of freezing there for 114 chapter fetches. */
+  chapters: number;
   bytesOnDevice: number;
   progress: PackProgress | null;
   starting: boolean;
@@ -80,6 +84,7 @@ const EMPTY: PackUiState = {
   fontPages: 0,
   glyphPages: 0,
   textPages: 0,
+  chapters: 0,
   bytesOnDevice: 0,
   progress: null,
   starting: false,
@@ -225,11 +230,6 @@ export default function MushafPacks() {
     return unsub;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refresh]);
-
-  const chooseDownloadOver = (v: DownloadOver) => {
-    setDownloadOver(v);
-    writeDownloadOver(v);
-  };
 
   const startDownload = async (ed: GlyphEdition, confirmedMetered: boolean) => {
     if (runningRef.current.has(ed) || inFlightRef.current.has(ed)) return;
@@ -391,7 +391,7 @@ export default function MushafPacks() {
     runningRef.current.add(ed as GlyphEdition);
     const controller = new AbortController();
     abortRef.current.set(ed as GlyphEdition, controller);
-    patch(ed, { starting: true, prompt: false, error: null, notice: null, state: 'DOWNLOADING' });
+    patch(ed, { starting: true, prompt: false, error: null, notice: null, state: 'DOWNLOADING', chapters: 0 });
     try {
       const total = PACK_INFO[ed].totalPages;
       const seeded = await seedReaderPages(ed as MushafEditionId, total, {
@@ -401,7 +401,10 @@ export default function MushafPacks() {
       });
       let nastaleeqOk = true;
       if (ed.startsWith('indopak') && !controller.signal.aborted) {
-        const n = await seedNastaleeqChapters({ signal: controller.signal });
+        const n = await seedNastaleeqChapters({
+          signal: controller.signal,
+          onProgress: (settled) => patch(ed, { starting: false, chapters: settled }),
+        });
         nastaleeqOk = n.failures.length === 0 && n.done >= 114;
       }
       const ready = seeded.done >= total && seeded.failures.length === 0 && nastaleeqOk;
@@ -419,6 +422,30 @@ export default function MushafPacks() {
       inFlightRef.current.delete(ed);
       abortRef.current.delete(ed as GlyphEdition);
       void refresh();
+    }
+  };
+
+  const chooseDownloadOver = (v: DownloadOver) => {
+    setDownloadOver(v);
+    writeDownloadOver(v);
+    if (v !== 'any') return;
+    // Allowing mobile data is the consent a held/prompted
+    // download was waiting for: resume it now instead of
+    // leaving WAITING_FOR_WIFI / the prompt sitting there
+    // until the next network-change event (which, on the web,
+    // may never come).
+    for (const ed of [...waitingRef.current]) {
+      waitingRef.current.delete(ed);
+      void startDownload(ed, false);
+    }
+    for (const [ed, st] of Object.entries(states)) {
+      if (!st.prompt) continue;
+      patch(ed, { prompt: false });
+      if ((GLYPH_EDITIONS as string[]).includes(ed)) {
+        void startDownload(ed as GlyphEdition, false);
+      } else {
+        void startTextDownload(ed, false);
+      }
     }
   };
 
@@ -699,7 +726,14 @@ export default function MushafPacks() {
         const info = PACK_INFO[ed];
         const st = states[ed] ?? EMPTY;
         const busy = st.starting || st.state === 'DOWNLOADING';
-        const pct = st.state === 'READY' ? 100 : Math.floor((st.textPages / info.totalPages) * 100);
+        const pct =
+          st.state === 'READY'
+            ? 100
+            : Math.floor(
+                ((st.textPages / info.totalPages) * (ed.startsWith('indopak') ? 0.85 : 1) +
+                  (ed.startsWith('indopak') ? (st.chapters / 114) * 0.15 : 0)) *
+                  100,
+              );
         return (
           <div key={ed} data-pack={ed} className="mt-4 border-t border-[#E8EAED] pt-4">
             <div className="flex items-baseline justify-between gap-3">
@@ -726,7 +760,9 @@ export default function MushafPacks() {
             {busy && (
               <p className="mt-1 text-[12px] text-[#6B7280]">
                 {t(packStateLabelKey(st.state))} — {pct}% ·{' '}
-                {t('pack.progressMeta').replace('{done}', formatNumber(st.textPages, locale)).replace('{total}', formatNumber(info.totalPages, locale))}
+                {st.textPages >= info.totalPages && ed.startsWith('indopak')
+                  ? t('pack.progressMeta').replace('{done}', formatNumber(st.chapters, locale)).replace('{total}', formatNumber(114, locale))
+                  : t('pack.progressMeta').replace('{done}', formatNumber(st.textPages, locale)).replace('{total}', formatNumber(info.totalPages, locale))}
               </p>
             )}
             {st.prompt && (

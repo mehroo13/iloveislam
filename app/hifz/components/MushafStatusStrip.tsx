@@ -9,7 +9,7 @@
 
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { MushafPageStatus } from './MushafFixedPage';
 import { writeDownloadOver } from '../lib/download-network';
 import { formatNumber, useT, useUiLocale } from '../lib/i18n';
@@ -22,6 +22,13 @@ export default function MushafStatusStrip({
   const t = useT();
   const locale = useUiLocale();
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
+  // A dismissal belongs to one failure episode: once the page
+  // is ready (or no status), forget it, so the same failure
+  // later is reported again instead of staying silently hidden.
+  const settled = !status || status.state === 'ready';
+  useEffect(() => {
+    if (settled) setDismissedKey(null);
+  }, [settled]);
   if (!status || status.state === 'ready') return null;
   const key = `${status.edition}:${status.page}:${status.state}:${status.reason ?? ''}`;
   if (dismissedKey === key) return null; // Dismiss always closes; fallback stays labelled in reader
@@ -96,16 +103,14 @@ export default function MushafStatusStrip({
             {t('common.retry')}
           </button>
         )}
-        {status.state !== 'downloading' && (
-          <button
-            type="button"
-            data-testid="status-dismiss"
-            onClick={() => setDismissedKey(key)}
-            className="min-h-11 rounded-full px-3 py-2 text-[13px] font-semibold text-[#6B7280]"
-          >
-            {t('common.dismiss')}
-          </button>
-        )}
+        <button
+          type="button"
+          data-testid="status-dismiss"
+          onClick={() => setDismissedKey(key)}
+          className="min-h-11 rounded-full px-3 py-2 text-[13px] font-semibold text-[#6B7280]"
+        >
+          {t('common.dismiss')}
+        </button>
       </span>
     </div>
   );

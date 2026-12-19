@@ -36,7 +36,14 @@ export default function ReaderSurahHeader({
         className={fillHeight ? 'h-full w-full' : 'h-auto w-full'}
         role="img"
         aria-label={name}
-        preserveAspectRatio="xMidYMid meet"
+        // Fixed-layout slot: the printed heading band spans the
+        // full text column at whatever slot height the print
+        // reserves (separate slot, or shared with the Bismillah).
+        // 'meet' letterboxed it to ~582px of the 748px column in a
+        // separate slot and ~373px in a shared slot, so the band
+        // changed width page to page and never reached the margins
+        // as printed. Stretch to the slot; other callers keep meet.
+        preserveAspectRatio={fillHeight ? 'none' : 'xMidYMid meet'}
       >
         {/* Outer frame: thick black border + thin inner hairline */}
         <rect x="2" y="2" width="596" height="62" style={{ fill: 'var(--surah-fill)', stroke: 'var(--surah-frame)' }} strokeWidth="3.5" />

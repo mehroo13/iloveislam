@@ -256,7 +256,7 @@ export interface HifzSettings {
    *  stored choice = 15 lines for every script (the default). 13/16
    *  are the real Indo-Pak prints; Madani is real 15 only. Distinct
    *  from `mushafLines` above, which is text size only. */
-  mushafLinesPerPage?: 9 | 13 | 15 | 16;
+  mushafLinesPerPage?: 13 | 15 | 16;
   /** Selected tafsir (Settings → Tafsir); default Ibn Kathir (Abridged). */
   tafsirId?: number;
   /** Colour-code the mushaf by ayah topic (study aid, §23). */

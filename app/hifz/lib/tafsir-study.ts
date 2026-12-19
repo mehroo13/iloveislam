@@ -37,8 +37,11 @@ export function estimateTafsirBytes(ayahCount: number, avgChars = 1200) { return
 export function wifiGate(pref: 'wifi' | 'any', metered: boolean | null, saveData?: boolean): 'allow' | 'prompt' | 'block' {
   if (saveData) return 'prompt';
   if (pref === 'any') return 'allow';
-  if (metered === false) return 'allow';
-  return 'prompt'; // wifi-only + metered/unknown: never silent
+  // Only KNOWN-metered prompts. Callers on the web pass null
+  // (browsers cannot report Wi-Fi vs mobile — see
+  // download-network.ts); unknown must not false-gate Wi-Fi.
+  if (metered === true) return 'prompt';
+  return 'allow';
 }
 export interface TafsirStudyStore { offline: Record<string, string>; bookmarks: string[]; notes: Record<string, string> }
 export const TAFSIR_STUDY_KEY = 'ili_tafsir_study_v1';

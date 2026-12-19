@@ -68,6 +68,7 @@
 
 import type { MushafEditionId, MushafLinesPerPage } from './mushaf-edition';
 import { linesPerPageForEdition, scriptForEdition } from './mushaf-edition';
+import { getSurahById } from '../surahs';
 import type { QuranScript } from './script';
 
 /** Structural minimum the slot derivation needs (MushafVerse from
@@ -128,8 +129,6 @@ const SPECS: Record<MushafEditionId, Omit<MushafDesignSpec, 'edition' | 'script'
   'indopak-13': { designWidth: 720, paddingX: 16, fontSize: 46, slotHeight: 96, paddingY: 18, glyphFontSize: 0 },
   // 16-line print: more lines in a similar frame height.
   'indopak-16': { designWidth: 780, paddingX: 16, fontSize: 40, slotHeight: 84, paddingY: 18, glyphFontSize: 0 },
-  // 9-line large print: biggest type, taller slots.
-  'indopak-9': { designWidth: 700, paddingX: 16, fontSize: 52, slotHeight: 110, paddingY: 18, glyphFontSize: 0 },
 };
 
 /** Frozen singleton specs: identical object identity on every call,
@@ -190,6 +189,11 @@ export interface FixedPageLayout {
   textLines: number[];
   /** Surahs whose heading belongs on this page. */
   headingSurahs: number[];
+  /** Printed lines carrying a surah's final ayah end. When such a
+   *  line is the page's last text line (next surah opens the next
+   *  page) it is still the surah's printed short final line and
+   *  centres as printed — slot adjacency alone cannot see it. */
+  surahFinalLines: number[];
   /** Pages 1-2: render the content block centred in the frame. */
   special: boolean;
 }
@@ -213,11 +217,17 @@ export function buildFixedSlots(
   linesPerPage: MushafLinesPerPage,
 ): FixedPageLayout {
   const textLineSet = new Set<number>();
+  const surahFinalLineSet = new Set<number>();
   // Surah -> printed line of ayah 1's first word on this page.
   const surahStartLine = new Map<number, number>();
   for (const v of verses) {
     const [sidStr, ayahStr] = v.verse_key.split(':');
+    const isSurahFinalAyah =
+      getSurahById(Number(sidStr))?.ayahCount === Number(ayahStr);
     for (const w of v.words ?? []) {
+      if (isSurahFinalAyah && w.char_type_name === 'end') {
+        surahFinalLineSet.add(w.line_number);
+      }
       if (w.char_type_name !== 'end') textLineSet.add(w.line_number);
       // Only ayah 1's FIRST word (position 1) marks a surah start on
       // this page: a long ayah 1 split across pages (e.g. Indo-Pak 13
@@ -287,7 +297,13 @@ export function buildFixedSlots(
     else if (reserved.has(line)) slots.push(reserved.get(line)!);
     else slots.push({ kind: 'empty', line });
   }
-  return { slots, textLines, headingSurahs, special };
+  return {
+    slots,
+    textLines,
+    headingSurahs,
+    surahFinalLines: [...surahFinalLineSet].sort((a, b) => a - b),
+    special,
+  };
 }
 
 /** Slots actually rendered: on special pages (1-2) the empty slots
@@ -305,7 +321,11 @@ export function renderedSlots(layout: FixedPageLayout): MushafSlot[] {
  *  line of a full page is NOT centred merely for being last: when
  *  the surah continues on the next page that line is a full printed
  *  line (v1.16 centred it whenever it measured short, which was
- *  unjustified centring). Every other line start-aligns at its
+ *  unjustified centring) — unless it carries a surah's final ayah
+ *  end (the next surah opens the next page: 29-49 pages per
+ *  edition, e.g. Madani p49, 2:286 on line 15), which is the
+ *  printed short final line and centres. Every other line
+ *  start-aligns at its
  *  natural width; nothing is stretched to a uniform width. */
 export function shortLineCandidates(layout: FixedPageLayout): Set<number> {
   const out = new Set<number>();
@@ -319,6 +339,7 @@ export function shortLineCandidates(layout: FixedPageLayout): Set<number> {
     }
     const next = slots[i + 1];
     if (next && next.kind !== 'text') out.add(slot.line);
+    else if (!next && layout.surahFinalLines.includes(slot.line)) out.add(slot.line);
   }
   return out;
 }

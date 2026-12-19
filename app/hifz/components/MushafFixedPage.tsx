@@ -573,6 +573,11 @@ function MushafFixedPage(props: MushafFixedPageProps) {
     const report = onPageStatusRef.current;
     if (!report) return;
     const retry = () => {
+      // Retry is an explicit tap to download this page now:
+      // confirm it like "Download this page", or a known-metered
+      // connection just bounces straight back to waiting-wifi
+      // and Retry looks broken.
+      glyphConfirmedRef.current = true;
       setGlyphAttempt((a) => a + 1);
       setNastaleeqAttempt((a) => a + 1);
       bundledFont.retry();
@@ -838,6 +843,11 @@ function MushafFixedPage(props: MushafFixedPageProps) {
               )}
             </span>,
           );
+          // Printed spacing after the ayah marker: the next ayah's
+          // first word must not touch the rosette/glyph marker
+          // (the space before the marker comes from the last word).
+          // At line end the trailing space collapses, as printed.
+          lineContent.push(' ');
           if (ayahMenu) {
             lineContent.push(
               <AyahActionsMenu
@@ -1163,7 +1173,12 @@ function MushafFixedPage(props: MushafFixedPageProps) {
             style={{
               height: spec.slotHeight * 0.46,
               lineHeight: `${spec.slotHeight * 0.46}px`,
-              fontSize: Math.round(fontSize * 0.78),
+              // Shared heading+Bismillah slot: 0.78x measured 42px
+              // of Bismillah ink in the 35px Madani sub-slot,
+              // overlapping the band above and text below; 0.68x
+              // fits the sub-slot (36px ink) as the print's
+              // compressed shared line does.
+              fontSize: Math.round(fontSize * 0.68),
               margin: 0,
               whiteSpace: 'nowrap',
               ...(bismillahHidden
@@ -1308,6 +1323,24 @@ function MushafFixedPage(props: MushafFixedPageProps) {
         boxSizing: 'border-box',
       }}
     >
+      {bundledFont.status.state === 'failed' && (
+        <div
+          role="alert"
+          className="absolute inset-0 flex flex-col items-center justify-center gap-6 text-center text-3xl text-[#17392d]"
+        >
+          <span>{translate('strip.mushafFont')}</span>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              bundledFont.retry();
+            }}
+            className="rounded-full bg-[#12563c] px-12 py-6 text-white"
+          >
+            {translate('common.retry')}
+          </button>
+        </div>
+      )}
       {!fontsReady && bundledFont.status.state !== 'failed' && (
         <div
           aria-hidden="true"

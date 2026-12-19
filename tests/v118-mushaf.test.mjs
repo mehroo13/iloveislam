@@ -105,13 +105,13 @@ test('validator still rejects gaps, resets and non-PUA inside own page', () => {
 test('glyph + nastaleeq URLs use the iloveislam.life proxy, never direct host', () => {
   for (const ed of ['madani-1421', 'madani-1441']) {
     const url = glyphs.glyphApiUrl(ed, 208);
-    assert.ok(url.startsWith('https://www.iloveislam.life/api/quran/verses/by_page/208?'), url);
+    assert.ok(url.startsWith('/api/quran/verses/by_page/208?'), url); // same-origin since 06c48bf
     assert.ok(url.includes('page_number'), 'spill partitioning field requested');
   }
   assert.ok(glyphs.glyphApiUrl('madani-1421', 1).includes('mushaf=1&'));
   assert.ok(glyphs.glyphApiUrl('madani-1441', 1).includes('mushaf=19&'));
   const nast = read('app/hifz/lib/indopak-nastaleeq.ts');
-  assert.ok(nast.includes('https://www.iloveislam.life/api/quran/verses/by_chapter/'));
+  assert.ok(nast.includes('/api/quran/verses/by_chapter/')); // same-origin since 06c48bf
   assert.ok(!nast.includes('fetch(\n      `https://api.quran.com'), 'no direct fetch');
   const qpc = read('app/hifz/lib/qpc-glyphs.ts');
   assert.ok(!qpc.includes('`https://api.quran.com'), 'no direct fetch');
@@ -182,13 +182,18 @@ const meteredWifi = { connected: true, transport: 'wifi', metered: true, source:
 const unknown = { connected: true, transport: 'unknown', metered: null, source: 'unknown' };
 const offline = { connected: false, transport: 'none', metered: true, source: 'native' };
 
-test('decideDownload: wifi-only prompts on metered/unknown, never silent', () => {
+test('decideDownload: wifi-only prompts on KNOWN metered; unknown (web) is not a false gate', () => {
   assert.ok(net.decideDownload({ pref: 'wifi', status: wifi, kind: 'pack' }).allowed);
   for (const kind of ['pack', 'page', 'model']) {
     const d = net.decideDownload({ pref: 'wifi', status: cellular, kind });
     assert.ok(!d.allowed && d.needsPrompt && d.reason === 'metered', kind);
+    // 2026-12-20 phone-on-Wi-Fi root cause: browsers cannot
+    // report Wi-Fi vs mobile (no connection.type on Android
+    // Chrome, no navigator.connection on iOS Safari), so web
+    // status is always unknown. Gating foreground downloads on
+    // unknown blocked Wi-Fi exactly like mobile data.
     const u = net.decideDownload({ pref: 'wifi', status: unknown, kind });
-    assert.ok(!u.allowed && u.needsPrompt, `${kind} unknown prompts`);
+    assert.ok(u.allowed && !u.needsPrompt, `${kind} unknown (web Wi-Fi or mobile) proceeds`);
     const m = net.decideDownload({ pref: 'wifi', status: meteredWifi, kind });
     assert.ok(!m.allowed, `${kind} metered hotspot blocked`);
   }
@@ -200,14 +205,22 @@ test('decideDownload: wifi-only prompts on metered/unknown, never silent', () =>
   assert.ok(!net.decideDownload({ pref: 'any', status: offline, kind: 'page' }).allowed);
 });
 
-test('decideDownload: prefetch unmetered only; data saver prompts large', () => {
+test('decideDownload: prefetch needs known-unmetered or mobile consent; data saver prompts large', () => {
   assert.ok(net.decideDownload({ pref: 'any', status: wifi, kind: 'prefetch' }).allowed);
-  assert.ok(!net.decideDownload({ pref: 'any', status: cellular, kind: 'prefetch' }).allowed);
+  // pref='any' is standing consent to mobile data, prefetch too.
+  assert.ok(net.decideDownload({ pref: 'any', status: cellular, kind: 'prefetch' }).allowed);
+  assert.ok(net.decideDownload({ pref: 'any', status: unknown, kind: 'prefetch' }).allowed);
+  // Silent background fetches still wait under Wi-Fi-only when
+  // the platform cannot prove the connection is unmetered.
   assert.ok(!net.decideDownload({ pref: 'wifi', status: unknown, kind: 'prefetch' }).allowed);
+  assert.ok(!net.decideDownload({ pref: 'wifi', status: cellular, kind: 'prefetch' }).allowed);
   const saver = { ...wifi, saveData: true };
   assert.ok(!net.decideDownload({ pref: 'any', status: saver, kind: 'prefetch' }).allowed);
   const d = net.decideDownload({ pref: 'any', status: saver, kind: 'pack' });
   assert.ok(!d.allowed && d.needsPrompt && d.reason === 'data-saver');
+  const dw = net.decideDownload({ pref: 'wifi', status: saver, kind: 'model' });
+  assert.ok(!dw.allowed && dw.needsPrompt && dw.reason === 'data-saver', 'data saver prompts large under either pref');
+  assert.ok(net.decideDownload({ pref: 'wifi', status: saver, kind: 'page' }).allowed, 'single foreground page proceeds under data saver');
 });
 
 test('download-over preference migration from v1.17 checkbox', () => {

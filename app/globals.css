@@ -59,7 +59,7 @@
    paint; the fixed page additionally stays hidden until
    document.fonts.load resolves (MushafFixedPage). */
 @font-face {
-  font-family: 'UthmanicHafs';
+  font-family: var(--ili-face-UthmanicHafs, 'UthmanicHafs');
   font-style: normal;
   font-weight: 400;
   font-display: block;
@@ -72,7 +72,7 @@
    marks render only in this font. Bundled (83,560 B woff2).
    font-display: block — fallback glyphs must never paint. */
 @font-face {
-  font-family: 'IndoPakNastaleeq';
+  font-family: var(--ili-face-IndoPakNastaleeq, 'IndoPakNastaleeq');
   font-style: normal;
   font-weight: 400;
   font-display: block;
@@ -80,7 +80,7 @@
   unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF, U+E000-F8FF, U+200C-200D;
 }
 @font-face {
-  font-family: 'surahnames';
+  font-family: var(--ili-face-surahnames, 'surahnames');
   font-style: normal;
   font-weight: 400;
   font-display: block;
@@ -2672,3 +2672,19 @@ dialog.ili-display::backdrop{background:rgba(0,25,17,.6)}
 .reader-root-safe [data-reader-tools]:has([data-testid=mic-banner-pill]) [data-testid=mushaf-fit]{text-overflow:ellipsis;white-space:nowrap;min-width:34px;max-width:56px;padding-inline:3px;overflow:hidden}
 .reader-root-safe [data-reader-tools]:has([data-testid=mic-banner-pill]) [data-testid=mushaf-fit]{max-width:40px}
 .reader-root-safe [data-reader-tools]:has([data-testid=mic-banner-pill]) [data-testid=mic-banner-pill]{gap:0;padding-inline:3px 0}
+
+/* v1.45 app rules the first website sync missed: reader footer
+   (transparent icon buttons, Mistakes pill, 54px mic circle),
+   Mushaf Type picker, lines-per-page selected state, glyph lines. */
+.reader-root-safe .reader-footer-safe .safe-area-x>button:not([data-mic-state]):not([data-testid=mistakes-button]):not([aria-pressed=true]){border-radius:100px;box-shadow:none!important;background:transparent!important;border-color:transparent!important}
+.reader-root-safe .reader-footer-safe .safe-area-x>button[data-testid=mistakes-button]{border-radius:22px;height:42px;box-shadow:0 1px 4px rgba(19,59,42,.05);border-color:var(--reader-hairline)!important}
+.reader-root-safe .reader-footer-safe .safe-area-x>button[data-mic-state]{aspect-ratio:1;justify-self:center;width:min(100%,54px);height:auto}
+.reader-root-safe .reader-footer-safe .safe-area-x{grid-template-columns:minmax(74px,1fr) repeat(4,minmax(44px,48px)) 54px;gap:4px;padding-inline:8px}
+[data-mushaf-type-screen] [role=group].snap-x{overscroll-behavior-x:contain;scrollbar-width:none;align-items:flex-start;padding-block:4px 10px}
+[data-mushaf-type]{border-radius:16px}
+[data-mushaf-type]:focus-visible{outline:2px solid var(--reader-accent,#10815f);outline-offset:-2px}
+[data-mushaf-type][aria-pressed=true]>div:first-of-type{border-color:var(--reader-accent,#10815f);box-shadow:0 3px 9px rgba(6,45,36,.06)}
+[data-mushaf-type]>div:first-of-type{transition:border-color .15s}
+button[data-testid^=settings-lines-][aria-checked=false]{background-color:var(--reader-card)!important;color:var(--reader-ink)!important}
+button[data-testid^=settings-lines-][aria-checked=true]{background-color:var(--reader-mint)!important;color:var(--reader-ink)!important;border-color:var(--reader-accent,#10815f)!important}
+.mushaf-fixed-line[data-glyph-line="1"][style*=QCF2-],.mushaf-fixed-line[data-glyph-line="1"][style*=QCF2-] *{text-rendering:geometricPrecision!important}

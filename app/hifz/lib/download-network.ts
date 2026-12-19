@@ -11,9 +11,27 @@
 // alone cannot tell a metered hotspot from real Wi-Fi), and ONE
 // pure decision function every download point must consult:
 // pack, per-page font/page-data, prefetch, and the Full model.
-// Unknown connection + Wi-Fi-only is a prompt, never silent allow.
-// Data Saver (navigator.connection.saveData / native metered)
-// blocks background prefetch and prompts for large downloads.
+//
+// WEB ROOT CAUSE (2026-12-20, phone on Wi-Fi told "not on
+// Wi-Fi" / pack never downloaded): browsers do not report the
+// transport. Android Chrome's navigator.connection has no
+// `type` (only effectiveType/downlink/rtt/saveData — effective-
+// Type is a speed class, "4g" on fast Wi-Fi too, never a
+// transport), and iOS Safari has no navigator.connection at
+// all. So on the web metered is ALWAYS null (unknown), Wi-Fi
+// or mobile alike. Treating unknown as metered therefore
+// gated every web download behind a false "You are not on
+// Wi-Fi" prompt, held per-page font/glyph/Nastaleeq fetches
+// in WAITING_FOR_WIFI with no prompt surface, and auto-resume
+// could never fire (the status never becomes known-unmetered).
+// Unknown is absence of evidence, not evidence of metering:
+// only a KNOWN-metered connection (native plugin, or a
+// browser that does report type=cellular) prompts under
+// Wi-Fi-only. Foreground downloads the user asked for proceed
+// on unknown; background prefetch still requires known-
+// unmetered or an explicit "Wi-Fi or mobile data" choice.
+// Data Saver (navigator.connection.saveData) blocks prefetch
+// and prompts for large downloads.
 
 export type DownloadOver = 'wifi' | 'any';
 export type DownloadKind = 'pack' | 'page' | 'prefetch' | 'model';
@@ -215,15 +233,20 @@ export interface DownloadDecision {
 /**
  * The one enforcement decision. Pure; unit-tested.
  * - offline: never allowed (cached content is unaffected).
- * - prefetch (background): never prompts; allowed only when the
- *   connection is known-unmetered, or pref='any' + known metered
- *   is still blocked (silent data use) unless saveData is off and
- *   pref='any' — no: prefetch on metered is blocked outright;
- *   the user turning the page triggers the foreground path.
- * - pref='wifi': metered -> prompt; unknown -> prompt.
- * - pref='any': allowed; Data Saver prompts for pack/model only.
- * - userConfirmedMetered (explicit "Download now" tap) allows a
- *   metered/unknown prompt case for this one download.
+ * - userConfirmedMetered (explicit "Download now" / Retry tap)
+ *   allows this one download.
+ * - KNOWN metered (metered === true) + pref='wifi': prompt for
+ *   foreground kinds, block prefetch. pref='any' is the user's
+ *   standing consent to mobile data, prefetch included.
+ * - metered === false (known unmetered): allowed.
+ * - metered === null (platform cannot tell — every web browser
+ *   on a phone, see header): foreground downloads proceed; the
+ *   browser cannot distinguish the user's Wi-Fi from mobile
+ *   data, so gating on it is a false gate that blocks Wi-Fi
+ *   too. Prefetch (silent, unasked) still waits for known-
+ *   unmetered or pref='any'.
+ * - Data Saver: prefetch blocked; pack/model prompt under
+ *   either preference; a single foreground page proceeds.
  */
 export function decideDownload(input: {
   pref: DownloadOver;
@@ -235,28 +258,25 @@ export function decideDownload(input: {
   if (!status.connected || status.transport === 'none') {
     return { allowed: false, needsPrompt: false, reason: 'offline' };
   }
-  if (kind === 'prefetch') {
-    if (status.saveData) return { allowed: false, needsPrompt: false, reason: 'data-saver' };
-    if (status.metered === false) return { allowed: true, needsPrompt: false };
-    return {
-      allowed: false,
-      needsPrompt: false,
-      reason: status.metered === true ? 'metered' : 'unknown-connection',
-    };
-  }
   if (input.userConfirmedMetered) return { allowed: true, needsPrompt: false };
-  if (pref === 'any') {
-    if (status.saveData && (kind === 'pack' || kind === 'model')) {
+  if (status.saveData) {
+    if (kind === 'prefetch') {
+      return { allowed: false, needsPrompt: false, reason: 'data-saver' };
+    }
+    if (kind === 'pack' || kind === 'model') {
       return { allowed: false, needsPrompt: true, reason: 'data-saver' };
     }
-    return { allowed: true, needsPrompt: false };
   }
-  // pref === 'wifi'
-  if (status.metered === false) return { allowed: true, needsPrompt: false };
   if (status.metered === true) {
-    return { allowed: false, needsPrompt: true, reason: 'metered' };
+    if (pref === 'any') return { allowed: true, needsPrompt: false };
+    return kind === 'prefetch'
+      ? { allowed: false, needsPrompt: false, reason: 'metered' }
+      : { allowed: false, needsPrompt: true, reason: 'metered' };
   }
-  return { allowed: false, needsPrompt: true, reason: 'unknown-connection' };
+  if (status.metered === null && kind === 'prefetch' && pref === 'wifi') {
+    return { allowed: false, needsPrompt: false, reason: 'unknown-connection' };
+  }
+  return { allowed: true, needsPrompt: false };
 }
 
 /** i18n key for the current-connection label (v1.24). */

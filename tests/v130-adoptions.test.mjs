@@ -88,7 +88,7 @@ test('tafsir study bounded/wifi/bookmark/note/library',async()=>{
   const c=compileTs('app/hifz/lib/tafsir-study.ts'); const T=c.load('app/hifz/lib/tafsir-study.ts');
   let active=0,max=0; const got=await T.fetchBounded(['1:1','1:2','1:3','1:4','1:5'],2,async k=>{active++;max=Math.max(max,active);await new Promise(r=>setTimeout(r,5));active--;return k;});
   assert.equal(got.size,5); assert.ok(max<=2);
-  assert.equal(T.wifiGate('wifi',true),'prompt'); assert.equal(T.wifiGate('wifi',false),'allow'); assert.equal(T.wifiGate('any',true),'allow');
+  assert.equal(T.wifiGate('wifi',true),'prompt'); assert.equal(T.wifiGate('wifi',false),'allow'); assert.equal(T.wifiGate('any',true),'allow'); assert.equal(T.wifiGate('wifi',null),'allow','unknown (web cannot tell Wi-Fi from mobile) must not false-gate'); assert.equal(T.wifiGate('wifi',null,true),'prompt','data saver still prompts');
   let s={offline:{'169:1:1':'x'},bookmarks:[],notes:{}}; s=T.toggleBookmark(s,'169:1:1'); s=T.setNote(s,'169:1:1','n');
   assert.equal(s.bookmarks.length,1); assert.equal(T.libraryCount(s),1); assert.equal(T.removeOffline(s,'169:1:').offline['169:1:1'],undefined);
   c.cleanup();

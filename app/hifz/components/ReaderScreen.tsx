@@ -7156,6 +7156,29 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     }
   }, [playingWordKey, highlightedWords, mistakeMap, layoutMode]);
 
+  /* v1.45 mic banner placement: in the continuous (flow) reader the
+   * collapsed pill lives in the reader toolbar's left corner — it
+   * replaces the Listening + Play buttons while a take is live, so
+   * it never floats over the Quran text. One-page and immersive
+   * keep the pill in the mic dock above the footer. The same pill
+   * element serves both spots; only one renders at a time. */
+  const micPill = micState === 'recording' ? (
+    <MicBannerPill
+      monitor={monitor}
+      paused={micPaused}
+      active={micState === 'recording'}
+      floorDbRef={floorDbRef}
+      voiceDetectedRef={voiceDetectedRef}
+      timerText={micTimerText}
+      speaking={silero.uiState === 'speaking'}
+      onPauseResume={() => void (micPaused ? resumeTake() : pauseTake())}
+      onRetry={() => void retryMic()}
+      onExpand={() => setMicExpanded(true)}
+    />
+  ) : null;
+  const micPillInToolbar =
+    micState === 'recording' && isContinuous && !immersive && !isOnePage;
+
   /* Page header row (whole-page reference): surah name left, Play +
    * Juz / Hizb right. Shared by the track columns (each column shows
    * its own page's meta) and by the continuous modes (pillMeta) —
@@ -7202,6 +7225,10 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         <span />
       )}
       <span className="flex items-center gap-3">
+        {micPillInToolbar && isCurrent ? (
+          micPill
+        ) : (
+          <>
         {/* v1.36 tap-to-LISTEN green on/off button: ON = tap
             anywhere on the page and the qari starts from there;
             OFF = taps never start listening. Never the mic. */}
@@ -7259,6 +7286,8 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
             <IconPlaySmall />
           )}
         </button>
+          </>
+        )}
         {/* Page zoom (A− / Fit / A+) — v1.19 one Fit control;
             these scale the whole
             printed page, never a font size, so lines cannot reflow.
@@ -8074,24 +8103,17 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
                   </button>
                 </div>
               </div>
-            ) : (
-              <div className="pointer-events-auto mb-3">
-                <MicBannerPill
-                  monitor={monitor}
-                  paused={micPaused}
-                  active={micState === 'recording'}
-                  floorDbRef={floorDbRef}
-                  voiceDetectedRef={voiceDetectedRef}
-                  timerText={micTimerText}
-                  speaking={silero.uiState === 'speaking'}
-                  onPauseResume={() => void (micPaused ? resumeTake() : pauseTake())}
-                  onRetry={() => void retryMic()}
-                  onExpand={() => setMicExpanded(true)}
-                />
-              </div>
+            ) : micPillInToolbar ? null : (
+              <div className="pointer-events-auto mb-1">{micPill}</div>
             )
           )}
-          {micToast && (
+          {micState === 'recording' && !micExpanded && micToast === t('reader.listeningRecite') && (
+            <span className="sr-only" role="status">
+              {micToast}
+            </span>
+          )}
+          {micToast &&
+            (micState !== 'recording' || micExpanded || micToast !== t('reader.listeningRecite')) && (
             <div
               data-testid="mic-toast"
               className="mb-3 w-[248px] rounded-2xl border border-[#E5E7EB] bg-white px-3.5 py-2.5 text-left shadow-lg"

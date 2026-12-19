@@ -1917,8 +1917,20 @@ export function MushafLayoutScreen({
   ];
   return (
     <SubScreen title={t('set.mushafLayoutRow')} onBack={onBack}>
-      {/* "Switch Reading Layout" banner (our own words). */}
-      <div className="mt-2 rounded-[12px] border border-[#E5E7EB] bg-white px-4 py-3 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
+      {/* MUSHAF LAYOUT AND FONT — opens the Mushaf Type screen.
+          First on the screen in v1.45 (it was below Page Flow). */}
+      <div className="mb-3" data-open-editions>
+        <Card>
+          <ChevronRow
+            label={t('set.mushafLayoutFont')}
+            sub={t('set.chooseMushafSub')}
+            onClick={onOpenMushafType}
+          />
+        </Card>
+      </div>
+      {/* "Switch Reading Layout" banner (our own words). Hidden in
+          the reader's quick-layout sheet via data-layout-explainer. */}
+      <div data-layout-explainer className="mt-2 rounded-[12px] border border-[#E5E7EB] bg-white px-4 py-3 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
         <p className="text-[14px] font-bold" style={{ color: INK }}>
           {t('set.switchLayout')}
         </p>
@@ -1997,17 +2009,6 @@ export function MushafLayoutScreen({
               else writePageFlow('page');
             }}
             testId="settings-page-flow-page"
-          />
-        </Card>
-      </div>
-
-      {/* MUSHAF LAYOUT AND FONT — opens the Mushaf Type screen. */}
-      <div className="mt-4">
-        <Card>
-          <ChevronRow
-            label={t('set.mushafLayoutFont')}
-            sub={t('set.chooseMushafSub')}
-            onClick={onOpenMushafType}
           />
         </Card>
       </div>

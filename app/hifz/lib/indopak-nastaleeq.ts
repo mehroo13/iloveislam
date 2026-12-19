@@ -280,7 +280,10 @@ export async function seedNastaleeqChapters(opts: {
       const map = await fetchChapter(chapter, true).catch(() => ({}));
       if (Object.values(map).some((v) => v !== null)) done++;
       else failures.push(chapter);
-      opts.onProgress?.(done, total);
+      // Progress counts settled chapters (done + failed) so the
+      // bar reaches the end even when some chapters fail; the
+      // result's done/failures still report success honestly.
+      opts.onProgress?.(done + failures.length, total);
     }
   };
   await Promise.all(

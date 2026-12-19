@@ -55,14 +55,13 @@ export type MushafEditionId =
   | 'madani-1441'
   | 'indopak'
   | 'indopak-13'
-  | 'indopak-16'
-  | 'indopak-9';
+  | 'indopak-16';
 
 /** Lines-per-page formats offered in Settings only (v1.14). Default
  *  is 15 for every script; 13/16 are the genuine QUL Indo-Pak
  *  prints (847 / 548 pages). Madani is a real 15-line print only —
  *  13/16 are never reflowed or faked for it. */
-export type MushafLinesPerPage = 9 | 13 | 15 | 16;
+export type MushafLinesPerPage = 13 | 15 | 16;
 export const DEFAULT_MUSHAF_LINES: MushafLinesPerPage = 15;
 
 export const DEFAULT_MUSHAF_EDITION: MushafEditionId = 'madani-1405';
@@ -79,7 +78,7 @@ export interface MushafEdition {
   /** i18n key for the card's own-words description. */
   descKey: string;
   /** i18n key for the "15 Lines" part of the "15 Lines / N pages" line. */
-  linesKey: 'rb.mushafType.lines9' | 'rb.mushafType.lines13' | 'rb.mushafType.lines15' | 'rb.mushafType.lines16';
+  linesKey: 'rb.mushafType.lines13' | 'rb.mushafType.lines15' | 'rb.mushafType.lines16';
   script: QuranScript;
   /** Real page count of this edition's layout (604 Madani, 610 Indo-Pak). */
   totalPages: number;
@@ -166,7 +165,7 @@ export function linesPerPageForEdition(id: MushafEditionId): MushafLinesPerPage 
 /** The 15-line edition a line format belongs to (used where a
  *  15-line base is needed, e.g. returning from 13/16 to 15). */
 export function baseEditionId(id: MushafEditionId): MushafEditionId {
-  return id === 'indopak-13' || id === 'indopak-16' || id === 'indopak-9' ? 'indopak' : id;
+  return id === 'indopak-13' || id === 'indopak-16' ? 'indopak' : id;
 }
 
 /** Edition that renders `lines` lines starting from `current`:

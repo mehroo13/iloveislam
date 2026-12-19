@@ -38,7 +38,6 @@ const FIRST_BY_EDITION: Record<MushafEditionId, PageMap> = {
   indopak: asPageMap(mapsFor('indopak')?.surahFirstPage ?? {}),
   'indopak-13': asPageMap(mapsFor('indopak-13')?.surahFirstPage ?? {}),
   'indopak-16': asPageMap(mapsFor('indopak-16')?.surahFirstPage ?? {}),
-  'indopak-9': asPageMap(mapsFor('indopak-9')?.surahFirstPage ?? {}),
 };
 
 const JUZ_FIRST_BY_EDITION: Record<MushafEditionId, PageMap> = {
@@ -48,7 +47,6 @@ const JUZ_FIRST_BY_EDITION: Record<MushafEditionId, PageMap> = {
   indopak: asPageMap(mapsFor('indopak')?.juzFirstPage ?? {}),
   'indopak-13': asPageMap(mapsFor('indopak-13')?.juzFirstPage ?? {}),
   'indopak-16': asPageMap(mapsFor('indopak-16')?.juzFirstPage ?? {}),
-  'indopak-9': asPageMap(mapsFor('indopak-9')?.juzFirstPage ?? {}),
 };
 
 /** First page of each surah (1–114) in an edition's layout. */

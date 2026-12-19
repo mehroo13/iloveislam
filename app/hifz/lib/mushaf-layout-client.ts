@@ -14,7 +14,7 @@ import type { MushafVerse, MushafWord } from './fetch';
 export interface EditionLayout {
   edition: MushafEditionId;
   totalPages: number;
-  linesPerPage: 9 | 13 | 15 | 16;
+  linesPerPage: 13 | 15 | 16;
   pageRanges: Record<string, [string, string]>;
   surahFirstPage: Record<string, number>;
   v1Pages: Record<string, number[]>;
@@ -27,7 +27,6 @@ const LOADERS: Record<Exclude<MushafEditionId, 'madani-1405'>, () => Promise<{ d
   indopak: () => import('../data/mushaf-indopak-layout.json'),
   'indopak-13': () => import('../data/mushaf-indopak13-layout.json'),
   'indopak-16': () => import('../data/mushaf-indopak16-layout.json'),
-  'indopak-9': () => import('../data/mushaf-indopak9-layout.json'),
 };
 
 const cache = new Map<MushafEditionId, Promise<EditionLayout | null>>();
