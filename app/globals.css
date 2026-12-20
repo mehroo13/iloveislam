@@ -348,15 +348,26 @@ html[lang='id'] body, html[lang='ms'] body, html[lang='ha'] body {
    claiming to be the printed page; the reader verifies the real
    font loaded (lib/mushaf-font-state) and shows an error + retry
    instead of a substitute face. */
+/* Bundled glyph fallback ONLY (never a system face): if a device
+   lacks a waqf/PUA glyph in the primary face, the same bundled
+   Scheherazade New renders it on every device — no Android tofu
+   boxes, no iOS/Android system-font variance. Primary face covers
+   the full corpus (audited); fallback is per-glyph, not per-line. */
 .font-mushaf-madani {
-  font-family: 'UthmanicHafs';
+  font-family: 'UthmanicHafs', 'Scheherazade New';
   letter-spacing: normal;
   word-spacing: normal;
+  font-synthesis: none;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 .font-mushaf-indopak {
-  font-family: 'IndoPakNastaleeq';
+  font-family: 'IndoPakNastaleeq', 'Scheherazade New';
   letter-spacing: normal;
   word-spacing: normal;
+  font-synthesis: none;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 /* Surah heading name via the surah-names ligature font. The text is
    `surah` + zero-padded number; font-display: block keeps the raw

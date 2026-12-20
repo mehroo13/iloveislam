@@ -257,7 +257,7 @@ function useMushafBundledFont(spec: MushafDesignSpec): {
       verifyBundledFont(
         fonts,
         fontFamily,
-        'بسم',
+        spec.script === 'indopak' ? 'بسم \u0615\uF500' : 'بسم',
         spec.fontSize,
         spec.script === 'indopak'
           ? '/fonts/indopak-nastaleeq.woff2'
@@ -670,7 +670,7 @@ function MushafFixedPage(props: MushafFixedPageProps) {
   const slots = useMemo(() => renderedSlots(layout), [layout]);
   const shortLines = useMemo(() => shortLineCandidates(layout), [layout]);
   // Special pages: centre the content block in the fixed frame.
-  const centreOffset = layout.special
+  const centreOffset = layout.special && spec.script !== 'indopak'
     ? Math.max(0, (frameHeight - spec.paddingY * 2 - slots.length * spec.slotHeight) / 2)
     : 0;
 
@@ -1324,6 +1324,9 @@ function MushafFixedPage(props: MushafFixedPageProps) {
       }
       data-nastaleeq={spec.script === 'indopak' && nastaleeq ? '1' : undefined}
       className="relative bg-white"
+      spellCheck={false}
+      autoCorrect="off"
+      autoCapitalize="none"
       style={{
         width: spec.designWidth,
         height: frameHeight,
@@ -1349,7 +1352,7 @@ function MushafFixedPage(props: MushafFixedPageProps) {
           </button>
         </div>
       )}
-      {!fontsReady && bundledFont.status.state !== 'failed' && (
+      {(!fontsReady || (spec.script === 'indopak' && !nastaleeq && !nastaleeqFailed)) && bundledFont.status.state !== 'failed' && (
         <div
           aria-hidden="true"
           data-font-skeleton
@@ -1366,7 +1369,7 @@ function MushafFixedPage(props: MushafFixedPageProps) {
       )}
       <div
         style={{
-          visibility: fontsReady || bundledFont.status.state === 'failed' ? 'visible' : 'hidden',
+          visibility: (fontsReady && !(spec.script === 'indopak' && !nastaleeq && !nastaleeqFailed)) || bundledFont.status.state === 'failed' ? 'visible' : 'hidden',
           paddingTop: centreOffset,
         }}
       >
