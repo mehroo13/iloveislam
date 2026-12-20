@@ -7447,7 +7447,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
        stylesheet order does. (Note: do not write the 100vh
        utility's class name in this comment — Tailwind scans raw
        file text, so the token alone would re-emit the rule.) */
-    <div className="reader-root-safe flex h-dvh w-full flex-col overflow-hidden" style={{ backgroundColor: PAGE_BG, ...(immersive ? { paddingBottom: 0 } : null) }}>
+    <div className="reader-root-safe flex w-full flex-col overflow-hidden" style={{ height: '100svh', backgroundColor: PAGE_BG, ...(immersive ? { paddingBottom: 0 } : null) }}>
       {/* Top navigation bar — raised above the chapter-sheet overlay
           while the sheet is open, so the top bar stays undimmed. */}
       {!immersive && (
@@ -7727,15 +7727,12 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
                           <span className="h-px flex-1 bg-[#D8D8D2]" />
                         </div>
                         {mounted ? (
+                          <div style={{ width: mushafVisualWidth, height: frameVisualH, flexShrink: 0, overflow: 'hidden', position: 'relative' }}>
                           <div
                             data-frame-page={pg.page}
                             style={{
                               width: mushafSpec.designWidth,
                               height: mushafFrameHeight(mushafSpec),
-                              // v1.35: same aspect box as the
-                              // placeholder below, so mount/unmount
-                              // swaps are geometry-identical.
-                              aspectRatio: `${mushafSpec.designWidth} / ${mushafFrameHeight(mushafSpec)}`,
                               flexShrink: 0,
                               zoom: String(mushafScale),
                             } as React.CSSProperties}
@@ -7765,6 +7762,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
                                 pg.page === visiblePage ? handlePageStatus : undefined
                               }
                             />
+                          </div>
                           </div>
                         ) : (
                           <div

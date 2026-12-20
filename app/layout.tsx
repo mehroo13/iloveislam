@@ -4,7 +4,6 @@ import CMPConsent from './components/CMPConsent';
 import PWAProvider from './components/PWAProvider';
 import CapacitorBackHandler from './hifz/components/CapacitorBackHandler';
 import AdBanner from './hifz/components/AdBanner';
-import { ReaderAdSlot } from './components/AdSlot';
 import LocaleSync, { SkipLink } from './components/LocaleSync';
 import './globals.css';
 import ScrollRestorer from './ScrollRestorer';
@@ -166,7 +165,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             __html: `window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}gtag('consent','default',{ad_storage:'denied',ad_user_data:'denied',ad_personalization:'denied',analytics_storage:'denied'});`,
           }}
         />
-        <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-2264561932019289" crossOrigin="anonymous" />
+        {/* AdSense script loads client-side after consent, never on reader routes (Auto-ads anchor broke Mushaf UX 2026-12-20). Verification meta above stays for review. */}
         {/* Google Analytics is loaded only after user consent via CMPConsent (client-side). */}
 
         {/* Structured data for site & organization */}
@@ -233,7 +232,6 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           {/* v1.9: AdMob bottom banner, packaged app only — renders
               null and fetches nothing on the website. */}
           <AdBanner />
-          <ReaderAdSlot />
           {children}
           <LocaleSync />
         </PWAProvider>
