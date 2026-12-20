@@ -109,8 +109,48 @@ import {
 import {
   getNastaleeqForVerses,
   splitEndMarker,
+  splitTrailingWaqf,
   type NastaleeqMap,
 } from '../lib/indopak-nastaleeq';
+import { WAQF_GLYPHS, WAQF_UPM } from '../lib/waqf-glyphs';
+
+/** Waqf/pause cluster as inline SVG (bundled Scheherazade outlines):
+ *  a space-separated combining mark has no base letter and some
+ *  Android fonts tofu-box it; SVG involves no device font at all.
+ *  Canonical marks stay sr-only for copy/accessibility. Narrow:
+ *  only the trailing cluster changes, word text/font/layout else. */
+function renderWaqfMarks(marks: string): React.ReactNode {
+  return (
+    <span data-waqf-cluster>
+      <span className="sr-only">{marks}</span>
+      {[...marks].map((ch, i) => {
+        const g = WAQF_GLYPHS[ch];
+        if (!g) return null;
+        const w = (g.xMax - g.xMin) / WAQF_UPM;
+        const h = (g.yMax - g.yMin) / WAQF_UPM;
+        return (
+          <svg
+            key={i}
+            aria-hidden="true"
+            viewBox={`${g.xMin} ${-g.yMax} ${g.xMax - g.xMin} ${g.yMax - g.yMin}`}
+            style={{
+              display: 'inline-block',
+              width: `${w.toFixed(3)}em`,
+              height: `${h.toFixed(3)}em`,
+              verticalAlign: `${(g.yMin / WAQF_UPM).toFixed(3)}em`,
+              marginInlineStart: '0.08em',
+              fill: 'currentColor',
+            }}
+          >
+            <g transform="scale(1 -1)">
+              <path d={g.d} />
+            </g>
+          </svg>
+        );
+      })}
+    </span>
+  );
+}
 import { wordTapsSuppressed } from '../lib/tap-suppression';
 import { firstRecitableWord, type LineTapInfo } from '../lib/line-tap';
 import ReaderSurahHeader from './ReaderSurahHeader';
@@ -947,10 +987,19 @@ function MushafFixedPage(props: MushafFixedPageProps) {
           // marker; every other token displays in full (in-word PUA
           // glyphs are real font glyphs — truncating them deleted
           // letters from 882 Indo-Pak words, e.g. 18:5:7).
-          content =
+          const nastWord =
             nastTokens && g.position === nastTokens.length
               ? splitEndMarker(nastToken).word
               : nastToken;
+          const waqf = splitTrailingWaqf(nastWord);
+          content = waqf.marks ? (
+            <>
+              {waqf.base}
+              {renderWaqfMarks(waqf.marks)}
+            </>
+          ) : (
+            nastWord
+          );
         } else if (tajweedOn && tj && off >= 0) {
           content = colorizeWord(g.text, tj.plain, tj.segments, off).map((r, ri) => (
             <span key={ri} style={{ color: r.color }}>

@@ -41,6 +41,19 @@ export function splitNastaleeqVerse(text: string): string[] {
   return merged;
 }
 
+/** Trailing waqf/pause-mark cluster (U+0610–U+061A, U+06D6–U+06ED),
+ *  usually space-separated in Nastaleeq text. A combining mark after
+ *  a space has no base letter: some Android system fonts draw a
+ *  tofu box for it (U+0615 on Mehran's phone, 2026-12-20) even
+ *  though the bundled fonts contain the glyph. The renderer draws
+ *  this cluster as inline SVG (lib/waqf-glyphs) with the canonical
+ *  characters kept sr-only, so no device font is involved. Pure. */
+export function splitTrailingWaqf(token: string): { base: string; marks: string } {
+  const m = token.match(/^(.*?)\s+([\u0610-\u061A\u06D6-\u06ED]+)$/u);
+  if (!m || !m[1]) return { base: token, marks: '' };
+  return { base: m[1], marks: m[2] };
+}
+
 function isPua(ch: string): boolean {
   const n = ch.codePointAt(0) ?? 0;
   return n >= 0xe000 && n <= 0xf8ff;

@@ -25,8 +25,16 @@ test('indopak opening pages top-align; render gated on nastaleeq map', () => {
 });
 
 test('service worker cache bumped so stale font CSS purges', () => {
-  assert.match(sw, /hifz-v3\.1\.0/);
-  assert.match(sw, /hifz-static-v12/);
+  assert.match(sw, /hifz-v3\.1\.1/);
+  assert.match(sw, /hifz-static-v13/);
+});
+
+test('waqf cluster rendered as SVG, canonical marks sr-only, narrow scope', () => {
+  assert.match(page, /data-waqf-cluster/);
+  assert.match(page, /splitTrailingWaqf\(nastWord\)/);
+  const glyphs = readFileSync(join(repoRoot, 'app/hifz/lib/waqf-glyphs.ts'), 'utf8');
+  for (const cp of ['0615', '06DF', '06D9', '06DA', '06DB', '0617'])
+    assert.ok(glyphs.includes(`\\u${cp}`), `glyph ${cp}`);
 });
 
 test('tofu codepoints U+0615/U+06DF/U+06D9 verified + font URLs cache-busted', () => {
