@@ -25,6 +25,13 @@ test('indopak opening pages top-align; render gated on nastaleeq map', () => {
 });
 
 test('service worker cache bumped so stale font CSS purges', () => {
-  assert.match(sw, /hifz-v3\.0\.9/);
-  assert.match(sw, /hifz-static-v11/);
+  assert.match(sw, /hifz-v3\.1\.0/);
+  assert.match(sw, /hifz-static-v12/);
+});
+
+test('tofu codepoints U+0615/U+06DF/U+06D9 verified + font URLs cache-busted', () => {
+  const css2 = readFileSync(join(repoRoot, 'app/globals.css'), 'utf8');
+  assert.match(page, /\\u06DF\\u0615\\u06D9\\uF500/);
+  assert.match(css2, /indopak-nastaleeq\.woff2\?v=20261220/);
+  assert.match(css2, /scheherazade-new-arabic-400\.woff2\?v=20261220/);
 });

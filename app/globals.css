@@ -8,7 +8,7 @@
   font-style: normal;
   font-weight: 400;
   font-display: swap;
-  src: url('/fonts/scheherazade-new-arabic-400.woff2') format('woff2');
+  src: url('/fonts/scheherazade-new-arabic-400.woff2?v=20261220') format('woff2');
   unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF, U+200C-200D;
 }
 @font-face {
@@ -63,7 +63,7 @@
   font-style: normal;
   font-weight: 400;
   font-display: block;
-  src: url('/fonts/uthmanic-hafs.woff2') format('woff2');
+  src: url('/fonts/uthmanic-hafs.woff2?v=20261220') format('woff2');
   unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF, U+200C-200D;
 }
 /* Indo-Pak Nastaleeq (AlQuran IndoPak by QuranWBW / Ayman Siddiqui,
@@ -76,7 +76,7 @@
   font-style: normal;
   font-weight: 400;
   font-display: block;
-  src: url('/fonts/indopak-nastaleeq.woff2') format('woff2');
+  src: url('/fonts/indopak-nastaleeq.woff2?v=20261220') format('woff2');
   unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF, U+E000-F8FF, U+200C-200D;
 }
 @font-face {
@@ -84,7 +84,7 @@
   font-style: normal;
   font-weight: 400;
   font-display: block;
-  src: url('/fonts/sura-names.woff2') format('woff2');
+  src: url('/fonts/sura-names.woff2?v=20261220') format('woff2');
 }
 @font-face {
   font-family: 'DM Sans';

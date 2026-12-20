@@ -38,12 +38,12 @@
 // a slow/failed fetch into a format error on the <audio> element and
 // killed Listen/Play outright. Audio streams natively now and is
 // never cached. Logo precache entries unchanged.
-const CACHE_VERSION = 'hifz-v3.0.9';
-const STATIC_CACHE = 'hifz-static-v11';
-const DYNAMIC_CACHE = 'hifz-dynamic-v11';
-const API_CACHE = 'hifz-api-v11';
-const IMAGE_CACHE = 'hifz-images-v11';
-const MODEL_CACHE = 'hifz-model-v11';
+const CACHE_VERSION = 'hifz-v3.1.0';
+const STATIC_CACHE = 'hifz-static-v12';
+const DYNAMIC_CACHE = 'hifz-dynamic-v12';
+const API_CACHE = 'hifz-api-v12';
+const IMAGE_CACHE = 'hifz-images-v12';
+const MODEL_CACHE = 'hifz-model-v12';
 const OFFLINE_URL = '/offline.html';
 
 // ==================== CACHE STRATEGIES FOR THE HIFZ APP ====================

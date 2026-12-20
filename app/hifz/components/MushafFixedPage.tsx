@@ -257,13 +257,13 @@ function useMushafBundledFont(spec: MushafDesignSpec): {
       verifyBundledFont(
         fonts,
         fontFamily,
-        spec.script === 'indopak' ? 'بسم \u0615\uF500' : 'بسم',
+        spec.script === 'indopak' ? 'بسم \u06DF\u0615\u06D9\uF500' : 'بسم',
         spec.fontSize,
         spec.script === 'indopak'
-          ? '/fonts/indopak-nastaleeq.woff2'
-          : '/fonts/uthmanic-hafs.woff2',
+          ? '/fonts/indopak-nastaleeq.woff2?v=20261220'
+          : '/fonts/uthmanic-hafs.woff2?v=20261220',
       ),
-      verifyBundledFont(fonts, 'surahnames', 'surah001', 34, '/fonts/sura-names.woff2'),
+      verifyBundledFont(fonts, 'surahnames', 'surah001', 34, '/fonts/sura-names.woff2?v=20261220'),
     ]).then(([main, headings]) => {
       if (cancelled) return;
       const failed = !main.ok ? main : !headings.ok ? headings : null;
