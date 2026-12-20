@@ -99,30 +99,55 @@ export async function verifyBundledFont(
   family: string,
   sample: string,
   sizePx = 40,
+  url?: string,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   if (!fonts || typeof fonts.load !== 'function' || typeof fonts.check !== 'function') {
     return { ok: false, error: translate('pack.err.fontUnavailable') };
   }
   const spec = `${sizePx}px "${family}"`;
-  let faces: unknown[];
+  const withTimeout = <T,>(p: Promise<T>, ms: number): Promise<T> =>
+    Promise.race([
+      p,
+      new Promise<T>((_, reject) =>
+        setTimeout(() => reject(new Error('font load timeout')), ms),
+      ),
+    ]);
+  const checkNow = (): boolean => {
+    try {
+      return fonts.check(spec, sample);
+    } catch {
+      return false;
+    }
+  };
   try {
-    faces = await fonts.load(spec, sample);
+    const faces = await withTimeout(fonts.load(spec, sample), 8000);
+    if (Array.isArray(faces) && faces.length > 0 && checkNow()) {
+      return { ok: true };
+    }
   } catch {
-    return { ok: false, error: `The ${family} font failed to load.` };
+    // fall through to the explicit FontFace fallback below
   }
-  if (!Array.isArray(faces) || faces.length === 0) {
-    return { ok: false, error: `The ${family} font is not installed.` };
+  // CSS @font-face did not register/load (e.g. an invalid descriptor
+  // dropped the rule, or iOS Safari check() false-negative): fetch
+  // the same-origin file and register it directly. Still strict —
+  // ready only after FontFace.load() resolves AND check() confirms.
+  if (url && typeof fetch === 'function' && typeof FontFace === 'function') {
+    try {
+      const res = await withTimeout(fetch(url, { cache: 'force-cache' }), 15000);
+      if (res.ok) {
+        const buf = await res.arrayBuffer();
+        if (isValidWoff2(buf)) {
+          const face = new FontFace(family, buf);
+          (fonts as FontFaceSet).add(face);
+          await withTimeout(face.load(), 8000);
+          if (checkNow()) return { ok: true };
+        }
+      }
+    } catch {
+      // reported below
+    }
   }
-  let checked = false;
-  try {
-    checked = fonts.check(spec, sample);
-  } catch {
-    checked = false;
-  }
-  if (!checked) {
-    return { ok: false, error: `The ${family} font did not verify as loaded.` };
-  }
-  return { ok: true };
+  return { ok: false, error: `The ${family} font is not installed.` };
 }
 
 /** wOF2 magic + sane size: the cheapest corrupt/truncated-download

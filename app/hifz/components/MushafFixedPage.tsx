@@ -254,8 +254,16 @@ function useMushafBundledFont(spec: MushafDesignSpec): {
     const fonts =
       typeof document !== 'undefined' ? (document.fonts as FontFaceSet) : null;
     void Promise.all([
-      verifyBundledFont(fonts, fontFamily, 'بسم', spec.fontSize),
-      verifyBundledFont(fonts, 'surahnames', 'surah001', 34),
+      verifyBundledFont(
+        fonts,
+        fontFamily,
+        'بسم',
+        spec.fontSize,
+        spec.script === 'indopak'
+          ? '/fonts/indopak-nastaleeq.woff2'
+          : '/fonts/uthmanic-hafs.woff2',
+      ),
+      verifyBundledFont(fonts, 'surahnames', 'surah001', 34, '/fonts/sura-names.woff2'),
     ]).then(([main, headings]) => {
       if (cancelled) return;
       const failed = !main.ok ? main : !headings.ok ? headings : null;
@@ -1326,7 +1334,7 @@ function MushafFixedPage(props: MushafFixedPageProps) {
       {bundledFont.status.state === 'failed' && (
         <div
           role="alert"
-          className="absolute inset-0 flex flex-col items-center justify-center gap-6 text-center text-3xl text-[#17392d]"
+          className="absolute inset-x-0 top-0 z-10 flex items-center justify-center gap-4 bg-[#FFF8E1]/95 px-4 py-3 text-center text-base text-[#17392d]"
         >
           <span>{translate('strip.mushafFont')}</span>
           <button
@@ -1335,7 +1343,7 @@ function MushafFixedPage(props: MushafFixedPageProps) {
               e.stopPropagation();
               bundledFont.retry();
             }}
-            className="rounded-full bg-[#12563c] px-12 py-6 text-white"
+            className="rounded-full bg-[#12563c] px-6 py-2 text-white"
           >
             {translate('common.retry')}
           </button>
@@ -1358,7 +1366,7 @@ function MushafFixedPage(props: MushafFixedPageProps) {
       )}
       <div
         style={{
-          visibility: fontsReady ? 'visible' : 'hidden',
+          visibility: fontsReady || bundledFont.status.state === 'failed' ? 'visible' : 'hidden',
           paddingTop: centreOffset,
         }}
       >
