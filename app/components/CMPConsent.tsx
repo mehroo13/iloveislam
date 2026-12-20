@@ -50,6 +50,7 @@ export default function CMPConsent() {
       localStorage.removeItem(LEGACY_CONSENT_KEY);
       const v = localStorage.getItem(CONSENT_KEY);
       if (v === 'granted') {
+        updateConsent(true);
         loadAds();
         loadAnalytics();
         // Stay hidden: this visitor already chose.
@@ -72,14 +73,27 @@ export default function CMPConsent() {
     } catch {}
     setShowBanner(false);
     if (granted) {
+      updateConsent(true);
       loadAds();
       loadAnalytics();
     }
   }
 
+  function updateConsent(granted: boolean) {
+    const w = window as any;
+    w.dataLayer = w.dataLayer || [];
+    function gtag(...args: any[]) { w.dataLayer.push(args); }
+    gtag('consent', 'update', {
+      ad_storage: granted ? 'granted' : 'denied',
+      ad_user_data: granted ? 'granted' : 'denied',
+      ad_personalization: granted ? 'granted' : 'denied',
+      analytics_storage: granted ? 'granted' : 'denied',
+    });
+  }
+
   function loadAds() {
     if (typeof window === 'undefined') return;
-    if ((window as any).adsbygoogleLoaded) return;
+    if ((window as any).adsbygoogleLoaded || document.querySelector('script[src*="adsbygoogle.js"]')) return;
     const s = document.createElement('script');
     s.src = `https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${ADS_CLIENT}`;
     s.async = true;

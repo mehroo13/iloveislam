@@ -154,6 +154,18 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             above (en + x-default only — see the comment there). No
             hardcoded duplicates here. */}
 
+        {/* Google AdSense site verification + ad code (2026-12-20):
+            meta tag and script must be in the served HTML head so
+            Google's reviewer can verify ownership and, once approved,
+            Auto ads can serve. Consent Mode defaults to denied;
+            CMPConsent updates it only after the visitor accepts. */}
+        <meta name="google-adsense-account" content="ca-pub-2264561932019289" />
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}gtag('consent','default',{ad_storage:'denied',ad_user_data:'denied',ad_personalization:'denied',analytics_storage:'denied'});`,
+          }}
+        />
+        <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-2264561932019289" crossOrigin="anonymous" />
         {/* Google Analytics is loaded only after user consent via CMPConsent (client-side). */}
 
         {/* Structured data for site & organization */}
