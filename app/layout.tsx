@@ -4,6 +4,7 @@ import CMPConsent from './components/CMPConsent';
 import PWAProvider from './components/PWAProvider';
 import CapacitorBackHandler from './hifz/components/CapacitorBackHandler';
 import AdBanner from './hifz/components/AdBanner';
+import { ReaderAdSlot } from './components/AdSlot';
 import LocaleSync, { SkipLink } from './components/LocaleSync';
 import './globals.css';
 import ScrollRestorer from './ScrollRestorer';
@@ -232,6 +233,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           {/* v1.9: AdMob bottom banner, packaged app only — renders
               null and fetches nothing on the website. */}
           <AdBanner />
+          <ReaderAdSlot />
           {children}
           <LocaleSync />
         </PWAProvider>

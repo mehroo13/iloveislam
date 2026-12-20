@@ -7,6 +7,7 @@
 
 import Link from 'next/link';
 import { useT } from '../hifz/lib/i18n';
+import AdSlot from './AdSlot';
 import type { ReactNode } from 'react';
 
 const FOOTER_LINKS = [
@@ -44,7 +45,9 @@ export default function TrustShell({ title, children }: { title: string; childre
         <h1 className="text-xl font-bold leading-none">{title}</h1>
         <div className="w-11 shrink-0" />
       </header>
+      <AdSlot position="header" />
       <main className="mx-auto max-w-3xl px-4 pb-8">{children}</main>
+      <AdSlot position="footer" />
       <footer className="safe-pb-10 mx-auto max-w-3xl px-4 pt-2">
         <div className="border-t border-[#E5E7EB] pt-4 text-center">
           <p className="text-xs text-[#9CA3AF]">{t('trust.madeWithLove')}</p>
