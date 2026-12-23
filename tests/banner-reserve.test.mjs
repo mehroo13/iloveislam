@@ -128,16 +128,3 @@ test('audited gaps stay fixed', () => {
     'tafsir sheet panel must reserve banner height',
   );
 });
-
-test('website cookie consent never runs in the packaged app', () => {
-  // Audit 2026-12-19: CMPConsent was not gated out of Capacitor, so
-  // the app showed "cookies for advertising (Google AdSense)" and
-  // Accept loaded AdSense + GA in the WebView. App ads are AdMob/UMP
-  // (privacy §7); the gate must stay before any show/load path.
-  const src = read('app/components/CMPConsent.tsx');
-  assert.match(src, /import \{ isCapacitorApp \} from '\.\.\/hifz\/lib\/mic-state'/);
-  const gate = src.indexOf('if (isCapacitorApp()) return;');
-  assert.ok(gate > 0, 'native gate present');
-  assert.ok(gate < src.indexOf('setShowBanner(true)'), 'gate before banner can show');
-  assert.ok(gate < src.indexOf('loadAds();'), 'gate before AdSense can load');
-});

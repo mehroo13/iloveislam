@@ -24,7 +24,7 @@ try {
   execFileSync(join(repoRoot, 'node_modules', '.bin', 'tsc'), [
     join(repoRoot, 'next-env.d.ts'),
     join(repoRoot, 'app/hifz/lib/tilawa.ts'),
-    '--outDir', outDir, '--rootDir', repoRoot,
+    '--allowJs', '--outDir', outDir, '--rootDir', repoRoot,
     '--module', 'commonjs', '--target', 'es2020',
     '--lib', 'es2020,dom', '--skipLibCheck',
   ], { cwd: repoRoot, stdio: 'pipe' });
@@ -721,4 +721,16 @@ test('integration genuine self-correction still greens live and final', async ()
   const wrongRes = await wrong.session.stop();
   assert.equal(wrongRes.words.find((w) => w.word === 4)?.status, 'self-corrected');
   assert.equal(wrongRes.correctCount, 8, wrongRes.words.map((w) => `${w.word}=${w.status}/${w.evidence}`).join(' '));
+});
+
+test('v1.42 long takes bound timestamp lookups independently of lock order',()=>{
+  const n=1500;
+  const words=Array.from({length:n},()=>W('correct','direct'));
+  const directIndices=new Set(Array.from({length:n},(_,i)=>n-i-1));
+  let lookups=0;
+  const out=A.classifyImproved(words,{anchorIndex:0,scoringFloorIndex:0,directIndices,
+    directLockTimesMs:{get(i){lookups++;return [i===103?0:i*100]}}});
+  assert.equal(out[103],'uncertain');
+  assert.equal(out.filter(x=>x==='correct').length,n-1);
+  assert.ok(lookups<=n*2);
 });

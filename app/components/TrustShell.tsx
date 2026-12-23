@@ -6,7 +6,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useT } from '../hifz/lib/i18n';
+import { useT, useUiLocale } from '../hifz/lib/i18n';
 import AdSlot from './AdSlot';
 import type { ReactNode } from 'react';
 
@@ -21,6 +21,11 @@ const FOOTER_LINKS = [
 
 export default function TrustShell({ title, children }: { title: string; children: ReactNode }) {
   const t = useT();
+  const locale=useUiLocale();
+  const guide=["How to Memorize the Quran", "Memorize Quran Online Free", "Quran Recitation Checker", "Learn Quran Online", "Best Hifz App", "Tajweed", "Quran for Kids", "Revision (Murajahah)"].indexOf(title);
+  const keys:Record<string,string>={'Privacy Policy':'consent.privacyPolicy','Terms of Service':'trust.terms','About Us':'trust.about','Contact Us':'trust.contact','Quran Guides':'deep.guides'};
+  const heading=guide>=0?t('deep.guideTitles').split('/')[guide]:keys[title]?t(keys[title]):title;
+  const article=guide>=0||['About Us','Privacy Policy','Terms of Service'].includes(title);
   return (
     <div className="min-h-screen bg-[#F8F8F8] text-[#111827]">
       <header className="safe-pt-4 safe-px-4 mx-auto flex max-w-3xl items-center justify-between px-4 pb-3">
@@ -42,15 +47,15 @@ export default function TrustShell({ title, children }: { title: string; childre
             <path d="M15.75 19.5 8.25 12l7.5-7.5" />
           </svg>
         </Link>
-        <h1 className="text-xl font-bold leading-none">{title}</h1>
+        <h1 className="text-xl font-bold leading-tight text-center break-words">{heading}</h1>
         <div className="w-11 shrink-0" />
       </header>
       <AdSlot position="header" />
-      <main className="mx-auto max-w-3xl px-4 pb-8">{children}</main>
+      <main className="mx-auto max-w-3xl px-4 pb-8">{article && locale!=='en' && <p className="pb-3 text-sm font-medium">{t('deep.original')}</p>}{article?<div lang="en" dir="ltr">{children}</div>:children}</main>
       <AdSlot position="footer" />
       <footer className="safe-pb-10 mx-auto max-w-3xl px-4 pt-2">
         <div className="border-t border-[#E5E7EB] pt-4 text-center">
-          <p className="text-xs text-[#9CA3AF]">{t('trust.madeWithLove')}</p>
+          <p className="text-xs text-[#525E69]">{t('trust.madeWithLove')}</p>
           <nav aria-label={t('trust.footer')}  className="mt-3 flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
             {FOOTER_LINKS.map((l) => (
               <Link key={l.href} href={l.href} className="text-xs text-[#6B7280] hover:text-[#111827]">

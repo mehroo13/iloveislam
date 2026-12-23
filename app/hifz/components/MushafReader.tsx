@@ -2359,8 +2359,7 @@ function MushafReaderInner() {
           </select>
         </label>
         <p className="mt-2 text-xs leading-relaxed text-[#6B7280]">
-          Listen plays this reciter in the Mushaf reader, highlighting each word as it sounds — in the
-          reciter&apos;s own voice.
+          {t('deep.listen')}
         </p>
         {/* Tap-a-line translation layer (off by default): tapping a
             mushaf line shows its translation — and transliteration, when

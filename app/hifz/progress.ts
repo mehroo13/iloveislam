@@ -500,6 +500,7 @@ export function loadProgress(): HifzProgress {
 }
 
 let lastSavedProgress: string | null = null;
+export function discardPendingProgress() { lastSavedProgress=null; }
 let progressFlushInstalled = false;
 
 /** Flush the last saved progress on pagehide / background (v1.25):
@@ -510,7 +511,7 @@ let progressFlushInstalled = false;
 export function flushProgressOnHide(): boolean {
   try {
     if (typeof window === 'undefined' || lastSavedProgress === null) return false;
-    if (window.localStorage.getItem(HIFZ_PROGRESS_KEY) === lastSavedProgress) return false;
+    if (window.localStorage.getItem(HIFZ_PROGRESS_KEY) !== null) return false;
     return writeKey(HIFZ_PROGRESS_KEY, lastSavedProgress);
   } catch {
     return false;
@@ -521,6 +522,7 @@ function installProgressFlush(): void {
   if (progressFlushInstalled || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
   progressFlushInstalled = true;
   window.addEventListener('pagehide', flushProgressOnHide);
+  window.addEventListener('storage', e=>{if(!e.key || e.key===HIFZ_PROGRESS_KEY)discardPendingProgress()});
   if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') flushProgressOnHide();
   });
@@ -1140,7 +1142,7 @@ export const BACKUP_LOCAL_KEYS = [
   // goals screen's own store in step on restore).
   'ili_ai_feedback_v1', 'ili33_disputes', 'ili_planner_v1',
   'ili_saved_plan', 'ili_display_v1', 'ili_tafsir_study_v1',
-  'ili_profile_slot', 'ili_download_over_v1', 'ili_goals_v1',
+  'ili_profile_slot', 'ili_download_over_v1', 'ili_goals_v1', 'ili_lessons_v1',
 ] as const;
 const BACKUP_LOCAL_KEY_SET = new Set<string>(BACKUP_LOCAL_KEYS);
 
@@ -1352,9 +1354,9 @@ function normaliseBookmarksLocal(
 }
 
 /** Trigger a .json download of the export (client only; no-op on the server). */
-export function downloadProgressJson(filename: string, json: string): void {
+export function downloadProgressJson(filename: string, json: string): boolean {
   try {
-    if (typeof window === 'undefined' || typeof document === 'undefined') return;
+    if (typeof window === 'undefined' || typeof document === 'undefined') return false;
     const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -1363,9 +1365,11 @@ export function downloadProgressJson(filename: string, json: string): void {
     document.body.appendChild(a);
     a.click();
     a.remove();
-    URL.revokeObjectURL(url);
+    setTimeout(()=>URL.revokeObjectURL(url),30000);
+    return true;
   } catch {
     storageNotice = 'storage.downloadFail';
+    return false;
   }
 }
 

@@ -1304,7 +1304,7 @@ export default function TestClient() {
                       onClick={() => setQLines(LINE_PRESETS[l])}
                       className={`min-h-11 rounded-full px-4 py-2 text-sm font-semibold capitalize ${qLines === LINE_PRESETS[l] ? 'bg-[#102E26] text-white' : 'border border-[#E5E7EB] hover:border-[#15803D]'}`}
                     >
-                      {l === 'short' ? t('test.lengthShort') : l === 'medium' ? t('test.lengthMedium') : t('test.lengthLong')} ({LINE_PRESETS[l]} lines)
+                      {l === 'short' ? t('test.lengthShort') : l === 'medium' ? t('test.lengthMedium') : t('test.lengthLong')} ({t('common.linesN').replace('{n}',String(LINE_PRESETS[l]))})
                     </button>
                   ))}
                 </div>

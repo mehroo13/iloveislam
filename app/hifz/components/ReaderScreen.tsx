@@ -32,6 +32,8 @@
 // visible take shows no popup.
 
 'use client';
+import {V150} from '../lib/study150';
+import { bundledRecitations } from '../data/bundled-recitations';
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
@@ -100,6 +102,8 @@ import { migrateToIdb } from '../lib/store';
 import { audioDisplayKeys, readerWordKey } from '../lib/reader-words';
 import { splitWords, splitSpokenWords, type RefWord } from '../lib/alignment';
 import { tokenIndexOfSpoken } from '../lib/word-numbering';
+import { contiguousPassage } from '../lib/mic-page-crossing';
+import { hasGrade, reviewGreens } from '../lib/reader-review';
 import { MIN_READER_SESSION_MS, saveReaderSession, surahName } from '../lib/reader-sessions';
 import { newCoachSessionId } from '../lib/session-records';
 import { AdaptiveVad } from '../lib/vad';
@@ -131,6 +135,7 @@ import TafsirCompare from './TafsirCompare';
    652-line component into the home bundle for one string (v1.12). */
 const TAFSIR_KEY = 'ili_hifz_tafsir_v1';
 import { isFullModelCached, readEngineTierChoice } from '../lib/engine-tier';
+import { pageFocus148 } from '../lib/focus148';
 import { idleWarmDecision, scheduleIdleWarm } from '../lib/engine-idle-warm';
 import {
   tierLabel,
@@ -270,9 +275,9 @@ const DASHBOARD_INTENT_KEY = 'ili_dashboard_intent';
  *  passes the TOPMOST_PX line. Shared by the scroll tracker, the
  *  restore landing and the restore verification, so all three agree
  *  on what "topmost" means. */
-function topmostAyahIn(mainEl: HTMLElement): HTMLElement | null {
+function topmostAyahIn(mainEl: HTMLElement, anchors?: NodeListOf<Element>): HTMLElement | null {
   const top = mainEl.getBoundingClientRect().top;
-  const els = mainEl.querySelectorAll('[data-text-ayah], [data-translation-ayah]');
+  const els = anchors ?? mainEl.querySelectorAll('[data-text-ayah], [data-translation-ayah]');
   // v1.21: anchors are in document order with monotonic bottoms,
   // so binary search finds the same first element whose bottom
   // passes the line in O(log n) rect reads instead of O(range).
@@ -652,7 +657,10 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       // visible page slot with another edition's page.
       if (ed === editionRef.current) {
         pagesEditionRef.current = { ...pagesEditionRef.current, [n]: ed };
-        setPages((p) => ({ ...p, [n]: d }));
+        // A simultaneous tap and prefetch can resolve the same request.
+        // Keep refs current until React commits so mic rollover sees it too.
+        pagesRef.current = {...pagesRef.current,[n]:d};
+        setPages((p) => p[n] === d ? p : ({ ...p, [n]: d }));
       }
       return d;
     },
@@ -1026,6 +1034,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
    * pinch and double-tap change ONLY this scale — never a font size —
    * so line count, word positions and page boundaries cannot move. */
   const [mushafZoom, setMushafZoom] = useState(1);
+  const epoch148=useRef(0);
   const mushafZoomRef = useRef(1);
   mushafZoomRef.current = mushafZoom;
   const data = pages[page] ?? initial;
@@ -2330,11 +2339,12 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
    * secondary single-page reader does. The page itself is only
    * re-scaled (CSS zoom) — never re-laid-out. */
   const applyMushafZoom = useCallback(
-    (next: number, focalX?: number, focalY?: number) => {
+    (next: number, focalX?: number, focalY?: number, dx=0, dy=0) => {
       const clamped = clampUserZoom(next);
       const main = containerRef.current;
       const prev = mushafZoomRef.current;
-      if (Math.abs(clamped - prev) < 0.001) return;
+      if (Math.abs(clamped - prev) < 0.001 && !dx && !dy) return;
+      const ticket=++epoch148.current;
       let fx = 0;
       let fy = 0;
       let fromLeft = 0;
@@ -2347,6 +2357,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         fromLeft = scrollFromLeft(main, rtl);
         sy = main.scrollTop;
       }
+      const focus=main&&pageFocus148(main,fx,fy,dx,dy);
       mushafZoomRef.current = clamped;
       setMushafZoom(clamped);
       persistMushafZoom(clamped);
@@ -2358,6 +2369,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         // to the real scrollable range — no jumps, no lost edges.
         requestAnimationFrame(() => {
           requestAnimationFrame(() => {
+            if(ticket!==epoch148.current||containerRef.current!==main||focus?.())return;
             main.scrollLeft = scrollLeftFor(target.fromLeft, main, rtl);
             main.scrollTop = Math.min(
               Math.max(0, main.scrollHeight - main.clientHeight),
@@ -2407,7 +2419,9 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       applyMushafZoom(target);
       // After the zoom's own focal anchoring settles, land on
       // the page top, flush left (no side space).
+      const fitTicket=++epoch148.current;
       window.setTimeout(() => {
+        if(fitTicket!==epoch148.current||containerRef.current!==main)return;
         main.scrollTo({ top: 0, left: 0 });
       }, 90);
       return;
@@ -2416,7 +2430,9 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     applyMushafZoom(target);
     // After the zoom's own focal anchoring settles, align the
     // fitted page's separator with the top of the viewport.
+    const fitTicket=++epoch148.current;
     window.setTimeout(() => {
+      if(fitTicket!==epoch148.current||containerRef.current!==main)return;
       const section = main.querySelector<HTMLElement>(
         `[data-mushaf-page="${pageNo}"]`,
       );
@@ -2498,6 +2514,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     const onTouchStart = (e: TouchEvent) => {
       if (layoutModeRef.current !== 'text') return;
       if (e.touches.length === 2) {
+        epoch148.current++;
         pinch.active = true;
         pinch.d0 = dist(e.touches);
         pinch.z0 = mushafZoomRef.current;
@@ -2537,7 +2554,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         clearDirect();
         const z = pinch.pending;
         mushafZoomRef.current = pinch.z0;
-        applyMushafZoomRef.current(z, pinch.cx, pinch.cy);
+        applyMushafZoomRef.current(z,pinch.cx0,pinch.cy0,pinch.cx-pinch.cx0,pinch.cy-pinch.cy0);
       }
     };
     const onWheel = (e: WheelEvent) => {
@@ -2722,6 +2739,12 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
   const [mistakeMap, setMistakeMap] = useState<ReadonlyMap<string, ReaderMistake>>(new Map());
   // v1.30 smoothness: batch onWord setStates per animation frame, tail transcript.
   const wordBatchRef = useRef<{hl:Array<(p:ReadonlySet<string>)=>ReadonlySet<string>>;mk:Array<(p:ReadonlyMap<string,ReaderMistake>)=>ReadonlyMap<string,ReaderMistake>>;text:string|null;raf:number}>({hl:[],mk:[],text:null,raf:0});
+  const discardLiveBatch = useCallback(() => {
+    const b = wordBatchRef.current;
+    if (b.raf) cancelAnimationFrame(b.raf);
+    b.raf = 0; b.hl.length = 0; b.mk.length = 0; b.text = null;
+  }, []);
+  useEffect(() => discardLiveBatch, [discardLiveBatch]);
   const flushWordBatch = useCallback(()=>{
     const b=wordBatchRef.current; b.raf=0;
     if(b.hl.length){const fns=b.hl.splice(0); setHighlightedWords(prev=>fns.reduce((acc,fn)=>fn(acc),prev));}
@@ -2765,6 +2788,8 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     mistakes: number;
     peeks: number;
     wordMistakes: number;
+    reached: number;
+    unsure: number;
     /** v1.34: live result shown while second verification refines. */
     checking?: boolean;
   } | null>(null);
@@ -3097,6 +3122,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       expected: { surah: number; fromAyah: number; toAyah: number; ayahs: ExpectedAyah[] },
     ): StartSessionOptions => {
       const sessionFromAyah = sessionAyahs[0].ayah;
+      V150.begin(startAyah);const audioPrefs=readStudioPrefs();
       return {
       surah: expected.surah,
       fromAyah: sessionFromAyah,
@@ -3110,10 +3136,10 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       // onto the passage head can never become the anchor (H1).
       // With the truncated passage the floor ayah IS the passage head.
       startAyah,
-      coachMode: readStudioPrefs().mode,
+      positionGuard: true,
+      coachMode: audioPrefs.mode,
       helpKeys: studioHelpRef.current,
-      verifySecond: readStudioPrefs().verify,
-      positionGuard: readStudioPrefs().positionGuard,
+      verifySecond: audioPrefs.verify,
       onWord: (e: WordEvent) => {
         // Display key (TOKEN) for the span; `e.word` stays the REF
         // number everywhere else in this handler (word-numbering
@@ -3146,9 +3172,10 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
           const seen = micWordsRef.current;
           if (seen.has(key)) return;
           seen.set(key, e.display);
-          const text = [...seen.values()].slice(-6).join(' '); // v1.30 tail-6, no O(n2) join
-          // The recognised Arabic, in the console for debugging.
-          console.log('[reader-mic] recognised:', e.display);
+          const tail=micTailRef.current;
+          tail.push(e.display);
+          if(tail.length>6)tail.shift();
+          const text=tail.join(' ');
           queueWordBatch('text',text);
         } else if ((e.status === 'wrong' || e.status === 'missed' || e.status === 'extra') && detectMistakesRef.current) {
           // Narrowed to 'wrong' | 'missed' by the branch — captured
@@ -3157,6 +3184,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
           // Settings → Recitation → "Detect mistakes" off: this whole
           // branch is skipped — the word keeps whatever green it had
           // (follow-along only), no red flag, no mistake entry.
+          if (micWordsRef.current.delete(key)) queueWordBatch('text',(micTailRef.current=[...micWordsRef.current.values()].slice(-6)).join(' '));
           const mistakeType: 'wrong' | 'missed' | 'extra' = e.status;
           // The checker flagged this word — it was not said correctly,
           // so drop any green it had and paint it red (Phase 5). The
@@ -3247,7 +3275,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
             return next;
           });
           if (micWordsRef.current.delete(key)) {
-            const text = [...micWordsRef.current.values()].slice(-6).join(' ');
+            const text = (micTailRef.current=[...micWordsRef.current.values()].slice(-6)).join(' ');
             queueWordBatch('text',text);
           }
           if (latestLitKeyRef.current === key) latestLitKeyRef.current = null;
@@ -3256,12 +3284,18 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       },
       onLevel: (db: number) => {
         micLevelRef.current += 1;
-        if(!micWarnStartRef.current) micWarnStartRef.current=Date.now();
-        micLevelsRef.current.push(db); if(micLevelsRef.current.length>200) micLevelsRef.current.shift();
-        if(micLevelRef.current%50===0){
-          const w=audioWarningV2({now:Date.now(),startedAt:micWarnStartRef.current,lastSampleAt:Date.now(),levelsDb:micLevelsRef.current,floorDb:floorDbRef.current,recognized:micWordsRef.current.size>0});
-          const mw=micWarning({now:Date.now(),startedAt:micWarnStartRef.current,lastSampleAt:Date.now(),lastSpokeAt:Date.now(),peakDb:Math.max(...micLevelsRef.current),floorDb:floorDbRef.current,highCount:micLevelsRef.current.filter(x=>x>=-3).length,lostSince:0,prefs:readStudioPrefs(),hasIndex:true});
-          const code=w||mw;
+        const now=performance.now();
+        micSampleAtRef.current=now;
+        if(!micWarnStartRef.current)micWarnStartRef.current=micVoiceAtRef.current=now;
+        if(db>Math.max(-48,floorDbRef.current+8))micVoiceAtRef.current=now;
+        const levels=micLevelsRef.current;
+        levels.push(db);if(levels.length>200)levels.shift();
+        if(now-micWarnAtRef.current>=400){
+          micWarnAtRef.current=now;
+          const clock={now,startedAt:micWarnStartRef.current,lastSampleAt:micSampleAtRef.current,floorDb:floorDbRef.current};
+          const w=audioWarningV2({...clock,levelsDb:levels,recognized:micWordsRef.current.size>0});
+          const mw=micWarning({...clock,lastSpokeAt:micVoiceAtRef.current,peakDb:Math.max(...levels),highCount:levels.filter(x=>x>=-3).length,lostSince:0,prefs:audioPrefs,hasIndex:true});
+          const code=audioPrefs.noise?(w||mw):'';
           setMicWarningText(code==='clipping'?t('studio.clip'):code==='noise'?t('studio.noise'):code==='tooQuiet'?t('mic.warn.tooQuiet'):code==='interrupted'?t('mic.interrupted'):'');
         }
         // AdaptiveVad (lib/vad.ts) — the same display-only VAD the
@@ -3306,6 +3340,23 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
   const micLevelRef = useRef(0);
   const micTimerRef = useRef<number | null>(null);
   const micWatchdogRef = useRef<number | null>(null);
+  const micTailRef=useRef<string[]>([]);
+  const micSampleAtRef=useRef(0);
+  const micVoiceAtRef=useRef(0);
+  const micWarnAtRef=useRef(0);
+  useEffect(()=>{
+    if(micState!=='recording'||micPaused)return;
+    micSampleAtRef.current=performance.now();
+    const timer=window.setInterval(()=>{
+      if(micStateRef.current!=='recording'||sessionRef.current?.paused)return;
+      if(performance.now()-micSampleAtRef.current>2500){
+        setMicWarningText(t('mic.interrupted'));
+        micLevelsRef.current.length=0;
+        micWarnStartRef.current=0;
+      }
+    },500);
+    return ()=>window.clearInterval(timer);
+  },[micState,micPaused,t]);
 
   const setMic = useCallback((s: MicState) => {
     micStateRef.current = s;
@@ -3658,6 +3709,9 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       // the take recording from the worklet tap below.
       clearLiveMonitor();
       setMicPaused(false);
+      // An initial score reveals the page. Capture the test state before
+      // that render so refinement can still replace the checking score.
+      const hiddenTest = testTakeRef.current && hideVersesRef.current;
       let result: SessionResult | null = null;
       /** Id of the persisted take audio, when one is saved (Phase 2)
        * — rides on the saved session record below. */
@@ -3678,8 +3732,11 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
           // exists; second verification refines behind it and the
           // final result below replaces it. Refinement is
           // additive-only, so nothing shown correct is demoted.
-          onLiveResult: (live) => {
+          onLiveResult: (snapshot) => {
             if (!takeGuardRef.current.isCurrent(generation)) return;
+            discardLiveBatch();
+            const live = segmentResultsRef.current.length
+              ? mergeSessionResults([...segmentResultsRef.current, snapshot]) : snapshot;
             const liveMistakes = new Map<string, ReaderMistake>();
             for (const [k, m] of peekMapRef.current) liveMistakes.set(k, m);
             for (const w of live.words) {
@@ -3689,18 +3746,8 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
               }
             }
             setMistakeMap(liveMistakes);
-            // v1.34: final-review greens — words the result confirms
-            // correct light green even if live lighting lagged (blue
-            // tracking words were cleared without promotion). Result
-            // rendering only; grading unchanged, no speculative green.
-            if (!live.unclear) {
-              setHighlightedWords((prev) => {
-                const next = new Set(prev);
-                for (const w of live.words) if (w.status === 'correct') next.add(displayKeyForRef(w.surah, w.ayah, w.word));
-                return next.size === prev.size ? prev : next;
-              });
-            }
-            if (testTakeRef.current && hideVersesRef.current && live.micHeardAudio && live.durationMs >= MIN_READER_SESSION_MS) {
+            setHighlightedWords(reviewGreens(live, displayKeyForRef));
+            if (hiddenTest && hasGrade(live) && live.micHeardAudio && live.durationMs >= MIN_READER_SESSION_MS) {
               const wordMistakes = detectMistakesRef.current
                 ? live.words.filter((w) => w.status === 'wrong' || w.status === 'missed' || w.status === 'extra').length
                 : 0;
@@ -3711,6 +3758,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
                 mistakes: wordMistakes + peekCount,
                 peeks: peekCount,
                 wordMistakes,
+                reached: live.reachedCount, unsure: live.uncertainCount,
                 checking: true,
               });
             }
@@ -3721,6 +3769,8 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       } finally {
         if (stopAbortRef.current === stopAbort) stopAbortRef.current = null;
       }
+      if (!takeGuardRef.current.isCurrent(generation)) return;
+      discardLiveBatch();
       setStopStage(null);
       if (!result) setTestScore((prev) => (prev?.checking ? null : prev));
       // D-10 (v1.7): only the current take may clear the session
@@ -3791,11 +3841,8 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
           .filter((w) => w.status === 'correct' || w.status === 'self-corrected')
           .map((w) => w.display)
           .join(' ');
-        if (heard) {
-          setSpokenText(heard);
-          setInterimText('');
-          console.log('[reader-mic] transcript:', heard);
-        }
+        setSpokenText(hasGrade(result) ? heard : '');
+        setInterimText('');
         console.log('[reader-mic] result:', {
           correct: result.correctCount,
           reached: result.reachedCount,
@@ -3840,15 +3887,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
           }
         }
         setMistakeMap(finalMistakes);
-        // v1.34: promote final correct words to green for review
-        // (live lighting lags; blue tracking was cleared unpromoted).
-        if (!result.unclear) {
-          setHighlightedWords((prev) => {
-            const next = new Set(prev);
-            for (const w of result.words) if (w.status === 'correct') next.add(displayKeyForRef(w.surah, w.ayah, w.word));
-            return next.size === prev.size ? prev : next;
-          });
-        }
+        setHighlightedWords(reviewGreens(result, displayKeyForRef));
         setMistakeTooltip(null);
         // The saved log is the reader's archive too: fold this take's
         // word mistakes into it (peeks are not word mistakes and are
@@ -3921,7 +3960,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
               };
               setTakeAudio(recording);
               setTakeAudioNote(null);
-              const willSaveSession = result.micHeardAudio && result.durationMs >= MIN_READER_SESSION_MS;
+              const willSaveSession = hasGrade(result) && result.micHeardAudio && result.durationMs >= MIN_READER_SESSION_MS;
               if (firstSave && saveAudio === true && willSaveSession) {
                 const id = takeId;
                 const savedAudio = await saveSessionAudio(id, blob, {
@@ -3964,7 +4003,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       // D-04/D-10 (v1.7): only the first stop of the take saves —
       // the id is the take's own, so recordCoachSession dedupes a
       // repeat even if this guard is ever bypassed.
-      if (firstSave && result && micSessionMetaRef.current) {
+      if (firstSave && result && hasGrade(result) && micSessionMetaRef.current) {
         const meta = micSessionMetaRef.current;
         micSessionMetaRef.current = null;
         const mistakeWords = result.words
@@ -4014,6 +4053,8 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
           console.log('[reader-mic] session not saved: take too short or no audio heard');
         }
       }
+      if (!takeGuardRef.current.isCurrent(generation)) return;
+      if (result && !hasGrade(result)) setTestScore(null);
       // Phase 6 — test score: a take that started with the text
       // hidden and still has it hidden at stop is a memorisation
       // test. When it counts as a session (audio heard, ≥ 3 s),
@@ -4025,8 +4066,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       // cleared so a later stop cannot re-show the score.
       if (
         result &&
-        testTakeRef.current &&
-        hideVersesRef.current &&
+        hiddenTest && hasGrade(result) &&
         result.micHeardAudio &&
         result.durationMs >= MIN_READER_SESSION_MS
       ) {
@@ -4039,6 +4079,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         const accuracy = result.reachedCount > 0 ? (result.correctCount / result.reachedCount) * 100 : 0;
         setHideVerses(false);
         setTestScore({
+          reached: result.reachedCount, unsure: result.uncertainCount,
           accuracy: Math.round(accuracy),
           mistakes: wordMistakes + peekCount,
           peeks: peekCount,
@@ -4060,11 +4101,11 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       // words stay unlit (never falsely green or red), and the toast
       // says so plainly instead of leaving the user wondering why
       // nothing happened. A dead capture returns before this point.
-      const showUnclear = result && result.unclear && result.micHeardAudio;
+      const showUnclear = result && (result.interrupted || (result.unclear && result.micHeardAudio));
       if (showUnclear) {
         // One wording for the "could not follow" verdict, shared with
         // the coach (i18n `coach.unclear`, Phase 1).
-        setMicToast(t('coach.unclear'));
+        setMicToast(t(result?.interrupted?'mic.interrupted':'coach.unclear'));
       }
       // C2 (v1.7): the trailing setMic('idle') timer only fires when
       // no newer take has started since this stop — a stale timer
@@ -4276,7 +4317,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
           expected = rebuilt;
           startPos = pos;
         }
-        const sliced = startPos > 0 ? expected.ayahs.slice(startPos - 1) : expected.ayahs;
+        const sliced = contiguousPassage(expected.ayahs,startPos);
         // v1.37: cap applies to the extended passage.
         const sessionAyahs = capSessionAyahs(sliced);
         // v1.37 no-churn guard: a page-boundary rollover that cannot
@@ -4430,6 +4471,19 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     if (!start) return;
     const { surah: s, ayah: a } = start;
     if (s !== currentSegmentSurahRef.current) {
+      // A mixed page can start in the previous surah. Keep the chosen
+      // passage while it is visible. Allow moving back once it leaves
+      // the viewport, and keep all forward boundary transitions intact.
+      const activeSurah = currentSegmentSurahRef.current;
+      const reader = containerRef.current;
+      if (s < activeSurah && reader) {
+        const view = reader.getBoundingClientRect();
+        const anchors = reader.querySelectorAll('[data-verse-key^="' + activeSurah + ':"]');
+        for (const verse of Array.from(anchors)) {
+          const rect = verse.getBoundingClientRect();
+          if (rect.height > 0 && rect.bottom > view.top && rect.top < view.bottom) return;
+        }
+      }
       void restartTake('surah-boundary');
       return;
     }
@@ -4682,6 +4736,10 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       return;
     }
     micWordsRef.current = new Map();
+    micTailRef.current=[];
+    micLevelsRef.current=[];
+    micWarnStartRef.current=micVoiceAtRef.current=micWarnAtRef.current=0;
+    setMicWarningText('');
     // The ayah he is actually on (micStartAyah: visible jump target,
     // then the max-scroll tail surah, then the live topmost ayah;
     // Book mode: the page's first ayah, i.e. the passage head). The
@@ -4734,7 +4792,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
           Promise.all([basePage + 1, basePage + 2]
             .filter((n) => n >= 1 && n <= totalPages)
             .map((n) => fetchPage(n).catch(() => null))),
-          new Promise<null[]>((resolve) => setTimeout(() => resolve([]), 1200)),
+          new Promise<null[]>((resolve) => setTimeout(() => resolve([]), 240)),
         ]);
         const lists = fetched.filter(Boolean).map((d) => d!.verses);
         if (lists.length) {
@@ -4744,7 +4802,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
             data.verses,
             ...lists,
           ]);
-          if (ext && ext.ayahs.length > expected.ayahs.length) expected = ext;
+          if (ext && ext.ayahs.length >= expected.ayahs.length && ext.ayahs.some(a=>a.ayah===startAyah.ayah)) expected = ext;
         }
       } catch { /* loaded passage stands */ }
     }
@@ -4773,7 +4831,9 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       expected = rebuilt;
       startPos = pos;
     }
-    const slicedAyahs = startPos > 0 ? expected.ayahs.slice(startPos - 1) : expected.ayahs;
+    // The page history may contain remote jumps within one surah.
+    // Do not treat an unread gap as a sequence of omitted words.
+    const slicedAyahs = contiguousPassage(expected.ayahs,startPos);
     const sessionAyahs = capSessionAyahs(slicedAyahs);
     const sessionFromAyah = sessionAyahs[0].ayah;
     // TOKEN lists for this take's ayahs (see sessionExpectedTokensRef):
@@ -4801,6 +4861,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     }));
     setSpokenText('');
     setInterimText('');
+    discardLiveBatch();
     setHighlightedWords(new Set());
     setMistakeMap(new Map());
     mistakeSoundKeysRef.current.clear();
@@ -5031,8 +5092,8 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       return;
     }
     if (micStateRef.current === 'loading' || micStateRef.current === 'processing') return;
-    void startMic();
-  }, [startMic, stopMic]);
+    V150.start(containerRef.current,startMic,jumpSurahRef.current,lastRestoreRef.current);
+  }, [startMic,stopMic,t]);
 
   // C4/C10 (v1.7): Back during a live take stops the take first —
   // the mic back handler runs before the reader's layer unwind in
@@ -5117,6 +5178,9 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       micPauseStartRef.current = 0;
     }
     await session.resume();
+    micWarnStartRef.current=0;
+    micLevelsRef.current.length=0;
+    setMicWarningText('');
     setMicPaused(false);
   }, [micPaused]);
 
@@ -5302,7 +5366,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     try{ if('mediaSession' in navigator){ navigator.mediaSession.metadata=new MediaMetadata({title:'Quran',artist:'I Love Islam'}); navigator.mediaSession.setActionHandler('play',()=>{void playAudioRef.current?.play().then(()=>setPlay('playing')).catch(()=>{});}); navigator.mediaSession.setActionHandler('pause',()=>{playAudioRef.current?.pause(); setPlay('paused');}); navigator.mediaSession.setActionHandler('stop',()=>stopPlayback()); navigator.mediaSession.setActionHandler('nexttrack',()=>playNextRef.current()); navigator.mediaSession.setActionHandler('seekforward',()=>{const a=playAudioRef.current; if(a)a.currentTime+=10;}); navigator.mediaSession.setActionHandler('seekbackward',()=>{const a=playAudioRef.current; if(a)a.currentTime=Math.max(0,a.currentTime-10);}); } }catch{}
     playingWordKeyRef.current = null;
     setPlayingWordKey(null);
-    audio.src = `${AUDIO_BASE}${item.url}`;
+    audio.src = item.url.startsWith('/offline-audio/7/') ? item.url : `${AUDIO_BASE}${item.url}`;
     // Listen play speed (Settings → Listening): the picked speed,
     // applied to every clip as it loads.
     try {
@@ -5422,11 +5486,12 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     // listening used to stop dead at the page boundary. Words are
     // fetched so segKeys/highlight stay exact for ayahs beyond
     // the displayed page too.
-    const res = await fetch(
+    const local = Number(reciterId) === 7 ? bundledRecitations[filterSurah] : undefined;
+    const res = local ? null : await fetch(
       `/api/quran/verses/by_chapter/${filterSurah}?fields=text_uthmani&words=true&word_fields=text_uthmani,position,char_type_name&audio=${reciterId}&per_page=all`,
     );
-    if (!res.ok) throw new Error(`by_chapter ${filterSurah}: ${res.status}`);
-    const d = (await res.json()) as {
+    if (res && !res.ok) throw new Error(`by_chapter ${filterSurah}: ${res.status}`);
+    const d = (local ?? await res!.json()) as {
       verses?: {
         verse_key: string;
         text_uthmani?: string;
@@ -5731,7 +5796,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       latestLitKeyRef.current = null;
       setPlayingWordKey(null);
       wordStopRef.current = { endMs };
-      audio.src = `${AUDIO_BASE}${item.url}`;
+      audio.src = item.url.startsWith('/offline-audio/7/') ? item.url : `${AUDIO_BASE}${item.url}`;
       try {
         audio.playbackRate = playSpeedRef.current;
       } catch {
@@ -5934,7 +5999,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         playCurrentRef.current = item;
         playingWordKeyRef.current = null;
         setPlayingWordKey(null);
-        audio.src = `${AUDIO_BASE}${item.url}`;
+        audio.src = item.url.startsWith('/offline-audio/7/') ? item.url : `${AUDIO_BASE}${item.url}`;
         return;
       }
       playNextRef.current();
@@ -6021,6 +6086,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
    *  same page. Saved progress and mistake history are untouched. */
   const resetMicMarkers = useCallback(() => {
     if (isLiveMicState(micStateRef.current)) return;
+    discardLiveBatch();
     setHighlightedWords(new Set());
     setMistakeMap(new Map());
     setMistakeTooltip(null);
@@ -6066,6 +6132,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       return;
     }
     if (micStateRef.current === 'recording') void stopMic('user');
+    discardLiveBatch();
     setHighlightedWords(new Set()); // the new page starts unhighlighted
     setMistakeMap(new Map()); // and with no red words
     setMistakeTooltip(null);
@@ -6606,6 +6673,32 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     const mainEl = containerRef.current;
     if (!mainEl) return;
     let rafId = 0;
+    // Only cache membership. Read positions live after zoom and resizing.
+    // Discard lists on append, prepend or any recycled verse element.
+    let anchors: NodeListOf<Element> | undefined;
+    const anchorSelector = '[data-text-ayah], [data-translation-ayah]';
+    const touchesAnchor = (node:Node) => node instanceof Element &&
+      (node.matches(anchorSelector) || !!node.querySelector(anchorSelector));
+    const invalidateAnchors = (records:MutationRecord[]) => {
+      if (!anchors) return;
+      for (const record of records) {
+        if (record.type === 'attributes' ||
+            Array.from(record.addedNodes).some(touchesAnchor) ||
+            Array.from(record.removedNodes).some(touchesAnchor)) {
+          anchors = undefined;
+          return;
+        }
+      }
+    };
+    const observer = typeof MutationObserver === 'undefined' ? null :
+      new MutationObserver(invalidateAnchors);
+    observer?.observe(mainEl, {subtree:true, childList:true, attributes:true,
+      attributeFilter:['data-text-ayah','data-translation-ayah']});
+    const visibleAnchors = () => {
+      if (!observer) return undefined;
+      invalidateAnchors(observer.takeRecords());
+      return anchors ??= mainEl.querySelectorAll('[data-text-ayah], [data-translation-ayah]');
+    };
     let scheduled = false;
     const extend = (target: number) => {
       if (textExtendingRef.current) return;
@@ -6655,7 +6748,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
          * ayah now, with its document offset. The compensation
          * measures how far this element moved, so only height
          * added above the viewport is compensated for. */
-        const anchorEl = topmostAyahIn(mainEl);
+        const anchorEl = topmostAyahIn(mainEl, visibleAnchors());
         prependAnchorRef.current =
           anchorEl && typeof anchorEl.dataset.verseKey === 'string'
             ? {
@@ -6686,7 +6779,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       scheduled = false;
       const range = textRangeRef.current;
       if (!range) return;
-      const topmost = topmostAyahIn(mainEl);
+      const topmost = topmostAyahIn(mainEl, visibleAnchors());
       if (topmost) {
         const ds = topmost.dataset;
         const cur = {
@@ -6791,7 +6884,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       const prevCheckTop = lastCheckScrollTopRef.current;
       if (prevCheckTop !== null && Math.abs(mainEl.scrollTop - prevCheckTop) > 24) {
         const dir = mainEl.scrollTop > prevCheckTop ? 1 : -1;
-        if (dir !== scrollDirRef.current) {
+        if (dir !== scrollDirRef.current && Math.abs(mainEl.scrollTop-prevCheckTop)>32) {
           scrollDirRef.current = dir as 1 | -1;
           setScrollDir(dir as 1 | -1);
         }
@@ -6877,6 +6970,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     document.addEventListener('keydown', onKeyScroll);
     check();
     return () => {
+      observer?.disconnect();
       mainEl.removeEventListener('scroll', onScroll);
       mainEl.removeEventListener('wheel', markUserScroll);
       mainEl.removeEventListener('touchstart', onTouchStart);
@@ -7008,6 +7102,25 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
      * appending below) re-runs this effect with the same delta —
      * the watcher already owns the write, so do not re-arm it. */
     if (pendingCompensationRef.current) return;
+    // Chromium applies scrollTo synchronously in a layout effect. Waiting
+    // for touchend here lets an entire newly prepended page flash into
+    // view. Read back now so normal finger movement in the next frame
+    // cannot be mistaken for a failed write and apply the delta twice.
+    // Keep the deferred path on WebKit, which can drop mid-touch writes.
+    if (/\b(?:HeadlessChrome|Chrome|Chromium)\//.test(navigator.userAgent)) {
+      const start = mainEl.scrollTop;
+      const goal = Math.min(start + delta, mainEl.scrollHeight - mainEl.clientHeight);
+      mainEl.scrollTo({ top: goal, behavior: 'instant' });
+      const actual = mainEl.scrollTop;
+      const remaining = goal - actual;
+      if (remaining <= 1) {
+        clearPrependState();
+        return;
+      }
+      pendingCompensationRef.current = { delta: remaining, waitsLeft: 30, writesLeft: 3 };
+      scheduleCompensationAttempt();
+      return;
+    }
     pendingCompensationRef.current = { delta, waitsLeft: 30, writesLeft: 3 };
     if (isCompensationSettled()) attemptCompensationWrite();
     else scheduleCompensationAttempt();
@@ -7202,7 +7315,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         <span className="flex items-center gap-2">
           <button
             type="button"
-            data-testid="reader-prev-page"
+            aria-label={t('reader.prevPage')} data-testid="reader-prev-page"
             disabled={page <= 1}
             onClick={() => jumpToPage(page - 1)}
             className="hit-48 flex h-8 items-center justify-center rounded-full border border-[#D1D5DB] bg-white px-2.5 text-[13px] font-semibold shadow-sm disabled:opacity-40"
@@ -7212,7 +7325,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
           </button>
           <button
             type="button"
-            data-testid="reader-next-page"
+            aria-label={t('reader.nextPage')} data-testid="reader-next-page"
             disabled={page >= totalPages}
             onClick={() => jumpToPage(page + 1)}
             className="hit-48 flex h-8 items-center justify-center rounded-full border border-[#D1D5DB] bg-white px-2.5 text-[13px] font-semibold shadow-sm disabled:opacity-40"
@@ -7313,7 +7426,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
               className="hit-48 flex h-8 items-center justify-center rounded-full border border-[#D1D5DB] bg-white px-2.5 text-[13px] font-bold shadow-sm"
               style={{ color: INK }}
             >
-              {t('mpv.fitPage')}
+              {t('deep.fit')}
             </button>
             <button
               type="button"
@@ -7468,13 +7581,13 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
             type="button"
             aria-label={t('rb.list.juzSurahLists')}
             onClick={() => setOpenModal('sheet')}
-            className="min-w-0 flex-1 text-left"
+            className="min-w-0 flex-1 text-start"
           >
             <p className="truncate text-[15px] font-semibold leading-tight" style={{ color: INK }}>
               {pillMeta.surahName}
             </p>
             <p className="truncate text-[12px] leading-tight" style={{ color: MUTED }}>
-              Page {pillMeta.page} | Juz {pillMeta.juz} | Hizb {pillMeta.hizb}
+              {t('sheet.kindPage')} <bdi>{pillMeta.page}</bdi> · {t('shared.juz')} <bdi>{pillMeta.juz}</bdi> · {t('sheet.kindHizb')} <bdi>{pillMeta.hizb}</bdi>
             </p>
           </button>
           <button
@@ -7722,7 +7835,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
                         >
                           <span className="h-px flex-1 bg-[#D8D8D2]" />
                           <span className="text-[12px] font-semibold" style={{ color: MUTED }}>
-                            Page {pg.page}
+                            {t('chapter.pageN').replace('{n}',String(pg.page))}
                           </span>
                           <span className="h-px flex-1 bg-[#D8D8D2]" />
                         </div>
@@ -7733,6 +7846,9 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
                             style={{
                               width: mushafSpec.designWidth,
                               height: mushafFrameHeight(mushafSpec),
+                              // Same aspect box as the placeholder below
+                              // (explicit height above stays authoritative).
+                              aspectRatio: `${mushafSpec.designWidth} / ${mushafFrameHeight(mushafSpec)}`,
                               flexShrink: 0,
                               zoom: String(mushafScale),
                             } as React.CSSProperties}
@@ -7834,7 +7950,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
               className="ili-page-turn relative flex flex-col items-start"
               style={{
                 width: mushafVisualWidth,
-                marginLeft: mushafBox.offsetX,
+                marginInlineStart: mushafBox.offsetX,
                 /* v1.23: when the fitted page is shorter than
                    <main> (fullscreen / tall phone, width-limited),
                    auto block margins centre it — the leftover
@@ -7929,7 +8045,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
             type="button"
             aria-label={
               mistakeCount > 0
-                ? `${mistakeCount} mistake${mistakeCount === 1 ? '' : 's'} this session`
+                ? `${mistakeCount} ${t('rb.common.mistakes')}`
                 : t('mistakes.recent')
             }
             data-testid="mistakes-button"
@@ -7943,7 +8059,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
               color: mistakeCount > 0 ? 'var(--reader-danger)' : INK,
             }}
           >
-            {mistakeCount > 0 ? (<><span className="ili-count">{mistakeCount}</span><span className="ili-err-label">Mistake{mistakeCount === 1 ? '' : 's'}</span></>) : (<span className="ili-err-label">Mistakes</span>)}
+            {mistakeCount > 0 ? (<><span className="ili-count">{mistakeCount}</span><span className="ili-err-label">{t('rb.common.mistakes')}</span></>) : (<span className="ili-err-label">{t('rb.common.mistakes')}</span>)}
           </button>
           <button
             type="button"
@@ -8003,7 +8119,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
                   ? t('reader.loadingModelShort')
                   : micState === 'processing'
                     ? t('reader.processingShort')
-                    : 'Recite'
+                    : t('common.recite')
             }
             aria-pressed={micState === 'recording'}
             data-mic-state={micState}
@@ -8065,7 +8181,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
                     only — it never stops the take. */}
                 <SileroVadIndicator state={silero.uiState} pauseCount={silero.pauseCount} />
                 <StudioBar active paused={micPaused} result={lastTakeResult}
-                  currentKey={lastLockedAyahRef.current ? `${lastLockedAyahRef.current.surah}:${lastLockedAyahRef.current.ayah}` : undefined}
+                  currentKey={V150.cursor(latestLitKeyRef.current).k} readerHint150={(level,show)=>void V150.hint(latestLitKeyRef.current,level,studioHelpRef.current,show,t)}
                   hintPos={latestLitKeyRef.current ? Math.max(0,Number(latestLitKeyRef.current.split(':')[2]||1)-1) : 0}
                   onHint={(level)=>{ const k=latestLitKeyRef.current; if(k){const [ss,aa,ww]=k.split(':').map(Number); for(let d=0;d<(level>=5?20:level===4?3:1);d++) studioHelpRef.current.add(`${ss}:${aa}:${ww+1+d}`);} return ''; }}
                   warning={micWarningText}
@@ -8371,15 +8487,17 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
             <p data-testid="test-score-accuracy" className="pt-2 text-[30px] font-bold leading-tight" style={{ color: INK }}>
               {t('test.accuracy')}: {testScore.accuracy}%
             </p>
+            <p className="pt-1 text-sm" data-testid="mic-coverage" style={{color:INK}}>
+              {t('mic.covered')} {testScore.reached} · {t('mic.toReview')} {testScore.unsure}
+            </p>
             <p data-testid="test-score-mistakes" className="pt-1 text-[16px] font-semibold" style={{ color: testScore.mistakes > 0 ? '#DC2626' : '#15803D' }}>
-              {testScore.mistakes === 0
+              {testScore.mistakes === 0 && !testScore.checking && testScore.unsure===0 && testScore.reached>0
                 ? t('test.noMistakesWellDone')
                 : `${testScore.mistakes} ${testScore.mistakes === 1 ? t('test.mistake') : t('test.mistakes')}`}
             </p>
             {testScore.peeks > 0 && (
               <p className="pt-1 text-[13px] leading-snug" style={{ color: MUTED }}>
-                Including {testScore.peeks} peek{testScore.peeks === 1 ? '' : 's'} — you looked at the text{' '}
-                {testScore.peeks === 1 ? 'once' : `${testScore.peeks} times`}.
+                {t('deep.peeks').replace('{n}', String(testScore.peeks))}
               </p>
             )}
             {/* Replay the take (Phase 2): the saved WAV with Regions

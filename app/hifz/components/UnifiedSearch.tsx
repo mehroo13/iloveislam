@@ -1017,7 +1017,7 @@ export default function UnifiedSearch({
               <span className="flex items-center gap-2 text-sm">
                 <span className={`rounded-md border ${rowBorder} px-2 py-0.5 text-xs font-bold ${ink}`}>{r.verse_key}</span>
                 <span className={`font-bold ${ink}`}>{surah ? surah.name : t('search.surahLabel').replace('{name}', String(r.surah))}</span>
-                <span className={`ml-auto text-xs ${muted}`}>Page {r.page}</span>
+                <span className={`ml-auto text-xs ${muted}`}>{t('chapter.pageN').replace('{n}',String(r.page))}</span>
               </span>
               {r.text && (
                 <span dir="rtl" lang="ar" translate="no" className={`font-quran mt-3 block text-right text-2xl leading-loose ${ink}`}>

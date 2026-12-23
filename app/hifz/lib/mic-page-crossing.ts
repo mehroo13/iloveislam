@@ -21,7 +21,9 @@
 
 export interface CrossingVerse {
   verse_key: string;
-  words: { char_type_name?: string; text_uthmani?: string }[];
+  text_uthmani?: string;
+  readerReference?: string;
+  words: { position?: number; char_type_name?: string; text_uthmani?: string }[];
 }
 
 export interface CrossingAyah {
@@ -42,10 +44,12 @@ export interface CrossingPassage {
  *  ornaments (char_type 'end') are not spoken words. */
 export function pageExpected(verses: CrossingVerse[]): CrossingPassage | null {
   const bySurah = new Map<number, { ayah: number; text: string }[]>();
-  for (const v of verses) {
+  for (const v of mergeFragments(verses)) {
     const [s, a] = v.verse_key.split(':').map(Number);
     if (!Number.isFinite(s) || !Number.isFinite(a)) continue;
-    const text = v.words
+    // A regrouped fragment can start well after word one. The model
+    // always addresses the original, complete ayah.
+    const text = v.readerReference?.trim() || v.words
       .filter((w) => w.char_type_name !== 'end')
       .map((w) => w.text_uthmani ?? '')
       .join(' ')
@@ -66,22 +70,29 @@ export function pageExpected(verses: CrossingVerse[]): CrossingPassage | null {
   };
 }
 
-/** Merge verse lists (loaded pages + fetched next pages) into one
- *  surah passage extending beyond the page end toward the surah
- *  end, deduped by verse_key and in ayah order. A split ayah that
- *  appears on two pages keeps the LAST list's copy (callers pass
- *  fuller lists later); word keys stay surah:ayah:word either way. */
+// Use original word positions for old cached pages without full text.
+// Keep the legacy last-copy rule only if no positions were supplied.
+function mergeFragments(verses: CrossingVerse[]): CrossingVerse[] {
+  const byKey = new Map<string,CrossingVerse>();
+  for (const v of verses) {
+    const old = byKey.get(v.verse_key);
+    if (!old || v.readerReference?.trim()) { byKey.set(v.verse_key, v); continue; }
+    if (old === v || old.readerReference?.trim()) continue;
+    const words = [...old.words,...v.words].filter(w=>w.char_type_name!=='end');
+    if (!words.every(w=>Number.isInteger(w.position) && w.position!>0)) {
+      byKey.set(v.verse_key,v); continue;
+    }
+    const raw = new Map(words.map(w=>[w.position!, w]));
+    byKey.set(v.verse_key,{...v,words:[...raw.values()].sort((a,b)=>a.position!-b.position!)});
+  }
+  return [...byKey.values()];
+}
+
 export function extendedExpected(
   surah: number,
   lists: CrossingVerse[][],
 ): CrossingPassage | null {
-  const byKey = new Map<string, CrossingVerse>();
-  for (const list of lists) {
-    for (const v of list) {
-      if (v.verse_key.startsWith(`${surah}:`)) byKey.set(v.verse_key, v);
-    }
-  }
-  const verses = [...byKey.values()].sort(
+  const verses = lists.flat().filter(v=>v.verse_key.startsWith(surah+':')).sort(
     (a, b) => Number(a.verse_key.split(':')[1]) - Number(b.verse_key.split(':')[1]),
   );
   return verses.length ? pageExpected(verses) : null;
@@ -191,4 +202,14 @@ export function filterHighlightsForPage(
     if (cut > 0 && verseKeys.has(k.slice(0, cut))) filtered.add(k);
   }
   return filtered;
+}
+
+/** One ayah of context only when adjacent. Stop at the first hole in cached pages. */
+export function contiguousPassage<T extends {surah:number;ayah:number}>(list:T[], start:number):T[] {
+  if (!list[start]) return [];
+  const adjacent=(a:T,b:T)=>a.surah===b.surah && a.ayah+1===b.ayah;
+  const from = start>0 && adjacent(list[start-1],list[start]) ? start-1 : start;
+  let end=start+1;
+  while(end<list.length && adjacent(list[end-1],list[end]))end++;
+  return list.slice(from,end);
 }

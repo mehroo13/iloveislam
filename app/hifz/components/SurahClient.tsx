@@ -6,6 +6,8 @@
 // recite entry here navigates there; no inline coach is mounted on this
 // page (the old green inline coach was deleted 2026-11-30).
 'use client';
+import {Study151} from '../lib/study151';
+
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
@@ -512,7 +514,7 @@ export default function SurahClient({
     const cached = wbwCacheRef.current.get(key);
     if (cached) return cached;
     try {
-      const res = await fetch(`${API}/verses/by_key/${key}?fields=text_indopak&words=true`);
+      const res = await Study151.offlineWords(`${API}/verses/by_key/${key}?fields=text_indopak&words=true`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       const raw = (data?.verse?.words ?? []) as Record<string, unknown>[];
@@ -1133,9 +1135,7 @@ export default function SurahClient({
       </nav>
       {memoriseMode && (
         <p className="mt-3 rounded-xl border border-[#FFB800]/60 bg-[#FFFBF2] px-4 py-2.5 text-sm text-[#5b6b62]">
-          Ayahs are hidden — recite from memory. Revealing a word or an ayah is recorded as
-          help needed: it resets that ayah&apos;s correct streak and adds it to your revision
-          queue. The coach checks your recitation word by word.
+          {t('deep.hidden')}
         </p>
       )}
       {memoriseMode && (

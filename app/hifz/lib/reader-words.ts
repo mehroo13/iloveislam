@@ -321,7 +321,9 @@ export function verseDisplayWords(
         isEnd: false,
         verseKey: verse.verse_key,
         position: w.position,
-        tokenSeed: tokenIndexForRawPosition(verse.text_uthmani, w.position) ?? undefined,
+        tokenSeed: w.position === verse.words[0]?.position && w.position > 1
+          ? (verse.readerFirstToken ?? tokenIndexForRawPosition(verse.text_uthmani,w.position) ?? undefined)
+          : undefined,
       })),
     new Map(),
     indopak ? cleanMushafIndopak : cleanMushafUthmani,

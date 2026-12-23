@@ -5,6 +5,7 @@
 // are now in the page, below the form.
 'use client';
 
+import { useT } from '../hifz/lib/i18n';
 import { useState } from 'react';
 import TrustShell from '../components/TrustShell';
 
@@ -22,6 +23,8 @@ const INPUT =
   'w-full rounded-xl border border-[#E5E7EB] bg-[#F8F8F8] px-4 py-3 text-sm text-[#111827] focus:outline-none focus:ring-2 focus:ring-[#15803D]/30';
 
 export default function Contact() {
+  const t=useT();
+  const topics=t('deep.topics').split('/');
   const [form, setForm] = useState({ name: '', email: '', subject: '', message: '' });
   const [status, setStatus] = useState<'idle' | 'sending' | 'sent' | 'error'>('idle');
 
@@ -55,11 +58,11 @@ export default function Contact() {
   return (
     <TrustShell title="Contact Us">
       <div className="space-y-4">
-        <p className="text-center text-xs text-[#6B7280]">We reply within 48 hours inshaAllah</p>
+        <p className="text-center text-xs text-[#6B7280]">{t('deep.reply')}</p>
         {/* Audit m9: the only published address lived in the Terms.
             Show it here too — the form is not the only way to reach us. */}
         <p className="text-center text-sm text-[#6B7280]">
-          Prefer email? Write to us at{' '}
+          {t('deep.email')}{' '}
           <a href="mailto:contact@iloveislam.life" className="font-semibold text-[#15803D] underline">
             contact@iloveislam.life
           </a>
@@ -69,36 +72,36 @@ export default function Contact() {
         <div className="rounded-[12px] border border-[#E5E7EB] bg-white p-6 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
           {status === 'sent' ? (
             <div className="py-12 text-center">
-              <p className="text-lg font-bold">JazakAllah Khair!</p>
-              <p className="mt-2 text-sm text-[#6B7280]">We&apos;ll reply within 48 hours inshaAllah.</p>
+              <p role="status" className="text-lg font-bold">JazakAllah Khair!</p>
+              <p className="mt-2 text-sm text-[#6B7280]">{t('deep.reply')}</p>
               <button
                 type="button"
                 onClick={() => setStatus('idle')}
                 className="mt-4 rounded-full bg-[#102E26] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#15803D]"
               >
-                Send Another Message
+                {t('deep.another')}
               </button>
             </div>
           ) : (
             <form onSubmit={handleSubmit} className="space-y-4">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1.5 block text-xs font-medium text-[#6B7280]">Your Name *</label>
+                  <label htmlFor="support-name" className="mb-1.5 block text-xs font-medium text-[#475569]">{t('deep.name')} *</label>
                   <input
                     type="text"
                     required
-                    value={form.name}
+                    id="support-name" value={form.name}
                     onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
                     placeholder="Ahmed / Fatima..."
                     className={INPUT}
                   />
                 </div>
                 <div>
-                  <label className="mb-1.5 block text-xs font-medium text-[#6B7280]">Your Email *</label>
+                  <label htmlFor="support-email" className="mb-1.5 block text-xs font-medium text-[#475569]">{t('deep.email')} *</label>
                   <input
-                    type="email"
+                    type="email" dir="ltr"
                     required
-                    value={form.email}
+                    id="support-email" value={form.email}
                     onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
                     placeholder="your@email.com"
                     className={INPUT}
@@ -107,36 +110,36 @@ export default function Contact() {
               </div>
 
               <div>
-                <label className="mb-1.5 block text-xs font-medium text-[#6B7280]">Subject</label>
+                <label htmlFor="support-subject" className="mb-1.5 block text-xs font-medium text-[#475569]">{t('deep.subject')}</label>
                 <select
-                  value={form.subject}
+                  id="support-subject" value={form.subject}
                   onChange={(e) => setForm((f) => ({ ...f, subject: e.target.value }))}
                   className={INPUT}
                 >
-                  <option value="">Select a subject...</option>
-                  {SUBJECTS.map((s) => (
+                  <option value="">{t('deep.subject')}</option>
+                  {SUBJECTS.map((s,i) => (
                     <option key={s} value={s}>
-                      {s}
+                      {topics[i]}
                     </option>
                   ))}
                 </select>
               </div>
 
               <div>
-                <label className="mb-1.5 block text-xs font-medium text-[#6B7280]">Message *</label>
+                <label htmlFor="support-message" className="mb-1.5 block text-xs font-medium text-[#475569]">{t('deep.message')} *</label>
                 <textarea
                   required
-                  value={form.message}
+                  id="support-message" value={form.message}
                   onChange={(e) => setForm((f) => ({ ...f, message: e.target.value }))}
-                  placeholder="Write your message here..."
+                  placeholder={t('deep.message')}
                   rows={5}
                   className={`${INPUT} resize-none`}
                 />
               </div>
 
               {status === 'error' && (
-                <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-600">
-                  Something went wrong. Please try again or email us at{' '}
+                <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-600">
+                  {t('ssm.retry')} · {t('deep.email')}{' '}
                   <a href="mailto:contact@iloveislam.life" className="underline">
                     contact@iloveislam.life
                   </a>
@@ -148,16 +151,20 @@ export default function Contact() {
                 disabled={status === 'sending'}
                 className="w-full rounded-full bg-[#102E26] py-3.5 text-sm font-semibold text-white transition hover:bg-[#15803D] disabled:opacity-60"
               >
-                {status === 'sending' ? 'Sending...' : 'Send Message'}
+                {status === 'sending' ? t('common.loading') : t('deep.send')}
               </button>
 
-              <p className="text-center text-xs text-[#9CA3AF]">Your email is never shown publicly.</p>
+              <p className="text-center text-xs text-[#525E69]">{t('deep.private')}</p>
             </form>
           )}
         </div>
 
+        <p className="rounded-xl bg-white p-5 text-sm leading-relaxed">{t('deep.bug')}</p>
+
+        {/* Website SEO/help prose (v2.0 app declutter dropped it;
+            the public contact page keeps it, marked lang=en). */}
         {/* How can we help — moved in from the old layout. */}
-        <div className="rounded-[12px] border border-[#E5E7EB] bg-white p-6 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
+        <div lang="en" dir="ltr" className="rounded-[12px] border border-[#E5E7EB] bg-white p-6 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
           <h2 className="text-lg font-bold">How Can We Help You?</h2>
           <p className="mt-2 text-sm leading-relaxed text-[#6B7280]">
             We welcome all feedback, questions, and suggestions from our community. Whether you have found a bug in
@@ -172,7 +179,7 @@ export default function Contact() {
           </p>
         </div>
 
-        <div className="rounded-[12px] border border-[#E5E7EB] bg-white p-6 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
+        <div lang="en" dir="ltr" className="rounded-[12px] border border-[#E5E7EB] bg-white p-6 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
           <h3 className="text-base font-bold">Common Reasons to Contact Us</h3>
           <div className="mt-3 space-y-2 text-sm leading-relaxed text-[#6B7280]">
             <p>
@@ -196,9 +203,7 @@ export default function Contact() {
           </div>
         </div>
 
-        <div className="rounded-[12px] border border-[#E5E7EB] bg-white p-6 text-center shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
-          <p className="font-quran text-xl text-[#111827]">بسم الله الرحمن الرحيم</p>
-        </div>
+        <p lang="ar" dir="rtl" className="font-quran text-center text-xl">بسم الله الرحمن الرحيم</p>
       </div>
     </TrustShell>
   );

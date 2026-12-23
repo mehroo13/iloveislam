@@ -1,6 +1,7 @@
 // app/hifz/[slug]/[ref]/page.tsx — per-ayah page (spec §4.3).
 // [ref] is SURAH-AYAH, e.g. 67-1; the page shows the canonical key 67:1.
 // All 114 surahs have ayah pages (Phase 2, full Quran — 6,236 ayahs).
+import { T } from '../../components/LocalizedText';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
@@ -130,13 +131,13 @@ export default async function AyahPage({
       <BackToReader href={`/hifz/${surah.slug}`} />
       <header className="mt-4 rounded-2xl bg-[#102E26] px-5 py-8 text-center text-white shadow-sm sm:px-8">
         <p className="text-xs font-bold uppercase tracking-[0.15em] text-[#FFB800]">
-          Surah {surah.name} · {key}
+          <T k="common.surah"/> <bdi>{surah.name}</bdi> · <bdi dir="ltr">{key}</bdi>
         </p>
         <h1 className="mt-2 text-2xl font-bold tracking-tight sm:text-3xl">
-          Surah {surah.name} Ayah {parsed.ayah}
+          <T k="common.surah"/> <bdi>{surah.name}</bdi> <T k="common.ayahCap"/> {parsed.ayah}
         </h1>
         <p className="mt-1 text-sm text-white/70">
-          {surah.meaning} · {surah.revelation} · Juz {surah.juz}
+          <bdi lang="en">{surah.meaning}</bdi> · <T k={surah.revelation==='Makki'?'surah.makki':'surah.madani'}/> · <T k="shared.juz"/> {surah.juz}
           {surah.juzEnd && surah.juzEnd !== surah.juz ? `–${surah.juzEnd}` : ''}
         </p>
       </header>
@@ -155,28 +156,28 @@ export default async function AyahPage({
       </div>
 
       <section aria-labelledby="more-heading" className="mt-10 rounded-2xl border border-[#E5E7EB] bg-white p-5 shadow-sm">
-        <h2 id="more-heading" className="text-lg font-bold text-[#102E26]">More from Surah {surah.name}</h2>
+        <h2 id="more-heading" className="text-lg font-bold text-[#102E26]"><T k="deep.more"/> · <bdi>{surah.name}</bdi></h2>
         <ul className="mt-3 space-y-2 text-sm">
           <li>
             <Link href={`/hifz/${surah.slug}`} className="font-semibold text-[#15803D] hover:underline">
-              Study the whole surah — read, listen and memorise →
+              <T k="deep.study"/>
             </Link>
           </li>
           {isKursi && (
             <li>
               <Link href="/hifz/ayat-al-kursi" className="font-semibold text-[#15803D] hover:underline">
-                Ayat al-Kursi — the single-ayah study page →
+                <T k="kursi.title"/>
               </Link>
             </li>
           )}
           <li>
             <Link href="/hifz/test" className="font-semibold text-[#15803D] hover:underline">
-              Test yourself on this ayah in Test Mode →
+              <T k="common.testMode"/>
             </Link>
           </li>
           <li>
             <Link href="/hifz/my-progress" className="font-semibold text-[#15803D] hover:underline">
-              My progress — streak, mistakes and export →
+              <T k="common.myProgress"/>
             </Link>
           </li>
         </ul>

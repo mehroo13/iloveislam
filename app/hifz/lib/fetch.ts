@@ -265,6 +265,9 @@ export interface MushafWord {
 }
 
 export interface MushafVerse {
+  /** Full raw-word transcript only for a split verse. The word array stays page-local. */
+  readerReference?: string;
+  readerFirstToken?: number;
   verse_key: string;
   /** Full ayah Uthmani text when the payload carries it
    *  (fields=text_uthmani) — canonical word-identity seeding for

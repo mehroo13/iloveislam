@@ -746,7 +746,11 @@ export function classifyImproved(
   const floor = Math.max(anchor, opts.scoringFloorIndex);
   const direct = opts.directIndices;
   let lastDirect = -1;
-  for (const i of direct) if (i > lastDirect) lastDirect = i;
+  let firstInScope = Infinity;
+  for (const i of direct) {
+    if (i > lastDirect) lastDirect = i;
+    if (i >= floor && i < firstInScope) firstInScope = i;
+  }
   const isGreenEvidence = (w: ClassifyWordInput) =>
     w.evidence === 'direct' || w.evidence === 'span-clean' || w.evidence === 'resolved';
 
@@ -783,8 +787,8 @@ export function classifyImproved(
       w.evidence === 'direct-weak' && !w.checkerClass && !w.checkerUncertain &&
       (w.confidence ?? 0) >= 0.25 && !w.captureLost
     ) {
-      const beforeOk = [...direct].some((d) => d < i && d >= floor);
-      const afterOk = [...direct].some((d) => d > i);
+      const beforeOk = firstInScope < i;
+      const afterOk = lastDirect > i;
       if (beforeOk && afterOk) { out[i] = 'correct'; continue; }
     }
     // Not green on evidence. Provisional; gap pass below decides
@@ -855,7 +859,15 @@ export function classifyImproved(
    * Resolved+lock credit is exempt from both: the checker's
    * correction cycle is independent evidence. */
   const green = (k: number) => out[k] === 'correct' || out[k] === 'self-corrected';
-  for (const idx of direct) {
+  // Process by passage index even when locks arrived out of sequence.
+  // Their running maximum includes pre-floor and resolved locks as before.
+  // This removes the repeated scan of every prior timestamp on Stop.
+  let latest = Number.NEGATIVE_INFINITY;
+  for (let idx = 0; idx < n; idx++) {
+    if (!direct.has(idx)) continue;
+    const maxLowerTime = latest;
+    const times = opts.directLockTimesMs?.get(idx);
+    if (times) for (const t of times) if (t > latest) latest = t;
     if (idx < opts.scoringFloorIndex || idx >= n || !green(idx)) continue;
     if (opts.resolvedIndices?.has(idx) || words[idx].evidence === 'resolved') continue;
     let isolated = true;
@@ -863,15 +875,7 @@ export function classifyImproved(
       if (d !== 0 && direct.has(idx + d)) { isolated = false; break; }
     }
     if (isolated) { out[idx] = 'uncertain'; continue; }
-    const times = opts.directLockTimesMs?.get(idx);
     if (times && times.length) {
-      let maxLowerTime = Number.NEGATIVE_INFINITY;
-      for (const other of direct) {
-        if (other >= idx) continue;
-        for (const t of opts.directLockTimesMs?.get(other) ?? []) {
-          if (t > maxLowerTime) maxLowerTime = t;
-        }
-      }
       if (Number.isFinite(maxLowerTime)) {
         const earlyLock = times.some((t) => t < maxLowerTime - 1500);
         const laterInOrder = times.some((t) => t >= maxLowerTime - 1500);
@@ -913,9 +917,10 @@ export function classifyImproved(
             .slice(ayahStart, idx + 1)
             .some((w) => w.checkerClass === 'omitted_word'
               || w.checkerClass === 'skipped_passage');
-          const directAfterInAyah = [...direct].some(
-            (d) => d > idx && d <= ayahEnd,
-          );
+          let directAfterInAyah = false;
+          for (let d = idx + 1; d <= ayahEnd; d++) {
+            if (direct.has(d)) { directAfterInAyah = true; break; }
+          }
           if (omissionAtOrBefore && !directAfterInAyah
             && !opts.resolvedIndices?.has(idx)
             && words[idx].evidence !== 'resolved'

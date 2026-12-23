@@ -1,3 +1,4 @@
+import { T, GuideLabel } from '../hifz/components/LocalizedText';
 // app/guides/guide-shared.tsx — shared bits for the SEO guide pages
 // (2026-11-28; deepened 2026-11-30). These are plain informational
 // pages, not app screens: they reuse the trust-page look (TrustShell +
@@ -69,13 +70,13 @@ export function GuideBreadcrumb({ current }: { current: string }) {
       <ol className="flex flex-wrap items-center gap-1.5 text-sm text-[#6B7280]">
         <li>
           <Link href="/" className="hover:text-[#111827] hover:underline">
-            Home
+            <T k="nav.home"/>
           </Link>
         </li>
         <li aria-hidden="true">›</li>
         <li>
           <Link href="/guides" className="hover:text-[#111827] hover:underline">
-            Guides
+            <T k="deep.guides"/>
           </Link>
         </li>
         <li aria-hidden="true">›</li>
@@ -162,18 +163,18 @@ export function GuideCta() {
           href="/hifz/recite"
           className="rounded-full bg-[#102E26] px-5 py-3 text-sm font-bold text-white hover:opacity-90"
         >
-          Open the coach
+          <T k="common.startReciting"/>
         </Link>
         <Link
           href="/hifz"
           className="rounded-full border border-[#111827]/25 px-5 py-3 text-sm font-bold text-[#111827] hover:bg-white"
         >
-          Browse the Hifz Hub
+          <T k="trust.hifzHub"/>
         </Link>
       </div>
       <p className="mt-3 text-sm leading-relaxed text-[#6B7280]">
         <Link href="/hifz/plans" className="font-bold text-[#111827] hover:underline">
-          See the 7-day and 30-day hifz plans
+          <T k="page.plans.title"/>
         </Link>
       </p>
     </div>
@@ -185,7 +186,7 @@ export function GuideMore({ except }: { except: string }) {
   const others = GUIDES.filter((g) => g.slug !== except);
   return (
     <div className="rounded-[12px] border border-[#E5E7EB] bg-white p-6 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
-      <h2 className="text-lg font-bold">More guides</h2>
+      <h2 className="text-lg font-bold"><T k="deep.guides"/></h2>
       <ul className="mt-3 space-y-2">
         {others.map((g) => (
           <li key={g.slug} className="text-sm leading-relaxed">
@@ -193,7 +194,7 @@ export function GuideMore({ except }: { except: string }) {
               href={`/guides/${g.slug}`}
               className="font-bold text-[#111827] hover:underline"
             >
-              {g.title}
+              <GuideLabel title={g.title} index={GUIDES.indexOf(g)}/>
             </Link>
             <span className="text-[#6B7280]"> — {g.blurb}</span>
           </li>

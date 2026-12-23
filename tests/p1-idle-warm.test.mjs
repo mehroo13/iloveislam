@@ -141,7 +141,7 @@ test('ReaderScreen wiring: idle warm + tap adopts controller + buffer/preparing 
     'tap joining warm adopts its AbortController (Cancel/Back still work)',
   );
   const t = read('app/hifz/lib/tilawa.ts');
-  assert.ok(t.includes('export const TAP_BUFFER_MAX_MS = 30000;'), '30 s tap buffer retained');
+  assert.ok(t.includes('export const TAP_BUFFER_MAX_MS = 120000;'), '120 s tap buffer retained');
   assert.ok(s.includes('reader.preparingEngine'), 'honest preparing state retained via i18n key');
   assert.ok(s.includes('reader.loadingModel'), 'staged loading toast retained via i18n key');
 });

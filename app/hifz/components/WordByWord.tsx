@@ -12,6 +12,8 @@
 // per-reciter word-clip variant in Quran.com v4; do not wire a reciter id
 // in here expecting it to change the voice.
 'use client';
+import {Study151} from '../lib/study151';
+
 
 import { useEffect, useRef, useState } from 'react';
 import { API, AUDIO_BASE } from '../../quran/lib';
@@ -44,12 +46,14 @@ export default function WordByWord({
 
   useEffect(() => {
     let cancelled = false;
-    fetch(`${API}/verses/by_key/${surahId}:${ayah}?fields=text_indopak&words=true`)
-      .then((res) => {
+    setFailed(false); setWords(null); setPlaying(null);
+    audioRef.current?.pause(); audioRef.current=null;
+    Study151.offlineWords(`${API}/verses/by_key/${surahId}:${ayah}?fields=text_indopak&words=true`)
+      .then((res: Response) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res.json();
       })
-      .then((data) => {
+      .then((data: {verse?: {words?: Record<string, unknown>[]}}) => {
         if (cancelled) return;
         const raw = (data?.verse?.words ?? []) as Record<string, unknown>[];
         const infos = raw
@@ -65,7 +69,9 @@ export default function WordByWord({
         // pause-mark tokens do not consume a payload slot, and a split
         // "وَ" + word merges with the payload's one word — otherwise
         // every following word shows the NEXT word's meaning (2:255).
-        setWords(pairWordRows(indopakText, infos));
+        const paired=pairWordRows(indopakText, infos);
+        if (!paired.length || !infos.length) throw new Error('Empty word response');
+        setWords(paired);
       })
       .catch(() => {
         if (!cancelled) setFailed(true);
@@ -93,9 +99,9 @@ export default function WordByWord({
               {w.arabic}
             </span>
             {w.transliteration && (
-              <span lang="ar-Latn" translate="no" className="block text-[11px] italic text-[#5b6b62]">{w.transliteration}</span>
+              <span dir="ltr" lang="ar-Latn" translate="no" className="block text-[11px] italic text-[#5b6b62]">{w.transliteration}</span>
             )}
-            {w.translation && <span lang="en" translate="no" className="block text-[11px] text-[#1C2420]/75">{w.translation}</span>}
+            {w.translation && <span dir="ltr" lang="en" translate="no" className="block text-[11px] text-[#1C2420]/75">{w.translation}</span>}
             {w.audioUrl && (
               <button
                 type="button"

@@ -1,11 +1,15 @@
-// I Love Islam — Advanced Service Worker v3.0.9
+// I Love Islam — Advanced Service Worker v3.2.0 (website sync of
+// app v2.0's v3.0.12 worker + website v3.1.1 cache lineage: cache
+// names v14 so this worker installs over both; pack/model caches
+// preserved by name in the activate handler below).
 // Offline-first PWA for the single-purpose Hifz app (rebrand 2026-11-21).
 //
 // Offline coach (§15.10): the coach model (Tilawa, hosted on tilawa.dev,
 // downloaded through the Cache API) and the ONNX runtime WASM are cached
-// by MODEL_CACHE below, and the Quran proxy responses are cached for 7
-// days (Quran text never changes). After one online recitation — which
-// downloads the model — plus "Save surahs for offline use" on My Progress,
+// by the SDK itself in the `tilawa-models` Cache API cache (v3.0.10: the
+// worker no longer keeps its own copy), and the Quran proxy responses are
+// cached for 7 days (Quran text never changes). After one online recitation
+// — which downloads the model — plus "Save surahs for offline use" on My Progress,
 // the coach works in airplane mode: pages, surah text and model all come
 // from cache. Voice Search still needs the network (browser speech
 // recognition); the page says so.
@@ -38,12 +42,44 @@
 // a slow/failed fetch into a format error on the <audio> element and
 // killed Listen/Play outright. Audio streams natively now and is
 // never cached. Logo precache entries unchanged.
-const CACHE_VERSION = 'hifz-v3.1.1';
-const STATIC_CACHE = 'hifz-static-v13';
-const DYNAMIC_CACHE = 'hifz-dynamic-v13';
-const API_CACHE = 'hifz-api-v13';
-const IMAGE_CACHE = 'hifz-images-v13';
-const MODEL_CACHE = 'hifz-model-v13';
+// v3.0.10 (2026-12-11, v1.7, B-6): cache names bumped v11 → v12, same
+// reason as before (must reach resumed sessions). Two recognition
+// fixes: (a) the SDK's `tilawa-models` Cache API cache is now in the
+// activate handler's preserved list — every previous version deleted
+// it on each SW bump, forcing a fresh 68 MB full-model download on
+// the next mic use; (b) the SW no longer keeps its own copy of model
+// bytes (`hifz-model-v11` is deleted by this activation): the SDK's
+// Cache API is the single store, so model requests pass straight
+// through the worker untouched. The SW never registers in the
+// Capacitor app (latent in-app, real on the website) — fixed here
+// regardless, so the website copy stays correct.
+//
+// v3.0.9 (2026-12-09, Capacitor app only): cache names bumped v10 → v11,
+// same reason as before (must reach resumed sessions). Two Capacitor fixes:
+// (a) DOCUMENT RESPONSES ARE NEVER CACHED. Capacitor's local server
+// answers every extensionless route (/hifz/recite, /hifz/test, …) with
+// the home page (index.html); networkFirst used to cache that home HTML
+// under the feature URL, so the cache served home for every feature
+// (cache poisoning — every tap bounced home). Documents now go through
+// networkOnlyDocuments: fetch, return, never cache; on failure fall
+// back to the precached .html copy, then the offline page. RSC payloads
+// (?_rsc=) still use networkFirst — they are versioned per build and
+// safe to cache.
+// (b) INSTALL PRECACHE fetches each tool route's .html file and stores
+// it under the extensionless request URL (cache.addAll used to fetch
+// /hifz/recite and store home HTML under it — the same poisoning at
+// install time). The .html file is the real page in the bundle.
+const CACHE_VERSION = 'hifz-v3.2.0';
+const STATIC_CACHE = 'hifz-static-v14';
+const DYNAMIC_CACHE = 'hifz-dynamic-v14';
+const API_CACHE = 'hifz-api-v14';
+const IMAGE_CACHE = 'hifz-images-v14';
+// The Tilawa SDK's own Cache API cache ('tilawa-models'). NOT owned
+// by this worker — listed in the activate preserved list ONLY, so a
+// worker update never wipes the cached model. The worker's old
+// duplicate model caches (hifz-model-v11/v13) are deliberately NOT
+// preserved: this activation deletes the stale duplicate copies.
+const TILAWA_MODELS_CACHE = 'tilawa-models';
 const OFFLINE_URL = '/offline.html';
 
 // ==================== CACHE STRATEGIES FOR THE HIFZ APP ====================
@@ -59,8 +95,18 @@ const NETWORK_FIRST_ROUTES = [
   '/hifz/juz-amma',
 ];
 
-// All Hifz routes combined
-const ALL_TOOL_ROUTES = [...NETWORK_FIRST_ROUTES];
+// All Hifz routes combined — every tool route, not just the 8 that
+// were here: the install precache (v3.0.9) fetches each one's .html
+// file, and the networkOnlyDocuments fallback serves it offline.
+const ALL_TOOL_ROUTES = [
+  ...NETWORK_FIRST_ROUTES,
+  '/hifz/mistakes',
+  '/hifz/memorize',
+  '/hifz/goals',
+  '/hifz/bookmarks',
+  '/hifz/settings',
+  '/hifz/mushaf',
+];
 
 // Static assets to precache on install
 const PRECACHE_ASSETS = [
@@ -88,16 +134,50 @@ const CACHEABLE_API_PATTERNS = [
 // returns even an expired entry when offline rather than nothing.
 const API_CACHE_EXPIRY = 7 * 24 * 60 * 60 * 1000; // 7 days
 
-// Coach model assets (§15.10): Tilawa hosts its ONNX model on tilawa.dev
-// and its WASM runtime on a CDN. These are large, versioned, immutable
-// files — cache-first, so the coach works in airplane mode after the
-// first download. (Tilawa also caches through the Cache API itself;
-// this is the service-worker's copy of the same guarantee.)
+// Coach model assets (§15.10): the Tilawa model + reference + ONNX
+// runtime WASM. v3.0.10 (B-6): the SDK's Cache API (`tilawa-models`)
+// is the SINGLE store for these bytes — the worker deliberately does
+// NOT cache them any more (the old cacheFirst into `hifz-model-v11`
+// held a second ~68 MB copy of the full tier). Model requests pass
+// straight through below, so the SDK's put/get is the only copy and
+// the activate handler (which preserves `tilawa-models`) can never
+// wipe a model the coach is using.
 function isModelRequest(url) {
   if (url.hostname.includes('tilawa.dev')) return true;
-  if (/\.(onnx|wasm|mjs)$/i.test(url.pathname)) return true;
+  if (url.pathname.startsWith('/tilawa/')) return true;
   if (url.hostname.includes('cdn.jsdelivr.net') && url.pathname.includes('onnxruntime')) return true;
+  if (/\.onnx$/i.test(url.pathname)) return true;
   return false;
+}
+
+
+// v3.0.11 (v1.21): mushaf pack fonts (Quran Foundation CDN) and
+// glyph by_page data are cached authoritatively by the app itself
+// (ili-mushaf-fonts-v1 / ili-mushaf-data-v1, checksummed). The
+// worker used to double-cache both (~260 MB written for a 101 MB
+// pack, never deleted by pack delete). Bypass interception for
+// exactly those two streams — NOT blanket /api/quran, which the
+// reader's offline text still uses.
+function isPackRequest(url) {
+  if (url.hostname === 'verses.quran.foundation') return true;
+  if (
+    url.pathname.includes('/api/quran/verses/by_page/') &&
+    url.searchParams.has('mushaf') &&
+    (url.searchParams.get('word_fields') || '').includes('code_v2')
+  ) return true;
+  return false;
+}
+
+// One-time cleanup of the duplicates older workers stored.
+async function purgePackDuplicates() {
+  for (const name of [STATIC_CACHE, API_CACHE]) {
+    try {
+      const cache = await caches.open(name);
+      for (const req of await cache.keys()) {
+        if (isPackRequest(new URL(req.url))) await cache.delete(req);
+      }
+    } catch (e) { /* cache absent */ }
+  }
 }
 
 // ==================== INSTALL EVENT ====================
@@ -108,11 +188,25 @@ self.addEventListener('install', (event) => {
       caches.open(STATIC_CACHE).then((cache) => {
         return cache.addAll(PRECACHE_ASSETS);
       }),
-      // Pre-cache all tool routes
-      caches.open(DYNAMIC_CACHE).then((cache) => {
-        return cache.addAll(ALL_TOOL_ROUTES).catch((err) => {
-          console.log('Some tool routes failed to precache:', err);
-        });
+      // Pre-cache all tool routes — v3.0.9: fetch the .html file for
+      // each route and store it under the extensionless request URL.
+      // cache.addAll(ROUTES) used to fetch /hifz/recite and store the
+      // home page (what Capacitor's local server returns for any
+      // extensionless path) under the feature URL — install-time
+      // cache poisoning. The .html file IS the real page.
+      caches.open(DYNAMIC_CACHE).then(async (cache) => {
+        for (const route of ALL_TOOL_ROUTES) {
+          try {
+            let res = await fetch(route + '.html');
+            // Website adapter: the Next server has no .html files —
+            // the extensionless route IS the real page there (only
+            // Capacitor's local server answers it with home).
+            if (!res.ok && self.location.hostname !== 'localhost') res = await fetch(route);
+            if (res.ok) await cache.put(route, res);
+          } catch (err) {
+            console.log('Tool route failed to precache:', route, err);
+          }
+        }
       }),
     ])
   );
@@ -121,7 +215,21 @@ self.addEventListener('install', (event) => {
 
 // ==================== ACTIVATE EVENT ====================
 self.addEventListener('activate', (event) => {
-  const currentCaches = [STATIC_CACHE, DYNAMIC_CACHE, API_CACHE, IMAGE_CACHE, MODEL_CACHE];
+  // Preserved caches — AUDIT THIS LIST ON EVERY SW BUMP (B-6): any
+  // cache the app still needs must be named here, or activation
+  // deletes it. `tilawa-models` is the Tilawa SDK's Cache API cache
+  // (NOT owned by this worker); the worker's own old duplicate model
+  // cache `hifz-model-v11` is deliberately absent, so this
+  // activation deletes that stale second copy of the model bytes.
+  // v3.0.11 (v1.21): the app's own mushaf pack caches are preserved
+  // too — activation must never wipe downloaded offline Qurans.
+  // v1.25 audit: EVERY app-owned pack cache is preserved —
+  // mushaf fonts, mushaf data (glyph/Nastaleeq), reader page
+  // text, and downloaded audio packs (ili-audio-packs-v1 was
+  // missing: an SW update deleted downloaded audio while its
+  // metadata remained).
+  const currentCaches = [STATIC_CACHE, DYNAMIC_CACHE, API_CACHE, IMAGE_CACHE, TILAWA_MODELS_CACHE,
+    'ili-mushaf-fonts-v1', 'ili-mushaf-data-v1', 'ili-reader-pages-v1', 'ili-audio-packs-v1'];
   event.waitUntil(
     caches.keys().then((cacheNames) => {
       return Promise.all(
@@ -129,7 +237,7 @@ self.addEventListener('activate', (event) => {
           .filter((name) => !currentCaches.includes(name))
           .map((name) => caches.delete(name))
       );
-    }).then(() => {
+    }).then(() => purgePackDuplicates()).then(() => {
       // Notify all clients that SW is updated
       self.clients.matchAll().then((clients) => {
         clients.forEach((client) => {
@@ -170,11 +278,19 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Coach model files (Tilawa model + ONNX WASM) — Cache First, so the
-  // coach works in airplane mode after the first download (§15.10).
-  // Cross-origin: cache only opaque-safe successful responses.
+  // Coach model files (Tilawa model + reference + ONNX WASM) — NEVER
+  // intercept (v3.0.10, B-6). The SDK caches these bytes itself in
+  // the `tilawa-models` Cache API cache, which is the single store;
+  // routing them through the worker would store a second copy and
+  // could serve a stale one. Let the fetch go to the network / the
+  // bundled localhost server untouched, and let the SDK decide.
   if (isModelRequest(url)) {
-    event.respondWith(cacheFirst(event.request, MODEL_CACHE));
+    return;
+  }
+
+  // Mushaf pack fonts + glyph data — NEVER intercept (v3.0.11):
+  // the app caches are authoritative and checksummed.
+  if (isPackRequest(url)) {
     return;
   }
 
@@ -202,15 +318,18 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Handle Network First Hifz routes
+  // Handle Network First Hifz routes — v3.0.9: documents are never
+  // cached (see networkOnlyDocuments). Capacitor's local server
+  // answers these with the home page; caching that under the feature
+  // URL poisoned the cache and bounced every tap home.
   if (NETWORK_FIRST_ROUTES.some((route) => url.pathname === route || url.pathname.startsWith(route + '/'))) {
-    event.respondWith(networkFirst(event.request));
+    event.respondWith(networkOnlyDocuments(event.request));
     return;
   }
 
-  // Handle navigation requests (HTML pages) — Network First
+  // Handle navigation requests (HTML pages) — v3.0.9: never cached.
   if (event.request.headers.get('accept')?.includes('text/html')) {
-    event.respondWith(networkFirst(event.request));
+    event.respondWith(networkOnlyDocuments(event.request));
     return;
   }
 
@@ -247,6 +366,33 @@ async function cacheFirst(request, cacheName) {
       return caches.match(OFFLINE_URL);
     }
     return new Response('Offline', { status: 503 });
+  }
+}
+
+// Network Only for documents — v3.0.9 (Capacitor). Fetch and return,
+// NEVER cache the response: in the packaged app Capacitor's local
+// server answers every extensionless route with the home page, and
+// caching that under the feature URL poisoned the cache (every tap
+// bounced home). Documents live in the bundle anyway — the local
+// server serves them — so there is nothing to gain by caching them.
+// On a real network failure, fall back to the precached .html copy
+// (stored under the extensionless URL at install), then the offline
+// page. RSC payloads (?_rsc=) do NOT go through here — they keep
+// networkFirst, which caches them versioned per build.
+async function networkOnlyDocuments(request) {
+  try {
+    return await fetch(request);
+  } catch (error) {
+    const cached = await caches.match(request);
+    if (cached) return cached;
+
+    if (request.headers.get('accept')?.includes('text/html')) {
+      return caches.match(OFFLINE_URL);
+    }
+    return new Response(JSON.stringify({ offline: true, message: 'You are offline' }), {
+      status: 503,
+      headers: { 'Content-Type': 'application/json' },
+    });
   }
 }
 
@@ -332,11 +478,13 @@ async function cacheFirstForImages(request) {
   }
 }
 
-// Stale While Revalidate
+// Stale While Revalidate — v3.0.9: never cache a document response
+// (same Capacitor poisoning as networkFirst — see networkOnlyDocuments).
 async function staleWhileRevalidate(request) {
   const cached = await caches.match(request);
+  const isDocument = request.headers.get('accept')?.includes('text/html');
   const fetchPromise = fetch(request).then((response) => {
-    if (response.ok) {
+    if (response.ok && !isDocument) {
       const cache = caches.open(DYNAMIC_CACHE);
       cache.then((c) => c.put(request, response.clone()));
     }

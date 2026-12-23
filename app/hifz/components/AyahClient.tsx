@@ -8,6 +8,8 @@
 // coach was deleted 2026-11-30).
 'use client';
 
+import {V150} from '../lib/study150';
+import {jsx as jsx150} from 'react/jsx-runtime';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -587,7 +589,7 @@ export default function AyahClient({
           {tafsirId === TAFSIR_ID && initialTafsir ? (
             <div className="rounded-xl bg-[#FFFBF2] border border-[#E5E7EB] p-4">
               <p className="text-xs font-bold uppercase tracking-wide text-[#15803D]">Tafsir Ibn Kathir (Abridged)</p>
-              <p className="mt-2 whitespace-pre-line text-sm leading-relaxed text-[#1C2420]/85">{initialTafsir}</p>
+              <div lang="en" dir="ltr" className="mt-2 whitespace-pre-line text-sm leading-relaxed text-[#1C2420]/85">{V150.english(jsx150,169,initialTafsir,initialTafsir)}</div>
             </div>
           ) : viewMode === 'tafsir' ? (
             <TafsirBlock key={`${key}:${tafsirId}`} verseKey={key} tafsirId={tafsirId} />

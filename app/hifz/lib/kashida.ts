@@ -209,7 +209,9 @@ export function fillMushafFrame(root: HTMLElement): void {
       const shortCandidate = lineFlag(line, 'shortLine');
       const glyph = lineFlag(line, 'glyphLine');
       const text = line.textContent ?? '';
-      const cacheKey = `${columnW}|${fontSize}|${shortCandidate ? 1 : 0}|${glyph ? 1 : 0}|${text}`;
+      // A private glyph code can occur on hundreds of pages with different ink widths.
+      const faceKey = glyph ? line.style.fontFamily : line.className;
+      const cacheKey = `${faceKey}|${columnW}|${fontSize}|${shortCandidate ? 1 : 0}|${glyph ? 1 : 0}|${text}`;
       if (line.dataset.justifyKey === cacheKey && line.dataset.justifyFill) {
         continue; // already justified with this exact plan
       }

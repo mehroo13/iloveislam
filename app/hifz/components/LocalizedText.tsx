@@ -141,3 +141,9 @@ export function TNav({ k, className, children }: { k: string; className?: string
     </nav>
   );
 }
+
+export function GuideLabel({index,title,description}:{index:number;title:string;description?:string}){
+ const t=useT(),locale=useUiLocale();
+ if(locale==='en')return <>{description??title}</>;
+ return <>{description?t('deep.original'):t('deep.guideTitles').split('/')[index]??title}</>;
+}

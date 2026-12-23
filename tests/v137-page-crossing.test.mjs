@@ -122,9 +122,9 @@ test('wiring: one mic extends, page turn keeps take, watcher rolls over', () => 
   assert.ok(reader.includes('reader.tapListenOn'));
 });
 
-test('version 1.41 code 42, test package gate intact in source', () => {
-  assert.ok(gradle.includes('versionCode 42'));
-  assert.ok(gradle.includes('versionName "1.41"'));
+test('version 2.0 code 58, test package gate intact in source', () => {
+  assert.ok(gradle.includes('versionCode 58'));
+  assert.ok(gradle.includes('versionName "2.0"'));
   assert.ok(gradle.includes('applicationId "life.iloveislam.app"'));
 });
 

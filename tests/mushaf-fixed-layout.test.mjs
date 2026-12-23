@@ -204,12 +204,12 @@ test('design geometry is fixed per edition', () => {
 });
 
 test('madani-1405 sampled live-API fixtures validate (when present)', (t) => {
-  const dir = join(repoRoot, '..', '..', 'mushaf-verify', 'v114-qa-scratch', 'live-api');
+  const dir = process.env.ILI_MADANI_FIXTURES || join(repoRoot, '..', '..', 'mushaf-verify', 'v114-qa-scratch', 'live-api');
   if (!existsSync(dir)) {
     t.skip('live-API fixtures not present in this checkout');
     return;
   }
-  const pages = [1, 2, 3, 4, 50, 100, 187, 208, 300, 600, 604];
+  const pages = process.env.ILI_MADANI_FIXTURES ? Array.from({length:604}, (_,i)=>i+1) : [1, 2, 3, 4, 50, 100, 187, 208, 300, 600, 604];
   let checked = 0;
   for (const page of pages) {
     const file = join(dir, `madani-1405-${page}.json`);

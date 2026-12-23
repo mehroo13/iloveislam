@@ -665,7 +665,7 @@ export default function ReciteClient({
           aria-haspopup="dialog"
           className="min-h-11 flex-1 rounded-full border border-[#E5E7EB] bg-white px-4 py-2.5 text-left text-[15px] font-semibold text-[#1C2420] hover:border-[#1C2420] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
         >
-          {surah.name} · Ayah {ayah}
+          {surah.name} · {t('common.ayahCap')} {ayah}
           <span aria-hidden="true" className="float-right text-[#5b6b62]">⌄</span>
         </button>
       </div>

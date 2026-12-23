@@ -50,16 +50,21 @@ export function levelWarningCopy(w: LevelWarning): string {
  * live right now. A warning clears the moment its condition clears.
  */
 export class LevelWarnings {
+  private sampleTime?: number;
   private clipFrames = 0;
   private quietFrames = 0;
   private noisyFrames = 0;
 
-  update(opts: { rmsDb: number; peakDb: number; floorDb: number; voiceDetected: boolean }): LevelWarning[] {
-    if (opts.peakDb >= CLIP_PEAK_DBFS) this.clipFrames++;
+  update(opts: { rmsDb: number; peakDb: number; floorDb: number; voiceDetected: boolean; nowMs?:number }): LevelWarning[] {
+    const dt=opts.nowMs===undefined||this.sampleTime===undefined?undefined:opts.nowMs-this.sampleTime;
+    if(dt!==undefined&&(dt<0||dt>300))this.reset();
+    const frames=opts.nowMs===undefined?1:this.sampleTime===undefined?0:Math.max(0,dt??0)*0.06;
+    this.sampleTime=opts.nowMs;
+    if (opts.peakDb >= CLIP_PEAK_DBFS) this.clipFrames+=frames;
     else this.clipFrames = 0;
-    if (opts.voiceDetected && opts.rmsDb < LOW_RMS_DBFS) this.quietFrames++;
+    if (opts.voiceDetected && opts.rmsDb < LOW_RMS_DBFS) this.quietFrames+=frames;
     else this.quietFrames = 0;
-    if (opts.floorDb > NOISY_FLOOR_DBFS) this.noisyFrames++;
+    if (opts.floorDb > NOISY_FLOOR_DBFS) this.noisyFrames+=frames;
     else this.noisyFrames = 0;
     const out: LevelWarning[] = [];
     if (this.clipFrames >= CLIP_FRAMES) out.push('clipping');
@@ -69,6 +74,7 @@ export class LevelWarnings {
   }
 
   reset(): void {
+    this.sampleTime=undefined;
     this.clipFrames = 0;
     this.quietFrames = 0;
     this.noisyFrames = 0;

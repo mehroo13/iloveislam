@@ -9,8 +9,10 @@ const page = readFileSync(join(repoRoot, 'app/hifz/components/MushafFixedPage.ts
 const sw = readFileSync(join(repoRoot, 'public/sw.js'), 'utf8');
 
 test('mushaf faces use bundled glyph fallback only, never system fonts', () => {
-  assert.match(css, /\.font-mushaf-indopak \{\s*font-family: 'IndoPakNastaleeq', 'Scheherazade New';/);
-  assert.match(css, /\.font-mushaf-madani \{\s*font-family: 'UthmanicHafs', 'Scheherazade New';/);
+  // v2.0 alias var (SHA-verified packaged face) with the bundled
+  // Scheherazade glyph fallback kept; never a system face.
+  assert.match(css, /\.font-mushaf-indopak \{\s*font-family: var\(--ili-face-IndoPakNastaleeq, 'IndoPakNastaleeq'\), 'Scheherazade New';/);
+  assert.match(css, /\.font-mushaf-madani \{\s*font-family: var\(--ili-face-UthmanicHafs, 'UthmanicHafs'\), 'Scheherazade New';/);
   assert.match(css, /font-synthesis: none;/);
 });
 
@@ -25,8 +27,8 @@ test('indopak opening pages top-align; render gated on nastaleeq map', () => {
 });
 
 test('service worker cache bumped so stale font CSS purges', () => {
-  assert.match(sw, /hifz-v3\.1\.1/);
-  assert.match(sw, /hifz-static-v13/);
+  assert.match(sw, /hifz-v3\.2\.0/);
+  assert.match(sw, /hifz-static-v14/);
 });
 
 test('waqf cluster rendered as SVG, canonical marks sr-only, narrow scope', () => {

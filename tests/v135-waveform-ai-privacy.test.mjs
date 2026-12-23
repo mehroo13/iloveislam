@@ -13,7 +13,9 @@ test('waveform: no Arabic inside regions, chip row below seeks, legend', () => {
   assert.doesNotMatch(s, /content: r\.label/);
   assert.match(s, /dir="rtl" className="mt-2 flex flex-wrap gap-2"/);
   assert.match(s, /font-quran/);
-  assert.match(s, /ws\.setTime\(Math\.max\(0, r\.startSec\)\)/);
+  assert.match(s, /Math\.max\(0,r\.startSec-0\.85\)/);
+  assert.match(s, /Math\.min\(ws\.getDuration\(\),r\.endSec\+0\.85\)/);
+  assert.match(s, /ws\.play\(start,end\)/);
   assert.match(s, /t\('replay\.legendWrong'\)/);
   assert.match(s, /t\('replay\.legendUncertain'\)/);
   assert.match(s, /t\('replay\.seekWord'\)/);

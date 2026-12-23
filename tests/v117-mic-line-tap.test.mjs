@@ -27,7 +27,7 @@ try {
     join(repoRoot, 'app/hifz/lib/line-tap.ts'),
     join(repoRoot, 'app/hifz/lib/reader-words.ts'),
     join(repoRoot, 'app/hifz/lib/word-numbering.ts'),
-    '--outDir', outDir, '--rootDir', repoRoot,
+    '--allowJs', '--outDir', outDir, '--rootDir', repoRoot,
     '--module', 'commonjs', '--target', 'es2020',
     '--lib', 'es2020,dom', '--skipLibCheck',
   ], { cwd: repoRoot, stdio: 'pipe' });

@@ -2,6 +2,8 @@
 // Client-only: everything reads localStorage. Guarded throughout — with
 // storage off, the page still renders and says so; it never crashes.
 'use client';
+import { restoreVerified, discardPendingSaves } from '../lib/verified-restore';
+import { BACKUP_MAX_FILE_BYTES } from '../lib/backup-vault';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
@@ -1024,7 +1026,7 @@ export default function MyProgressClient() {
     // Fix 5: visible confirmation (toast) when the download happens, so
     // the user can see it worked and which file to look for.
     const filename = `hifz-${today}.json`;
-    downloadProgressJson(
+    if (!downloadProgressJson(
       filename,
       exportProgress(progress, mistakes, settings, {
         bookmarks: loadBookmarks(),
@@ -1033,7 +1035,7 @@ export default function MyProgressClient() {
         readerPosition: readReaderSavedPos(847) as unknown as Record<string, unknown> | null,
           localData: collectBackupLocalData(window.localStorage),
       }),
-    );
+    )) {setExportMsg(t('storage.downloadFail'));return;}
     setExportMsg(t('rb.dash.downloadedOk').replace('{f}', filename));
   };
 
@@ -1054,7 +1056,8 @@ export default function MyProgressClient() {
       return false;
     }
     if (!window.confirm(t('backup.replaceConfirm'))) return false;
-    saveProgress(result.progress);
+    const outcome = restoreVerified(result, () => {
+      saveProgress(result.progress);
     saveMistakes(result.mistakes);
     saveSettings(result.settings);
     applyBackupLocalData(result.localData, window.localStorage);
@@ -1066,6 +1069,11 @@ export default function MyProgressClient() {
     // v1.24 Phase 2: mirror + apply imported language/theme at once
     // (the Settings → Your Data import already did; this path left
     // the old language/theme painted until reload).
+    });
+    if(outcome!=='ok') {
+      setImportMsg(t(outcome==='incomplete'?'lesson.incomplete':'storage.saveFail'));
+      return false;
+    }
     mirrorAllToIdb();
     syncPrefsFromStorage();
     setImportMsg(
@@ -1078,6 +1086,8 @@ export default function MyProgressClient() {
   };
 
   const doImport = (file: File) => {
+    setImportMsg(null);
+    if(file.size>BACKUP_MAX_FILE_BYTES){setImportMsg(t('backup.errTooLarge'));return;}
     const reader = new FileReader();
     reader.onload = () => {
       const text = String(reader.result ?? '');

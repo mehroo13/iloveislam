@@ -274,5 +274,5 @@ test('double-tap zoom toggles once (dblclick cannot toggle back)', () => {
 
 test('cold first mic tap buffer covers lazy engine load', () => {
   const s = read('app/hifz/lib/tilawa.ts');
-  assert.ok(s.includes('TAP_BUFFER_MAX_MS = 30000'), '30s tap buffer for lazy-load cold tap');
+  assert.ok(s.includes('TAP_BUFFER_MAX_MS = 120000'), '120s tap buffer for lazy-load cold tap');
 });

@@ -19,6 +19,8 @@
 // lib/tafsir-idb.ts, components/TafsirCompare.tsx.
 'use client';
 
+import {V150} from '../lib/study150';
+import {jsx as jsx150} from 'react/jsx-runtime';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { API, TAFSIR_ID, TAFSIRS, TAFSIR_NAME, tafsirLangDir, tafsirLangTag } from '../../quran/lib';
 import {
@@ -100,7 +102,7 @@ export default function TafsirBlock({ verseKey, tafsirId = TAFSIR_ID }: { verseK
         if (!force) {
           const offlineText = await readOfflineText(tafsirId, verseKey);
           if (!token.isCurrent()) return;
-          if (offlineText) {
+          if (offlineText && V150.usable(tafsirId,offlineText)) {
             setState({ status: 'ready', text: offlineText, verseKeys: [verseKey], offline: true });
             return;
           }
@@ -186,7 +188,7 @@ export default function TafsirBlock({ verseKey, tafsirId = TAFSIR_ID }: { verseK
         </div>
       )}
       {state.status === 'ready' && (
-        <p
+        <div
           lang={tafsirLangTag(tafsirId)}
           dir={tafsirLangDir(tafsirId)}
           translate="no"
@@ -199,8 +201,8 @@ export default function TafsirBlock({ verseKey, tafsirId = TAFSIR_ID }: { verseK
             unicodeBidi: 'plaintext',
           }}
         >
-          {long && !expanded ? `${state.text.slice(0, 1000)}…` : state.text}
-        </p>
+          {V150.english(jsx150,tafsirId,long && !expanded ? `${state.text.slice(0, 1000)}…` : state.text,state.text)}
+        </div>
       )}
 
       {state.status === 'ready' && (

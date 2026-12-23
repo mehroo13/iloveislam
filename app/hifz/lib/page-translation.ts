@@ -1,3 +1,4 @@
+import {Study151} from './study151';
 // app/hifz/lib/page-translation.ts — v1.28 (Labs v1.27 adoption 2).
 //
 // Mushaf page-group translation loading (Translation layout): the
@@ -148,6 +149,7 @@ function isAbort(err: unknown): boolean {
 export async function fetchPageTranslation(
   opts: FetchPageTranslationOptions,
 ): Promise<PageTranslationResult> {
+  const saved=await Study151.translated(opts);if(saved)return saved;
   const fetchFn = opts.fetchFn ?? fetch;
   const timeoutMs = opts.timeoutMs ?? PAGE_TRANSLATION_TIMEOUT_MS;
   const maxAttempts = Math.max(1, opts.maxAttempts ?? PAGE_TRANSLATION_MAX_ATTEMPTS);

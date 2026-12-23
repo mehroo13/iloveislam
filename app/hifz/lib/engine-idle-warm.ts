@@ -30,7 +30,7 @@
  *    and surfaces the real error there.
  */
 
-export const IDLE_WARM_MIN_DELAY_MS = 2500;
+export const IDLE_WARM_MIN_DELAY_MS = 1800;
 export const IDLE_WARM_IDLE_TIMEOUT_MS = 6000;
 export const IDLE_WARM_QUIET_MS = 1500;
 export const IDLE_WARM_RETRY_MS = 2000;
@@ -100,7 +100,7 @@ export function scheduleIdleWarm(warm: () => void, env: IdleWarmEnv): () => void
       timer = env.setTimeout(queueIdle, IDLE_WARM_RETRY_MS);
       return;
     }
-    if (env.isHidden()) return; // still hidden after max defers: tap path covers it
+    if (busy) return; // still hidden after max defers: tap path covers it
     warm();
   };
 

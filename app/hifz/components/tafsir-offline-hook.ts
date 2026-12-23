@@ -9,6 +9,8 @@
 // in IndexedDB (lib/tafsir-idb.ts) with the legacy localStorage store
 // as fallback. Leaving the screen cancels in-flight work.
 'use client';
+import {Study151} from '../lib/study151';
+
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { API, TAFSIRS } from '../../quran/lib';
@@ -34,10 +36,10 @@ export function useTafsirOfflineSave(tafsirId: number) {
   const [state, setState] = useState<TafsirSaveState>(IDLE);
   const abortRef = useRef<AbortController | null>(null);
 
-  useEffect(() => () => { abortRef.current?.abort(); }, []);
+  useEffect(() => () => { abortRef.current?.abort(); abortRef.current=null; }, []);
   // A source change cancels a running save for the old source: its
   // progress line must never be read as the new source's.
-  useEffect(() => { abortRef.current?.abort(); setState(IDLE); }, [tafsirId]);
+  useEffect(() => { abortRef.current?.abort(); abortRef.current=null; setState(IDLE); }, [tafsirId]);
 
   const cancel = useCallback(() => { abortRef.current?.abort(); }, []);
 
@@ -50,13 +52,13 @@ export function useTafsirOfflineSave(tafsirId: number) {
       const lang = TAFSIRS.find((x) => x.id === tafsirId)?.lang;
       const expectedLanguageId = lang ? TAFSIR_LANGUAGE_IDS[lang] : undefined;
       let storageFailed = false;
-      const fetched = new Map<string, string>();
+  
       try {
         const already = new Set(await offlineVerseKeys(tafsirId));
         const missing = keys.filter((k) => !already.has(k));
         let verifiedSaved = required - missing.length;
         const report = (failed = false) =>
-          setState({
+          abortRef.current === controller && setState({
             saving: !controller.signal.aborted && verifiedSaved < required,
             message: `${label} · ${verifiedSaved}/${required}${verifiedSaved === required ? ' ✓' : ''}`,
             saved: verifiedSaved,
@@ -65,41 +67,16 @@ export function useTafsirOfflineSave(tafsirId: number) {
             failed,
           });
         report();
-        const persistFetched = async (): Promise<boolean> => {
-          if (fetched.size === 0) return true;
-          const batch = [...fetched.entries()].map(([verseKey, text]) => ({ verseKey, text }));
-          if (!(await writeOfflineBatch(tafsirId, batch))) return false;
-          verifiedSaved += batch.length;
-          fetched.clear();
-          return true;
-        };
-        if (missing.length > 0) {
-          let sincePersist = 0;
-          await fetchBounded(
-            missing,
-            4,
-            async (k, signal) => {
-              const text = (
-                await fetchValidatedTafsir(API, tafsirId, k, { signal, expectedLanguageId })
-              ).text;
-              if (!text.trim()) throw new Error('empty tafsir text');
-              fetched.set(k, text);
-              if (++sincePersist >= 25) {
-                sincePersist = 0;
-                if (!(await persistFetched())) { storageFailed = true; controller.abort(); }
-              }
-              report();
-              return text;
-            },
-            undefined,
-            controller.signal,
-          );
-        }
-        if (!(await persistFetched())) storageFailed = true;
+        storageFailed = !await Study151.passages(missing,controller,async (key:string)=>{
+          const data=await fetchValidatedTafsir(API,tafsirId,key,{signal:controller.signal,expectedLanguageId});
+          if(tafsirId===169&&!/[a-z]{2}/i.test(data.text))throw Error('language');
+          return data;
+        },(rows:{verseKey:string;text:string}[])=>writeOfflineBatch(tafsirId,rows),(count:number)=>{verifiedSaved+=count;report()});
         // Final count re-read from storage — the honest number.
         const nowSaved = new Set(await offlineVerseKeys(tafsirId));
         verifiedSaved = keys.filter((k) => nowSaved.has(k)).length;
         const total = await offlineTotalCount();
+        if(abortRef.current!==controller)return;
         if (storageFailed) {
           setState({
             saving: false,
@@ -114,10 +91,10 @@ export function useTafsirOfflineSave(tafsirId: number) {
           });
         }
       } catch {
-        setState((s) => ({ ...s, saving: false, failed: true, message: t('tafsir.failed') }));
+        if(abortRef.current===controller)setState((s) => ({ ...s, saving: false, failed: true, message: t('tafsir.failed') }));
       } finally {
-        if (abortRef.current === controller) abortRef.current = null;
-        setState((s) => ({ ...s, saving: false }));
+        if (abortRef.current === controller) {abortRef.current = null;
+        setState((s) => ({ ...s, saving: false }));}
       }
     },
     [tafsirId, t],

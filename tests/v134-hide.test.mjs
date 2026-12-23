@@ -49,7 +49,7 @@ test('v1.34 fast results: live result surfaces before refining', () => {
   const refineAt = tilawa.indexOf('await applyPostStopReanalysis(liveResult, stopOpts)');
   assert.ok(liveAt > 0 && refineAt > liveAt);
   const reader = read('app/hifz/components/ReaderScreen.tsx');
-  assert.match(reader, /onLiveResult: \(live\) =>/);
+  assert.match(reader, /onLiveResult: \(snapshot\) =>/);
   assert.match(reader, /checking: true/);
 });
 
@@ -68,6 +68,10 @@ test('v1.34 few-upgradable windows instead of full feed; final greens; fast idle
   const tilawa = read('app/hifz/lib/tilawa.ts');
   assert.match(tilawa, /plan\.action === 'windows'/);
   const reader = read('app/hifz/components/ReaderScreen.tsx');
-  assert.equal((reader.match(/promote|final-review greens|promote final correct/g) ?? []).length >= 2, true);
+  // Assert the actual two snapshot replacements, not prose in comments.
+  assert.ok(reader.includes('setHighlightedWords(reviewGreens(live, displayKeyForRef))'));
+  assert.ok(reader.includes('setHighlightedWords(reviewGreens(result, displayKeyForRef))'));
+  assert.ok(reader.includes('const hiddenTest = testTakeRef.current && hideVersesRef.current'));
+  assert.ok(reader.includes('hiddenTest && hasGrade(result)'));
   assert.match(reader, /showUnclear \? 4000 : 350/);
 });

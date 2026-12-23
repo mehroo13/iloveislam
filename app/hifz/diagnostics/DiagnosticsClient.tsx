@@ -973,7 +973,7 @@ export default function DiagnosticsClient() {
             <dt className="font-semibold">{t('diag.audioInput')}</dt>
             <dd>
               {deviceCount === null ? <Pill warn>{t('diag.notChecked')}</Pill>
-                : deviceCount > 0 ? <Pill ok>Connected — {deviceCount} input{deviceCount === 1 ? '' : 's'}</Pill>
+                : deviceCount > 0 ? <Pill ok>{t('deep.inputs').replace('{n}',String(deviceCount))}</Pill>
                 : <Pill>{t('diag.notConnected')}</Pill>}
             </dd>
           </div>
@@ -1242,7 +1242,7 @@ export default function DiagnosticsClient() {
               {' · '}{t('diag.tapFirstSample').replace('{n}', String(engineResult.latency?.tapToFirstSampleMs ?? '—'))}
               {' · '}{t('diag.firstSampleLock').replace('{n}', String(engineResult.latency?.firstSampleToFirstLockMs ?? '—'))}
               {' · '}{t('diag.tapListen').replace('{n}', String(engineResult.latency?.tapToListenMs ?? '—'))}
-              {' · '}stop first {engineResult.stopTiming?.firstResultMs ?? '—'}ms final {engineResult.stopTiming?.finalMs ?? '—'}ms
+              {' · '}{t('deep.timing')} <bdi dir="ltr">{engineResult.stopTiming?.firstResultMs ?? '—'} ms / {engineResult.stopTiming?.finalMs ?? '—'} ms</bdi>
               {engineResult.gradingFallback ? ' · grading-fallback' : ''}
               {(engineResult.captureLossKeys?.length ?? 0) > 0 ? ` · capture-loss ${engineResult.captureLossKeys!.length}` : ''}
             </p>

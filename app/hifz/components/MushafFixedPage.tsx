@@ -48,7 +48,8 @@
 
 'use client';
 
-import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import {V150} from '../lib/study150';
+import { memo, useLayoutEffect, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { isMasked, firstLetter, type StudioPrefs } from '../lib/recitation-studio';
 import { getSurahById } from '../surahs';
 import { BISMILLAH } from '../../quran/lib';
@@ -278,6 +279,68 @@ export interface MushafPageStatus {
  *  to `loading` immediately (the previous script's font is never
  *  reported ready for the new one), a failed/slow load NEVER becomes
  *  ready by timeout, and `retry` re-runs the actual load+check. */
+// CSS font requests can fail permanently for one document. Recover with
+// the exact packaged bytes under a distinct family, never a substitute face.
+const packagedFaces = {
+  UthmanicHafs: ['uthmanic-hafs','8c00e7a7d5f773bcfb1642fdcfba505dbd81975fef39f14718827a32d075020c'],
+  IndoPakNastaleeq: ['indopak-nastaleeq','ca2a573bd46af4a03f208ebfbaa0336242d0ea4199f1e20b1f06e1e2a1d87900'],
+  surahnames: ['sura-names','0d8576e3f343a2a01f56cf12af27acad16e01ab023251d6fd368f5165843878b'],
+} as const;
+// Keep recently resolved display tokens for adjacent pages. The first
+// synchronous render can reuse the verified spelling instead of briefly
+// painting fallback text. No storage writes or extra network requests.
+const recentNastaleeq = new Map<string,{expires:number;tokens:string[]}>();
+function rememberNastaleeq(map:NastaleeqMap) {
+  const expires = Date.now()+90000;
+  for (const [key,tokens] of Object.entries(map)) {
+    if (!tokens?.length || !tokens.every(t=>typeof t==='string' && t.trim())) continue;
+    recentNastaleeq.delete(key);
+    recentNastaleeq.set(key,{expires,tokens});
+    if (recentNastaleeq.size>640) recentNastaleeq.delete(recentNastaleeq.keys().next().value!);
+  }
+}
+function recentScript(verses:readonly {verse_key:string;words:readonly {position:number;char_type_name?:string}[]}[]):NastaleeqMap|null {
+  if (!verses.length) return null;
+  const now=Date.now();
+  const out:NastaleeqMap={};
+  for(const v of verses) {
+    const hit=recentNastaleeq.get(v.verse_key);
+    if(!hit || hit.expires<=now || v.words.some(w=>w.char_type_name!=='end' && !hit.tokens[w.position-1]))return null;
+    out[v.verse_key]=hit.tokens;
+  }
+  return out;
+}
+
+const verifiedFaces = new Set<string>();
+const fontLoads = new Map<string, ReturnType<typeof verifyBundledFont>>();
+function ensurePageFont(fonts: FontFaceSet | null, family: keyof typeof packagedFaces, sample: string, px: number) {
+  const active = fontLoads.get(family);
+  if (active) return active;
+  const job = (async () => {
+    const normal = await verifyBundledFont(fonts, family, sample, px);
+    if (normal.ok || !fonts || typeof FontFace === 'undefined') return normal;
+    const [file, digest] = packagedFaces[family];
+    try {
+      const res = await fetch('/fonts/' + file + '.woff2', {cache:'reload'});
+      if (!res.ok) return normal;
+      const bytes = await res.arrayBuffer();
+      const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
+        x=>x.toString(16).padStart(2, '0')).join('');
+      if (hash !== digest) return normal;
+      const alias = 'IliLocal' + family;
+      const loaded = await new FontFace(alias, bytes).load();
+      fonts.add(loaded);
+      const ready = await verifyBundledFont(fonts, alias, sample, px);
+      if (ready.ok) document.documentElement.style.setProperty('--ili-face-' + family, alias);
+      else fonts.delete(loaded);
+      return ready;
+    } catch { return normal; }
+  })();
+  fontLoads.set(family, job);
+  void job.then(result => { if (result.ok) verifiedFaces.add(family); else fontLoads.delete(family); });
+  return job;
+}
+
 function useMushafBundledFont(spec: MushafDesignSpec): {
   status: MushafFontStatus;
   retry: () => void;
@@ -287,23 +350,17 @@ function useMushafBundledFont(spec: MushafDesignSpec): {
   const key = `${spec.script}:${fontFamily}:${attempt}`;
   const [entry, setEntry] = useState<{ key: string; status: MushafFontStatus }>({
     key,
-    status: { state: 'loading', source: 'bundled' },
+    status: verifiedFaces.has(fontFamily) && verifiedFaces.has('surahnames')
+      ? { state: 'ready', source: 'bundled' }
+      : { state: 'loading', source: 'bundled' },
   });
   useEffect(() => {
     let cancelled = false;
     const fonts =
       typeof document !== 'undefined' ? (document.fonts as FontFaceSet) : null;
     void Promise.all([
-      verifyBundledFont(
-        fonts,
-        fontFamily,
-        spec.script === 'indopak' ? 'بسم \u06DF\u0615\u06D9\uF500' : 'بسم',
-        spec.fontSize,
-        spec.script === 'indopak'
-          ? '/fonts/indopak-nastaleeq.woff2?v=20261220'
-          : '/fonts/uthmanic-hafs.woff2?v=20261220',
-      ),
-      verifyBundledFont(fonts, 'surahnames', 'surah001', 34, '/fonts/sura-names.woff2?v=20261220'),
+      ensurePageFont(fonts, fontFamily, spec.script === 'indopak' ? 'بسم \u06DF\u0615\u06D9\uF500' : 'بسم', spec.fontSize),
+      ensurePageFont(fonts, 'surahnames', 'surah001', 34),
     ]).then(([main, headings]) => {
       if (cancelled) return;
       const failed = !main.ok ? main : !headings.ok ? headings : null;
@@ -345,7 +402,7 @@ function subscribePeekedAyahs(fn: () => void): () => void {
 }
 function revealPeekedAyah(verseKey: string): void {
   if (peekedAyahsShared.has(verseKey)) return;
-  peekedAyahsShared = new Set(peekedAyahsShared).add(verseKey);
+  peekedAyahsShared = new Set(peekedAyahsShared).add(verseKey);V150.expire(verseKey,hidePeekedAyah);
   peekedAyahListeners.forEach((fn) => fn());
 }
 function hidePeekedAyah(verseKey: string): void {
@@ -575,16 +632,19 @@ function MushafFixedPage(props: MushafFixedPageProps) {
   const [nastaleeqAttempt, setNastaleeqAttempt] = useState(0);
   const nastaleeqKey =
     spec.script === 'indopak' ? `${spec.edition}:${page}:${nastaleeqAttempt}` : null;
+  const warmScript=useMemo(()=>nastaleeqKey && nastaleeqAttempt===0 ? recentScript(verses) : null,
+    [nastaleeqKey,nastaleeqAttempt,verses]);
   const [nastaleeqEntry, setNastaleeqEntry] = useState<{
     key: string;
     map: NastaleeqMap;
     failed: boolean;
   } | null>(null);
   useEffect(() => {
-    if (!nastaleeqKey || verses.length === 0) return;
+    if (!nastaleeqKey || warmScript || verses.length === 0) return;
     let cancelled = false;
     void getNastaleeqForVerses(verses.map((v) => v.verse_key), nastaleeqAttempt > 0).then((map) => {
       if (cancelled) return;
+      rememberNastaleeq(map);
       setNastaleeqEntry({
         key: nastaleeqKey,
         map,
@@ -594,11 +654,11 @@ function MushafFixedPage(props: MushafFixedPageProps) {
     return () => {
       cancelled = true;
     };
-  }, [nastaleeqKey, verses, nastaleeqAttempt]);
+  }, [nastaleeqKey, verses, nastaleeqAttempt, warmScript]);
   const nastaleeq =
-    nastaleeqEntry && nastaleeqEntry.key === nastaleeqKey ? nastaleeqEntry.map : null;
+    warmScript ?? (nastaleeqEntry && nastaleeqEntry.key === nastaleeqKey ? nastaleeqEntry.map : null);
   const nastaleeqFailed = Boolean(
-    nastaleeqEntry && nastaleeqEntry.key === nastaleeqKey && nastaleeqEntry.failed,
+    !warmScript && nastaleeqEntry && nastaleeqEntry.key === nastaleeqKey && nastaleeqEntry.failed,
   );
   /* Glyph mode only on a verified font + exact word-set match — a
    * partial or foreign map would mix glyphs with fallback text. */
@@ -718,11 +778,12 @@ function MushafFixedPage(props: MushafFixedPageProps) {
   // whole-line scale to the design column; genuinely short lines
   // centre. Text-preserving — no tatweel, no letter-spacing — and
   // measured at design width, so zoom/resize cannot change a line.
-  useEffect(() => {
+  // Apply measurements before the first visible paint. A delayed
+  // correction lets users see each new page change width mid-scroll.
+  useLayoutEffect(() => {
     const frame = frameRef.current;
     if (!frame || !fontsReady) return;
-    const raf = requestAnimationFrame(() => fillMushafFrame(frame));
-    return () => cancelAnimationFrame(raf);
+    fillMushafFrame(frame);
   }, [page, verses, spec.edition, fontSize, lineFontSize, fontsReady, hideMode, revealedCount, tajweedOn, glyphReady, nastaleeq]);
 
   // Group raw words by printed line, in verse order.
@@ -751,9 +812,9 @@ function MushafFixedPage(props: MushafFixedPageProps) {
           // raw word in the full ayah, so a continuation ayah keeps
           // its keys across the page split even after pause marks.
           tokenSeed:
-            w.char_type_name === 'end'
+            w.char_type_name === 'end' || w.position <= 1 || w !== v.words[0]
               ? undefined
-              : (tokenIndexForRawPosition(v.text_uthmani, w.position) ?? undefined),
+              : (v.readerFirstToken ?? tokenIndexForRawPosition(v.text_uthmani, w.position) ?? undefined),
         });
         map.set(w.line_number, arr);
       }
@@ -774,8 +835,17 @@ function MushafFixedPage(props: MushafFixedPageProps) {
     [verses],
   );
 
-  const engineCursors = new Map<string, number>();
-  const rawCursors = new Map<string, number>();
+  // Text and token ranks are invariant while highlighting, masking,
+  // following the Qari or zooming. Build each printed line only once.
+  const fixedLines = useMemo(() => {
+    const engineCursors = new Map<string,number>();
+    const rawCursors = new Map<string,number>();
+    const lines = new Map<number,ReaderDisplayEntry[]>();
+    for (const [line,words] of rawLines) {
+      lines.set(line,displayEntriesForLine(words,engineCursors,cleanWord,rawCursors));
+    }
+    return lines;
+  },[rawLines,cleanWord]);
   let globalWordIdx = 0;
   let weakOnPage = 0;
 
@@ -810,8 +880,7 @@ function MushafFixedPage(props: MushafFixedPageProps) {
 
   const renderTextLine = (slot: Extract<MushafSlot, { kind: 'text' }>) => {
     const lineNo = slot.line;
-    const words = rawLines.get(lineNo) ?? [];
-    const display: ReaderDisplayEntry[] = displayEntriesForLine(words, engineCursors, cleanWord, rawCursors);
+    const display = fixedLines.get(lineNo) ?? [];
     const lineKey = `${page}:${lineNo}`;
     const hiddenLine = hideMode === 'line-blur'
       && (!revealedLines?.has(lineNo) || rehiddenLines.has(lineKey));

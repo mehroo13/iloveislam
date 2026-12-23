@@ -289,11 +289,6 @@ export default function BookSettings({
         </button>
       </div>
 
-      <details className="ili-colour-key" data-tajweed-guide>
-        <summary>{t('sheet.tajweedTitle')}</summary>
-        <p>{t('sheet.tajweedColoursNote')}</p>
-      </details>
-
       {continueHref ? (
         <Link
           href={continueHref}

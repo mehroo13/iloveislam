@@ -94,5 +94,21 @@ export function useExactScrollRestore(storageKey: string, active: boolean) {
     return finish;
   }, [active, save, storageKey]);
 
-  return { ref, onScroll: save, save };
+  // Scrolling a feature list should not synchronously write storage on
+  // every event. Navigation still calls save() directly before leaving.
+  const pending = useRef<number | null>(null);
+  const onScroll = useCallback(() => {
+    if (restoringRef.current || !active) return;
+    if (pending.current !== null) clearTimeout(pending.current);
+    pending.current = window.setTimeout(() => { pending.current = null; save(); }, 100);
+  }, [save, active]);
+  useEffect(() => {
+    if (!active) return;
+    window.addEventListener('pagehide', save);
+    return () => {
+      window.removeEventListener('pagehide', save);
+      if (pending.current !== null) { clearTimeout(pending.current); pending.current = null; save(); }
+    };
+  }, [active, save]);
+  return { ref, onScroll, save };
 }

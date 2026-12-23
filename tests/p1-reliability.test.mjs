@@ -51,6 +51,9 @@ test('prune categories: ayah/mushaf txt + segment + dup wasm + seo + blog', () =
   // Kept: shell/surah/juz RSC (client nav + shared engine), html
   // (offline/deep-link), tilawa runtime wasm, referenced images.
   for (const keep of [
+    '__next._tree.txt',
+    'hifz/settings/__next._tree.txt',
+    'hifz/mushaf/__next.hifz.mushaf.__PAGE__.txt',
     'hifz/practice.txt',
     'hifz/settings.txt',
     'hifz/al-baqarah.txt',

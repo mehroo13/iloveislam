@@ -235,7 +235,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           {children}
           <LocaleSync />
         </PWAProvider>
-              <InstallPrompt />
+        <InstallPrompt />
       </body>
     </html>
   );

@@ -12,6 +12,7 @@ export interface SeededReaderPage {
   page: number;
   verses: {
     verse_key: string;
+    text_uthmani?: string;
     juz_number?: number;
     hizb_number?: number;
     words?: {
@@ -39,6 +40,7 @@ export function trimSeededReaderPage(data: SeededReaderPage): SeededReaderPage {
     tajweed: data.tajweed,
     verses: data.verses.map((v) => ({
       verse_key: v.verse_key,
+      text_uthmani: v.text_uthmani,
       juz_number: v.juz_number,
       hizb_number: v.hizb_number,
       words: (v.words ?? []).map((w) => ({
@@ -209,9 +211,17 @@ export async function seedReaderPages(
     if (opts.signal?.aborted) ctrl.abort();
     else opts.signal?.addEventListener('abort', onAbort, { once: true });
     try {
-      const res = await fetchFn(readerPageUrl(page, edition), { signal: ctrl.signal });
-      if (!res.ok) return false;
-      const data = (await res.json()) as SeededReaderPage;
+      let data: SeededReaderPage | null = null;
+      if (!opts.fetchFn && edition === 'madani-1405' && typeof window !== 'undefined') {
+        const {localPage} = await import('./local-reader');
+        data = await localPage(page);
+      }
+      if (ctrl.signal.aborted) return false;
+      if (!data) {
+        const res = await fetchFn(readerPageUrl(page, edition), { signal: ctrl.signal });
+        if (!res.ok) return false;
+        data = (await res.json()) as SeededReaderPage;
+      }
       if (!validateReaderPage(data, page).ok) return false;
       const json = JSON.stringify(trimSeededReaderPage(data));
       await cache.put(

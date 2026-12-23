@@ -30,7 +30,7 @@ const KEYS = [
   // Stage 7 (§23): the rest of the guest snapshot — reading location,
   // Mushaf position, goals, sessions, test history — so the IndexedDB
   // mirror is a complete on-device backup, not a partial one.
-  'ili_last_read_v1',
+  'ili_last_read_v1', 'ili_lessons_v1', 'ili_fsrs_v1', 'ili_coach31_v1', 'ili_learning_profile_v1',
   'ili_mushaf_reader_pos_v1',
   'ili_hifz_mode_v1',
   'ili_hifz_listen_pos_v1',
@@ -103,13 +103,13 @@ export async function migrateToIdb(): Promise<boolean> {
 /** Mirror one key's current localStorage value into IndexedDB. Fire-and-forget. */
 export function mirrorKeyToIdb(key: string): void {
   try {
-    const raw = localStorage.getItem(key);
-    if (raw === null) return;
     void openDb().then((db) => {
       if (!db) return;
       try {
         const tx = db.transaction(STORE, 'readwrite');
-        tx.objectStore(STORE).put(raw, key);
+        const raw=localStorage.getItem(key);
+        if(raw===null)tx.objectStore(STORE).delete(key);
+        else tx.objectStore(STORE).put(raw,key);
       } catch {
         /* mirror failure is never fatal */
       }

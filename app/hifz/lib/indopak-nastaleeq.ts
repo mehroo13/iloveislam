@@ -1,3 +1,4 @@
+import {complete148} from './complete148';
 // app/hifz/lib/indopak-nastaleeq.ts — authentic Indo-Pak script
 // text (text_indopak_nastaleeq) paired with the bundled QuranWBW
 // IndoPak Nastaleeq font (v1.16). The QF API exposes Nastaleeq at
@@ -174,13 +175,8 @@ async function fetchChapter(chapter: number, bypassNetworkGate = false): Promise
     () => null,
   );
   const cached = cachedEntry?.data ?? null;
-  const cachedValid =
-    cached &&
-    typeof cached === 'object' &&
-    Object.values(cached).every(
-      (v) => v === null || (Array.isArray(v) && v.every((t) => typeof t === 'string')),
-    );
-  if (cachedValid && cachedEntry && !cachedEntry.expired) {
+  const cachedValid = complete148(chapter,cached);
+  if (cachedValid && cached && cachedEntry && !cachedEntry.expired) {
     return cached;
   }
   // v1.18 network gate + proxy: direct api.quran.com fails on
@@ -225,9 +221,9 @@ async function fetchChapter(chapter: number, bypassNetworkGate = false): Promise
     // Never cache an all-mismatch/empty result: that is an API
     // failure shape, and caching it would suppress the authentic
     // script for a week. The reader labels the fallback + retry.
-    if (Object.values(out).some((v) => v !== null)) {
+    if (complete148(chapter,out)) {
       await putCachedData(cacheKey, out);
-    }
+    } else if(cachedValid && cached)return cached;
   } catch {
     /* offline / API down: expired copy beats fallback text */
     if (cachedValid && cached) return cached;
@@ -264,7 +260,7 @@ export async function cachedNastaleeqChapters(): Promise<Set<number>> {
   const out = new Set<number>();
   for (const k of keys) {
     const m = k.match(/\/c(\d+)\.json$/);
-    if (m) out.add(Number(m[1]));
+    if (m && complete148(Number(m[1]),(await getCachedDataEntry(k).catch(()=>null))?.data)) out.add(Number(m[1]));
   }
   return out;
 }
@@ -290,8 +286,9 @@ export async function seedNastaleeqChapters(opts: {
     while (next <= total) {
       if (opts.signal?.aborted) return;
       const chapter = next++;
-      const map = await fetchChapter(chapter, true).catch(() => ({}));
-      if (Object.values(map).some((v) => v !== null)) done++;
+      await fetchChapter(chapter, true).catch(() => null);
+      const map=(await getCachedDataEntry(`nastaleeq/text_indopak_nastaleeq-v2/c${chapter}.json`).catch(()=>null))?.data;
+      if (complete148(chapter,map)) done++;
       else failures.push(chapter);
       // Progress counts settled chapters (done + failed) so the
       // bar reaches the end even when some chapters fail; the

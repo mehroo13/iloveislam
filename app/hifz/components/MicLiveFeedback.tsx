@@ -95,10 +95,12 @@ export default function MicLiveFeedback({
     columnsRef.current = [];
     warningsRef.current.reset();
     warningsKeyRef.current = '__reset__';
-    const draw = () => {
-      if (destroyed) return;
+    let lastDraw = -Infinity;
+    const draw = (now:number) => {
+      if (destroyed || paused) return;
       raf = requestAnimationFrame(draw);
-      if (paused) return; // frozen frame while paused — nothing new arrives
+      if (now-lastDraw < 32) return;
+      lastDraw=now;
       const reading = monitor.read();
       if (!reading) return;
       // Level bar (direct DOM write — no React re-render at 60 fps).
@@ -110,6 +112,7 @@ export default function MicLiveFeedback({
       }
       // Live warnings, from the same reading + the caller's noise floor.
       const live = warningsRef.current.update({
+        nowMs: performance.now(),
         rmsDb: reading.rmsDb,
         peakDb: reading.peakDb,
         floorDb: floorDbRef.current ?? -60,

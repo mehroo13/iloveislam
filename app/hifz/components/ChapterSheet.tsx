@@ -303,10 +303,10 @@ export default function ChapterSheet({
                         </span>
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-[14px] font-bold leading-tight" style={{ color: INK }}>
-                            Juz {j}
+                            {t('reader.juzLabel').replace('{n}',String(j))}
                           </span>
                           <span className="block text-[11px] leading-[1.2]" style={{ color: MUTED }}>
-                            Starts on page {page}
+                            {t('chapter.pageN').replace('{n}',String(page))}
                             {first ? ` · ${first.name}` : ''}
                           </span>
                         </span>

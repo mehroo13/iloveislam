@@ -640,6 +640,7 @@ function DashboardTab({
       <PlannerLaunch />
       <RevisionLaunch />
       <div className="mt-3" data-testid="dashboard-studio-home"><StudioButton /></div>
+      <div className="mt-2"><StudioButton initialTab="lessons" label={t('lesson.title')+' ›'}/></div>
 
       {/* Today's Hifz — Sabaq/Sabqi/Manzil (today's revision+practice). */}
       <SsmDashboardCard onFeatureTap={onFeatureTap} />

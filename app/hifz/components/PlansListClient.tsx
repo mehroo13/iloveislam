@@ -143,7 +143,7 @@ export default function PlansListClient() {
 
           {shown.length === 0 ? (
             <p className="mt-4 text-sm text-[#5b6b62]">
-              No surah matches “{filter.trim()}”. Try a surah name or a number from 1 to 114.
+              {t('list.noMatch')} “<bdi>{filter.trim()}</bdi>” · {t('common.surah')} 1–114
             </p>
           ) : (
             <>
@@ -157,7 +157,7 @@ export default function PlansListClient() {
                     >
                       <span className="flex items-center gap-3 text-base font-medium text-ink">
                         <span className="feat-chip feat-sapphire !h-8 !w-8 !rounded-full text-[13px] font-bold" aria-hidden="true">{s.id}</span>
-                        <span>Surah {s.name} <span className="text-sm font-normal text-muted">· {s.ayahCount} {t('common.ayahs')}</span></span>
+                        <span>{t('common.surah')} {s.name} <span className="text-sm font-normal text-muted">· {s.ayahCount} {t('common.ayahs')}</span></span>
                       </span>
                       <span aria-hidden="true" className="shrink-0 text-muted">›</span>
                     </button>

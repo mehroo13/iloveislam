@@ -13,6 +13,7 @@
 // loaded) — downloaded/read editions stay fully readable offline,
 // and edition switches land on the equivalent ayah without network.
 
+import {localPage, localReaderAvailable} from './local-reader';
 import type { ReaderPageData } from './reader-page';
 import type { MushafEditionId } from './mushaf-edition';
 import { getSurahById } from '../surahs';
@@ -33,6 +34,8 @@ export function trimReaderPageData(data: ReaderPageData): ReaderPageData {
     tajweed: data.tajweed,
     verses: data.verses.map((v) => ({
       verse_key: v.verse_key,
+      text_uthmani: v.text_uthmani,
+      readerReference:v.readerReference, readerFirstToken:v.readerFirstToken,
       juz_number: v.juz_number,
       hizb_number: v.hizb_number,
       words: (v.words ?? []).map((w) => ({
@@ -80,7 +83,7 @@ async function cachedPage(
 /** Construct an edition page offline from cached Madani 1405 pages +
  *  the bundled layout map. Null when any supplying page is missing. */
 async function constructOfflinePage(
-  cache: Cache,
+  cache: Cache | null,
   page: number,
   edition: MushafEditionId,
 ): Promise<ReaderPageData | null> {
@@ -94,11 +97,17 @@ async function constructOfflinePage(
     const v1Pages = layout.v1Pages[String(page)] ?? [page];
     const supplied: ReaderPageData['verses'][] = [];
     let tajweed: ReaderPageData['tajweed'] = {};
-    for (const vp of v1Pages) {
-      const hit = await cachedPage(cache, vp, 'madani-1405');
+    const inputs = await Promise.all(v1Pages.map(vp =>
+      cache ? cachedPage(cache, vp, 'madani-1405') : localPage(vp)));
+    for (const hit of inputs) {
       if (!hit) return null;
       supplied.push(hit.verses);
-      tajweed = { ...tajweed, ...hit.tajweed };
+      // Each compact page includes only its own ayahs. A surah often
+      // spans both inputs, so merging solely by surah loses colours.
+      for (const [id,s] of Object.entries(hit.tajweed ?? {})) {
+        const old = tajweed[Number(id)];
+        tajweed[Number(id)] = old ? {...s, ayahs:{...old.ayahs,...s.ayahs}} : s;
+      }
     }
     const verses = regroupEditionPageClient(layout, page, supplied);
     if (verses.length === 0) return null;
@@ -126,6 +135,7 @@ async function constructOfflinePage(
  *  exists. Concurrent requests for the same page+edition coalesce
  *  into one fetch (v1.24 smoothness: prefetch + swipe + restore can
  *  ask for the same page in the same tick). */
+const local147 = new Map<string, ReaderPageData>();
 const inFlight = new Map<string, Promise<ReaderPageData>>();
 
 export function fetchReaderPageCached(
@@ -147,6 +157,12 @@ async function fetchReaderPageUncoalesced(
   edition: MushafEditionId,
   url: string,
 ): Promise<ReaderPageData> {
+  if (localReaderAvailable()) {
+    if(local147.has(url))return local147.get(url)!;
+    const local = edition === 'madani-1405'
+      ? await localPage(page) : await constructOfflinePage(null,page,edition);
+    if (local) {local147.set(url,local);if(local147.size>4)local147.delete(local147.keys().next().value!);return local;}
+  }
   const cache = await openPageCache();
   try {
     const res = await fetch(url);

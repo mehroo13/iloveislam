@@ -139,6 +139,6 @@ test('binding defaults preserved (mic/lite/saveAudio/banner)', () => {
   assert.match(studio, /engine: 'lite'/);
   assert.match(read('app/globals.css'), /--ili-ad-banner-h/);
   const gradle = read('android/app/build.gradle');
-  assert.ok(gradle.includes('versionCode 42'));
-  assert.ok(gradle.includes('versionName "1.41"'));
+  assert.ok(gradle.includes('versionCode 58'));
+  assert.ok(gradle.includes('versionName "2.0"'));
 });

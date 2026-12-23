@@ -40,6 +40,8 @@ export const metadata: Metadata = {
   },
 };
 
+// Website ISR (v2.0 app copy drops this for static export; the
+// website keeps hourly revalidation of the home shell).
 export const revalidate = 3600;
 
 export default async function HomePage() {

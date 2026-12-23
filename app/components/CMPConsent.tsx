@@ -39,11 +39,8 @@ export default function CMPConsent() {
 
   useEffect(() => {
     // Packaged app: never show the website cookie banner and never
-    // load AdSense/GA in the WebView. The app's ads are AdMob with
-    // UMP consent (privacy policy §7 distinguishes the two); the
-    // banner copy ("cookies for advertising (Google AdSense)") is
-    // website-only and wrong in the app. Website behaviour unchanged:
-    // window.Capacitor is undefined there.
+    // load AdSense/GA in the WebView (AdMob + UMP there instead).
+    // Website behaviour unchanged: window.Capacitor is undefined.
     if (isCapacitorApp()) return;
     try {
       // Drop the old silently-written grant: it was never a real choice.
@@ -135,9 +132,11 @@ export default function CMPConsent() {
       // on focus only) sits above it.
       // paddingBottom: safe-area inset so the buttons clear the phone's
       // home indicator / browser toolbar; falls back to the py-3
-      // padding when env() is unsupported. + the AdMob banner reserve
-      // var (0px on the website, where this banner now only renders;
-      // the packaged app is gated out in the effect above).
+      // padding when env() is unsupported. v1.12: + the AdMob banner
+      // reserve — this banner is not gated out of the packaged app,
+      // and the native banner overlays the WebView regardless of
+      // z-index, so Accept/Decline must sit above its reserve.
+      // 0px on the website: web layout unchanged.
       className="fixed inset-x-0 bottom-0 z-[100] border-t border-[#e5e0d3] bg-white/95 px-4 py-3 shadow-[0_-4px_24px_rgba(0,0,0,0.08)] backdrop-blur"
       style={{
         paddingBottom:

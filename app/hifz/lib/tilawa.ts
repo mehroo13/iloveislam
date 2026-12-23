@@ -1,3 +1,5 @@
+import { PendingSpans, PassageCheck } from './recitation-evidence';
+import {qalam150} from './qalam150';
 /**
  * app/hifz/lib/tilawa.ts — Engine adapter for the recitation coach.
  *
@@ -27,19 +29,10 @@
  *    `ENGINE_TIER_POLICY` = `'lite'`) and every call site passes
  *    `readEngineTierChoice()`, so `tier: 'auto'` (which would let
  *    Tilawa pick by device) is never used.
- *    `onnxruntime-web` is pinned to 1.30.0 (TILAWA_ORT_VERSION)
- *    because that is the version whose jsep WASM pair ships bundled
- *    in the app (`public/tilawa/v2/runtime/ort/1.30.0/`) and that
- *    Tilawa hosts at tilawa.dev for the website; a newer ORT would
- *    fail to load its WASM files. In the app the SDK is always
- *    pointed at the bundled pair via `wasmPaths`
- *    (resolveTilawaWasmPaths) — for BOTH tiers: the full tier's
- *    assetBase is the CDN (its model downloads), and without an
- *    explicit wasmPaths the SDK derives the runtime URL from that
- *    CDN base, so a full-tier load fetched its WASM from
- *    tilawa.dev and died offline / on any CDN failure with a
- *    provider error that then poisoned the in-page lite fallback
- *    (ORT backend abort is sticky for the page lifetime).
+ *    `onnxruntime-web` is pinned to 1.30.0 because that is the
+ *    version Tilawa hosts its WASM runtime for at tilawa.dev (verified:
+ *    tilawa.dev/v3/runtime/ort/1.30.0/ hosts the jsep pair); a newer ORT
+ *    would fail to load its WASM files.
  *  - Downloads report progress (`onProgress`) and are cancellable via
  *    `AbortSignal`. Files are cached by the Cache API after the first
  *    download, so repeat visits are near-instant and the coach can work
@@ -147,7 +140,12 @@ import {
   provisionalAnchorIndex, headCertV2Decision, headCertFirstLockSpanDecision,
   PENDING_GREEN_MIN_DELAY_MS,
 } from './recitation-anchor';
+import { ResumeEvidence } from './resume-evidence';
+import { reconcile147 } from './reconcile147';
+import { phoneRows } from '../data/mic-phones';
+import { PositionGuard, omissionLength } from './position-guard';
 export type { MicVariant, WordEvidence };
+import { capturePipe, ungraded } from './live-pipe';
 import { Pcm16Downsampler, TAKE_SAMPLE_RATE } from './pcm-wav';
 import type { StopStage } from './mic-state';
 import { planLongReviewWindows, planReanalysisFeed, routeCheckerEvent, windowsCoverage, type CoachMode } from './recitation-studio';
@@ -183,58 +181,6 @@ export type EngineTier = 'auto' | 'full' | 'lite';
 export const TILAWA_CDN_ASSET_BASE = 'https://tilawa.dev/v3/';
 /** Path of the bundled lite assets inside the app (`public/tilawa/v2/`). */
 export const TILAWA_LOCAL_ASSET_PATH = '/tilawa/v2/';
-/**
- * Pinned onnxruntime-web version. MUST equal the `onnxruntime-web`
- * pin in package.json AND the bundled runtime directory
- * `public/tilawa/v2/runtime/ort/<version>/` (guarded by
- * tests/tilawa-engine-guard.test.mjs + scripts/check-tilawa-assets.mjs):
- * the SDK loads `ort-wasm-simd-threaded.jsep.{mjs,wasm}` from
- * wasmPaths, and a version skew there is a provider load failure.
- */
-export const TILAWA_ORT_VERSION = '1.30.0';
-/** Path of the bundled ORT WASM pair inside the app, for `wasmPaths`. */
-export const TILAWA_LOCAL_WASM_PATH = `/tilawa/v2/runtime/ort/${TILAWA_ORT_VERSION}/`;
-
-/**
- * The runtime facts the asset/wasm resolvers key on, injectable so
- * the guard tests can exercise in-app vs website without a DOM.
- * Production callers omit it and get the live window's facts.
- */
-export interface TilawaRuntimeEnv {
-  /** `window.location.origin` (`https://localhost` in the packaged app). */
-  origin?: string;
-  /** True when the Capacitor bridge (`window.Capacitor`) is present. */
-  hasCapacitor?: boolean;
-}
-
-function currentTilawaRuntimeEnv(): TilawaRuntimeEnv {
-  if (typeof window === 'undefined') return {};
-  return {
-    origin: window.location.origin,
-    hasCapacitor:
-      typeof (window as unknown as { Capacitor?: unknown }).Capacitor !== 'undefined',
-  };
-}
-
-/**
- * True in the packaged Capacitor app. Keying on the bridge, not the
- * exact origin string, keeps bundled assets local even if the
- * WebView origin ever gains a port; the exact `https://localhost`
- * origin also counts (bridge not yet injected / harness). Mirrors
- * the bundled-runtime check in lib/silero-vad.ts.
- */
-export function isTilawaInApp(env: TilawaRuntimeEnv = currentTilawaRuntimeEnv()): boolean {
-  return env.hasCapacitor === true || env.origin === 'https://localhost';
-}
-
-/** Absolute URL of a bundled path on the app origin (never throws). */
-function tilawaLocalUrl(path: string, env: TilawaRuntimeEnv): string {
-  try {
-    return new URL(path, env.origin ?? 'https://localhost').href;
-  } catch {
-    return `https://localhost${path}`;
-  }
-}
 
 /**
  * Resolve the asset base for one tier (B-1, v1.7). Evaluated lazily at
@@ -256,52 +202,22 @@ function tilawaLocalUrl(path: string, env: TilawaRuntimeEnv): string {
  *    SDK, so the localhost base (lite files only) could 404 a full
  *    load. No caller passes `'auto'` (see ENGINE_TIER_POLICY).
  */
-export function resolveTilawaAssetBase(
-  tier: EngineTier,
-  env: TilawaRuntimeEnv = currentTilawaRuntimeEnv(),
-): string {
+export function resolveTilawaAssetBase(tier: EngineTier): string {
   if (tier === 'full') return TILAWA_CDN_ASSET_BASE;
-  // Packaged app (see isTilawaInApp): the bundled lite model stays
-  // local — the lite default must never hit the CDN.
-  if (tier === 'lite' && isTilawaInApp(env)) {
-    return tilawaLocalUrl(TILAWA_LOCAL_ASSET_PATH, env);
+  if (tier === 'lite' && typeof window !== 'undefined') {
+    const origin = window.location.origin;
+    // Packaged app: Capacitor bridge present (origin https://localhost
+    // in production). Keying on the bridge, not the exact origin
+    // string, keeps the bundled lite model local even if the WebView
+    // origin ever gains a port — lite default must never hit the CDN.
+    const inApp = typeof (window as unknown as { Capacitor?: unknown }).Capacitor !== 'undefined';
+    if (inApp || origin === 'https://localhost') {
+      return new URL(TILAWA_LOCAL_ASSET_PATH, origin).href;
+    }
   }
   const baked = process.env.NEXT_PUBLIC_TILAWA_ASSET_BASE;
   if (baked) return baked.endsWith('/') ? baked : `${baked}/`;
   return TILAWA_CDN_ASSET_BASE;
-}
-
-/**
- * Resolve the SDK `wasmPaths` (where onnxruntime-web's
- * `.jsep.mjs`/`.jsep.wasm` pair is served from) for one tier.
- *
- * The SDK default is `<assetBase>runtime/ort/<ortVersion>/`, which
- * is correct only when the asset base is the bundled copy. For the
- * full tier assetBase is always the Tilawa CDN (the 68 MB model is
- * not bundled), so the default sent the in-app full load to
- * `https://tilawa.dev/v3/runtime/ort/1.30.0/` for its WASM: offline
- * (or any CDN failure) that fetch died, ORT aborted, the abort was
- * sticky for the page, and the lite fallback then failed with the
- * same cached provider error — the mic was bricked until an app
- * restart even though the exact runtime pair ships in the APK.
- *
- *  - In the app (either tier, incl. the lite fallback): the bundled
- *    pair, `https://localhost/tilawa/v2/runtime/ort/1.30.0/` — the
- *    same location lib/silero-vad.ts points the shared ORT runtime
- *    at, so the two never fight over `ort.env.wasm.wasmPaths`.
- *    Only the full MODEL still downloads from the CDN; its runtime
- *    never does, so a cached full model also works fully offline.
- *  - On the website: `undefined` — the SDK derives wasmPaths from
- *    the asset base (CDN, or a baked mirror) exactly as before;
- *    the website does not ship the bundled pair at that path.
- */
-export function resolveTilawaWasmPaths(
-  tier: EngineTier,
-  env: TilawaRuntimeEnv = currentTilawaRuntimeEnv(),
-): string | undefined {
-  void tier; // both tiers share the one bundled runtime in-app
-  if (!isTilawaInApp(env)) return undefined;
-  return tilawaLocalUrl(TILAWA_LOCAL_WASM_PATH, env);
 }
 
 export interface EngineLoadProgress {
@@ -421,36 +337,6 @@ export function classifyLoadError(err: unknown, fallbackStage: EngineLoadStage =
   return new EngineLoadError(stage, kind, err);
 }
 
-/**
- * Sticky provider failure (provider-load fix): when ORT cannot run
- * the model — e.g. its WASM pair could not be fetched/instantiated —
- * the backend abort is cached inside onnxruntime-web for the rest of
- * the page lifetime. Every later in-page attempt (the lite fallback
- * after a full failure, a Try-again tap, another screen's warm)
- * re-throws the same provider error without re-fetching anything,
- * so an in-page retry can NEVER succeed; only a fresh page can.
- * loadEngine() records the first provider-kind failure here and
- * turns the NEXT load attempt into a page reload (see loadEngine).
- * The first failure itself never reloads — the user sees the honest
- * error and chooses to retry.
- */
-let providerLoadFailedInPage = false;
-
-/** True once a provider-kind load failure has poisoned this page. */
-export function hasProviderLoadFailedInPage(): boolean {
-  return providerLoadFailedInPage;
-}
-
-/**
- * Record a final load failure; returns it unchanged for `throw`.
- * Only provider-kind failures stick (see above) — network/storage/
- * integrity failures retry in-page as before.
- */
-function noteFinalLoadFailure(err: EngineLoadError): EngineLoadError {
-  if (err.kind === 'provider') providerLoadFailedInPage = true;
-  return err;
-}
-
 /** One expected word, as the coach passes it in. */
 export interface ExpectedAyah {
   surah: number;
@@ -544,6 +430,7 @@ export interface PronunciationNote {
 }
 
 export interface SessionResult {
+  interrupted?:boolean;
   words: SessionWordResult[];
   /** Words heard correctly / words the reciter reached. */
   correctCount: number;
@@ -820,7 +707,7 @@ export const SHORT_AYAH_AMBIGUOUS_MAX_COST = 0.05;
  * (measured 14-16 s tap-to-recording in QA, first word dropped by
  * the 15 s window). Correctness over drain lag.
  */
-export const TAP_BUFFER_MAX_MS = 30000;
+export const TAP_BUFFER_MAX_MS = 120000;
 /**
  * Shortest buffer worth draining, ms. The old 500 ms discard dropped
  * the opening of a warm take when the reciter starts speaking at the
@@ -971,6 +858,8 @@ export interface PreparedMicCapture {
 }
 
 export interface StartSessionOptions {
+  /** Reader opt-in. False preserves 1.44 scoring and pending timings. */
+  positionGuard?: boolean;
   surah: number;
   fromAyah: number;
   toAyah: number;
@@ -1012,8 +901,6 @@ export interface StartSessionOptions {
   helpKeys?: Set<string>;
   /** v1.29 second verification after Stop (default on). */
   verifySecond?: boolean;
-  /** v1.45 precise tracking: skipped/repeated-word guard. Default on. */
-  positionGuard?: boolean;
   /** Internal: this session IS the second pass. */
   secondPass?: boolean;
   /** Legacy, ignored: one mic only. Accepted so older callers /
@@ -1271,6 +1158,30 @@ export function autoTierLabel(): string {
  * once the engine is ready, so prepareMicrophone() always finds it.
  */
 let webModule: typeof import('@tilawa/core/web') | null = null;
+// A failed ORT registry remains failed for the document lifetime. Keep the
+// recognition algorithm and assets unchanged and retry the CPU runtime only.
+type CpuStart = typeof import('@tilawa/core/web')['createTilawa'];
+let recoveryLoader: Promise<CpuStart> | undefined;
+function loadRecovery(): Promise<CpuStart> {
+  if (recoveryLoader) return recoveryLoader;
+  recoveryLoader = new Promise<CpuStart>((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = new URL('/tilawa/compat/cpu.js', window.location.origin).href;
+    const timer = setTimeout(() => finish(), 15000);
+    function finish(start?: CpuStart) {
+      clearTimeout(timer);
+      script.remove();
+      if (start) resolve(start);
+      else reject(new Error('Cannot initialise bundled CPU recovery'));
+    }
+    script.onload = () => finish((window as Window & {IliRecovery142?: {start: CpuStart}}).IliRecovery142?.start);
+    script.onerror = () => finish();
+    document.head.appendChild(script);
+  }).catch((e) => { recoveryLoader = undefined; throw e; });
+  return recoveryLoader;
+}
+let preferRecovery = false;
+
 
 /**
  * Warm just the `@tilawa/core/web` JS module (no model download) so
@@ -1352,6 +1263,7 @@ export interface TapBufferDrain {
 }
 
 interface TapBufferController {
+  pipe: ReturnType<typeof capturePipe>;
   /** Wall ms tapped so far (tap/grant → now). */
   elapsedMs(): number;
   /**
@@ -1361,6 +1273,8 @@ interface TapBufferController {
    * take recorder, so stopping it here would lose the rest of the
    * take. Null when nothing is buffered yet.
    */
+  sync147?(): Promise<void>;
+  finishOpening?(): void;
   snapshot(): TapBufferDrain | null;
   /**
    * Stop the tap and return the whole take as 16 kHz 16-bit PCM
@@ -1386,17 +1300,16 @@ interface TapBufferController {
 /** In-tap buffers, keyed by the capture they belong to. Module-level
  * so `startMic()` can drain the buffer `prepareMicrophoneStandalone()`
  * started, without changing the public PreparedMicCapture shape. */
+let tapAt147=-Infinity;
 const tapBuffers = new WeakMap<PreparedMicCapture, TapBufferController>();
 
 /** The tap worklet: same shape as @tilawa/core's own `tilawa-tap` —
  * copy each 128-frame input block to the main thread. Kept separate
  * (own processor name) so the live take's worklet is untouched. */
-// v1.29: batch ~10ms per message (was one message per 128-frame
-// render quantum, ~2.7ms) — ~4x fewer main-thread messages while
-// highlighting, same audio, no added evidence delay beyond 10ms.
+// Recording tap batches 40 ms. Flush any remaining samples before acknowledging stop.
 const TAP_WORKLET = `registerProcessor("tilawa-tap-buffer", class extends AudioWorkletProcessor {
-  constructor(){super();this.size=Math.max(128,Math.round(sampleRate/100));this.buf=new Float32Array(this.size);this.used=0;}
-  process(inputs){const c=inputs[0]&&inputs[0][0];if(c){for(let j=0;j<c.length;){const n=Math.min(c.length-j,this.size-this.used);this.buf.set(c.subarray(j,j+n),this.used);this.used+=n;j+=n;if(this.used===this.size){this.port.postMessage(this.buf);this.buf=new Float32Array(this.size);this.used=0;}}}return true;}
+  constructor(){super();this.size=Math.max(128,Math.round(sampleRate/25));this.buf=new Float32Array(this.size);this.used=0;this.port.onmessage=()=>{if(this.used){this.port.postMessage(this.buf.slice(0,this.used));this.used=0;}this.port.postMessage("ready147");};}
+  process(inputs){const c=inputs[0]&&inputs[0][0];if(!c&&this.seen){this.blank=(this.blank||0)+128;if(this.blank>=sampleRate/4&&!this.warned){this.warned=true;this.port.postMessage("lost59")}}if(c){this.seen=true;this.blank=0;for(let j=0;j<c.length;){const n=Math.min(c.length-j,this.size-this.used);this.buf.set(c.subarray(j,j+n),this.used);this.used+=n;j+=n;if(this.used===this.size){this.port.postMessage(this.buf,[this.buf.buffer]);this.buf=new Float32Array(this.size);this.used=0;}}}return true;}
 });`;
 
 /** One module load per context: addModule is async, and the tap must
@@ -1406,6 +1319,9 @@ const tapWorkletModules = new WeakMap<AudioContext, Promise<void>>();
 
 function startTapBuffer(handle: PreparedMicrophone, context: AudioContext): TapBufferController | null {
   if (typeof AudioWorkletNode === 'undefined' || !context.audioWorklet) return null;
+  const pipe=capturePipe(context,()=>handle.release());
+  let opening147 = true;
+  let ack147:(()=>void)|null=null;
   const blocks: Float32Array[] = [];
   let totalSamples = 0;
   let truncated = false;
@@ -1441,6 +1357,7 @@ function startTapBuffer(handle: PreparedMicrophone, context: AudioContext): TapB
     };
   };
   const disconnect = () => {
+    pipe.cleanup();
     if (node) {
       try { node.port.onmessage = null; } catch { /* ignore */ }
       try { node.disconnect(); } catch { /* ignore */ }
@@ -1471,6 +1388,8 @@ function startTapBuffer(handle: PreparedMicrophone, context: AudioContext): TapB
         source = context.createMediaStreamSource(stream);
         node = new AudioWorkletNode(context, 'tilawa-tap-buffer');
         node.port.onmessage = (ev: MessageEvent) => {
+          if(ev.data==="lost59"){pipe.lost();return;}
+          if(ev.data==="ready147"){ack147?.();return;}
           if (stopped) return;
           const data = ev.data as Float32Array;
           if (!data || data.length === 0) return;
@@ -1501,6 +1420,8 @@ function startTapBuffer(handle: PreparedMicrophone, context: AudioContext): TapB
           } else {
             recordTruncated = true;
           }
+          pipe.feed(data);
+          if(!opening147)return;
           // SLIDING WINDOW (mic round 2, Job 1): keep the LAST
           // TAP_BUFFER_MAX_MS of audio, not the first. The old code
           // dropped everything past 15 s — exactly the window a
@@ -1520,7 +1441,7 @@ function startTapBuffer(handle: PreparedMicrophone, context: AudioContext): TapB
             totalSamples = tail.length;
             truncated = true;
           } else {
-            blocks.push(Float32Array.from(data));
+            blocks.push(data);
             totalSamples += data.length;
           }
         };
@@ -1531,17 +1452,19 @@ function startTapBuffer(handle: PreparedMicrophone, context: AudioContext): TapB
         source.connect(node);
         node.connect(mute);
         mute.connect(context.destination);
+        pipe.connected(stream);
+        node.onprocessorerror=pipe.lost;
         startedAt = Date.now();
         console.log('[tilawa] tap-buffer-started:', JSON.stringify({ wallMs: Math.round(performance.now()), sampleRate: context.sampleRate }));
       } catch (e) {
-        console.log('[tilawa] tap-buffer-start-failed:', JSON.stringify({ error: e instanceof Error ? e.message : String(e) }));
+        pipe.failed();console.log('[tilawa] tap-buffer-start-failed:', JSON.stringify({ error: e instanceof Error ? e.message : String(e) }));
         disconnect();
       }
     }).catch((e) => {
-      console.log('[tilawa] tap-buffer-start-failed:', JSON.stringify({ error: e instanceof Error ? e.message : String(e) }));
+      pipe.failed();console.log('[tilawa] tap-buffer-start-failed:', JSON.stringify({ error: e instanceof Error ? e.message : String(e) }));
     });
   }).catch((e) => {
-    console.log('[tilawa] tap-buffer-stream-failed:', JSON.stringify({ error: e instanceof Error ? e.message : String(e) }));
+    pipe.failed();console.log('[tilawa] tap-buffer-stream-failed:', JSON.stringify({ error: e instanceof Error ? e.message : String(e) }));
   });
   const elapsedMs = (): number => (startedAt === null ? 0 : Date.now() - startedAt);
   const snapshot = (): TapBufferDrain | null => {
@@ -1584,7 +1507,8 @@ function startTapBuffer(handle: PreparedMicrophone, context: AudioContext): TapB
     recordedSamples = 0;
     pcm16Listeners.clear();
   };
-  return { elapsedMs, snapshot, stopTakeRecording, subscribePcm16, discard };
+  return { pipe, elapsedMs, sync147(){if(!node)return Promise.resolve();return new Promise<void>(resolve=>{const done=()=>{clearTimeout(timer);ack147=null;resolve()};const timer=setTimeout(()=>{pipe.lost();done()},3000);ack147=done;try{node!.port.postMessage("flush147")}catch{pipe.lost();done()}})},finishOpening(){opening147=false;blocks.length=0;totalSamples=0;},
+    snapshot, stopTakeRecording, subscribePcm16, discard };
 }
 
 /**
@@ -1676,7 +1600,7 @@ export function prepareMicrophoneStandalone(): PreparedMicCapture {
     },
   );
   const buffer = startTapBuffer(handle, handle.context);
-  if (buffer) tapBuffers.set(capture, buffer);
+  if (buffer) { tapAt147=performance.now();tapBuffers.set(capture, buffer); }
   return capture;
 }
 
@@ -1990,21 +1914,6 @@ export async function loadEngine(opts: LoadEngineOptions = {}): Promise<Recitati
     // this caller too, not the first caller's alone.
     return joinSharedLoad(cached, opts);
   }
-  // Provider-retry reload (see providerLoadFailedInPage): a
-  // provider-kind failure poisons ORT for this page, so retrying
-  // in-page — Try again, a mic tap, another screen's warm — can
-  // only re-throw the cached abort. The retry therefore reloads
-  // the page for a fresh runtime instead of attempting a doomed
-  // load. The first failure never reaches here (the flag is set as
-  // it is thrown), so nothing reloads without a subsequent load
-  // attempt; a caller that already cancelled does not reload.
-  if (providerLoadFailedInPage && !opts.signal?.aborted && typeof window !== 'undefined') {
-    console.warn('[tilawa] provider failure is sticky in this page; reloading for a fresh ORT runtime');
-    window.location.reload();
-    // The page is unloading; never settle, so callers do not flash
-    // a second error or prepare a mic into the dying page.
-    return new Promise<RecitationEngine>(() => undefined);
-  }
   sharedEngineRefCount++;
   const shared: SharedLoad = {
     listeners: new Set(),
@@ -2052,7 +1961,43 @@ export async function loadEngine(opts: LoadEngineOptions = {}): Promise<Recitati
         console.warn('[tilawa] v2 cache clear failed, will retry next load:', err);
       }
     }
-    const { createTilawa } = web;
+    let usedRecovery = false;
+    const packaged = typeof document !== 'undefined' && typeof window !== 'undefined' &&
+      (window.location.origin === 'https://localhost' || !!(window as Window & {Capacitor?: unknown}).Capacitor);
+    const createTilawa: CpuStart = async (options) => {
+      if (!preferRecovery) {
+        try {
+          // Packaged app: even Full uses local runtime files; only the
+          // model tier changes. Website: SDK defaults (CDN runtime).
+          return packaged
+            ? await web.createTilawa({ ...options, threads: 1, providers: ['wasm'],
+                wasmPaths: new URL('/tilawa/v2/runtime/ort/1.30.0/', window.location.origin).href })
+            : await web.createTilawa(options);
+        } catch (error) {
+          if (options?.signal?.aborted || isEngineAbortError(error)) throw error;
+          if (classifyLoadError(error, 'model').kind !== 'provider') throw error;
+          console.warn('[tilawa] Primary backend unavailable. Retrying with local CPU runtime.');
+        }
+      }
+      try {
+        // CPU compatibility recovery (checker-load fix). v2.0 gates
+        // this to the packaged app; the website keeps it too — a
+        // provider failure in a phone browser must not brick the mic.
+        // On the website the recovery loads the LITE tier (the old
+        // website behaviour), never the 68 MB full model on CPU.
+        const start = await loadRecovery();
+        if (options?.signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
+        const engine = await start(packaged ? options : {
+          ...options, tier: 'lite', assetBase: resolveTilawaAssetBase('lite'),
+        });
+        preferRecovery = usedRecovery = true;
+        console.info('[tilawa] Compatibility CPU runtime active');
+        return engine;
+      } catch (error) {
+        if (!isEngineAbortError(error)) recoveryLoader = undefined;
+        throw error;
+      }
+    };
     // B-3: name a broken Cache API BEFORE the download starts — the
     // probe opens the cache and round-trips a test put/delete. A
     // failed probe does not block the load: the storage below falls
@@ -2131,14 +2076,6 @@ export async function loadEngine(opts: LoadEngineOptions = {}): Promise<Recitati
         // (68 MB, not bundled), lite from the bundled
         // https://localhost/tilawa/v2/ copy in the Capacitor app.
         assetBase: resolveTilawaAssetBase(loadTier),
-        // Provider-load fix: pin the ORT WASM pair to the bundled
-        // copy in-app for BOTH tiers (see resolveTilawaWasmPaths).
-        // Without this the SDK derives wasmPaths from assetBase,
-        // so the full tier fetched its runtime from tilawa.dev and
-        // a CDN/offline failure aborted ORT stickily, taking the
-        // lite fallback down with it. Undefined on the website:
-        // the SDK's assetBase-derived default stands there.
-        wasmPaths: resolveTilawaWasmPaths(loadTier),
         // B-3/B-4: the SHA-verifying, memory-fallback store (above).
         storage,
         signal: shared.internal.signal,
@@ -2156,31 +2093,6 @@ export async function loadEngine(opts: LoadEngineOptions = {}): Promise<Recitati
                 emitProgress(p.stage, p.fraction, p.fromCache, p.loaded, p.total);
               }
             },
-      });
-    };
-
-    const loadCompatTier = async (): Promise<Tilawa> => {
-      const w = window as unknown as { IliRecovery142?: (o: unknown) => Promise<Tilawa> };
-      if (!w.IliRecovery142) {
-        await new Promise<void>((resolve, reject) => {
-          const el = document.createElement('script');
-          el.src = '/tilawa/compat/cpu.js';
-          const timer = setTimeout(() => reject(new Error('Cannot initialise bundled CPU recovery')), 15000);
-          el.onload = () => { clearTimeout(timer); resolve(); };
-          el.onerror = () => { clearTimeout(timer); reject(new Error('Cannot initialise bundled CPU recovery')); };
-          document.head.appendChild(el);
-        });
-      }
-      if (!w.IliRecovery142) throw new Error('Cannot initialise bundled CPU recovery');
-      currentLoadTier = 'lite';
-      return w.IliRecovery142({
-        tier: 'lite', models: 'v3', telemetry: false,
-        assetBase: resolveTilawaAssetBase('lite'),
-        storage, signal: shared.internal.signal,
-        onProgress: (p: { stage: string; fraction: number; fromCache: boolean; loaded: number; total: number }) => {
-          if (p.stage === 'warmup') emitProgress('model', 1, p.fromCache, p.loaded, p.total);
-          else if (p.stage === 'model' || p.stage === 'reference') emitProgress(p.stage, p.fraction, p.fromCache, p.loaded, p.total);
-        },
       });
     };
     let tilawa: Tilawa;
@@ -2204,27 +2116,7 @@ export async function loadEngine(opts: LoadEngineOptions = {}): Promise<Recitati
       // as before.
       const aborted = shared.internal.signal.aborted || isEngineAbortError(err);
       if (aborted) throw err;
-      const classified = classifyLoadError(err, 'model');
-      // Provider failures are sticky in-page (ORT caches the
-      // backend abort): the lite fallback would only re-throw the
-      // same cached error and mask the real one, so do not attempt
-      // it. Record the poison; the next load attempt reloads the
-      // page for a fresh runtime (see loadEngine head).
-      if (classified.kind === 'provider') {
-        // v1.45 CPU compatibility runtime (checker-load fix): the
-        // bundled ORT 1.22 wasm-only bundle recovers devices where
-        // the primary provider cannot run the model. Same lite
-        // model, telemetry off, checksum-pinned inside cpu.js.
-        try {
-          console.warn('[tilawa] Primary backend unavailable. Retrying with local CPU runtime.');
-          tilawa = await loadCompatTier();
-          effectiveTier = 'lite';
-          downgradedFlag = tier !== 'lite';
-        } catch (compatErr) {
-          console.error('[tilawa] CPU compatibility runtime failed:', compatErr);
-          throw noteFinalLoadFailure(classified);
-        }
-      } else if (tier !== 'full') throw noteFinalLoadFailure(classified);
+      if (tier !== 'full') throw classifyLoadError(err, 'model');
       console.error('[tilawa] full-tier load failed, falling back to bundled lite tier:', err);
       effectiveTier = 'lite';
       downgradedFlag = true;
@@ -2237,9 +2129,13 @@ export async function loadEngine(opts: LoadEngineOptions = {}): Promise<Recitati
         tilawa = await loadTier('lite');
       } catch (retryErr) {
         if (shared.internal.signal.aborted || isEngineAbortError(retryErr)) throw retryErr;
-        throw noteFinalLoadFailure(classifyLoadError(retryErr, 'model'));
+        throw classifyLoadError(retryErr, 'model');
       }
       console.warn('[tilawa] lite fallback active: engine tier is lite, not full');
+    }
+    if (usedRecovery && !packaged) {
+      effectiveTier = 'lite';
+      downgradedFlag = tier !== 'lite';
     }
     // Permanent diagnostic: the adapter never reads backend/fallbacks —
     // log them once per load so live verification can report the actual
@@ -2260,7 +2156,7 @@ export async function loadEngine(opts: LoadEngineOptions = {}): Promise<Recitati
       modelId: tilawa.model.id,
       modelVersion: tilawa.model.version,
       backend: tilawa.model.backend,
-      fallbacks: [...(tilawa.model.fallbacks ?? [])],
+      fallbacks: [...(tilawa.model.fallbacks ?? []), ...(usedRecovery ? ['Local CPU compatibility runtime 1.22.0'] : [])],
       prepareMicrophone(): PreparedMicCapture {
         return prepareMicrophoneStandalone();
       },
@@ -2329,7 +2225,13 @@ export async function loadEngine(opts: LoadEngineOptions = {}): Promise<Recitati
       sharedWarmupState = 'warming';
       emitProgress('warmup', 0, true, 0, 1);
       await new Promise((r) => setTimeout(r, 0));
-      warmupSession(engine);
+      const beforeWarm=sessionsCreated;
+      setTimeout(()=>{
+        if(!warmedEngines.has(engine)){
+          if(sessionsCreated===beforeWarm){if(performance.now()-tapAt147>120000)warmupSession(engine);else sharedWarmupState="idle";}
+          else {warmedEngines.add(engine);sharedWarmupState='warmed';}
+        }
+      },1500);
       emitProgress('warmup', 1, true, 1, 1);
     }
     // Terminal progress event: the load is done (warmed), overall 1.
@@ -2534,6 +2436,20 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
   );
   const ayahKeyByIndex = orderedKeys.map((k) => k.split(':').slice(0, 2).join(':'));
   const aliasHorizons = computeAliasHorizons(normalisedWords, ayahKeyByIndex);
+  const precise=opts.positionGuard===true;
+  const sequence=precise ? new PositionGuard(normalisedWords) : null;
+  const exactOmissions=new Map<string,number>();
+  const suspectEnds=new Map<string,number>();
+  const resumeStarts=new Set<number>();
+  const restarts = new ResumeEvidence();
+  const boundaryReview = new Map<string,number[]>();
+  const protectedBoundary=(i:number)=>{
+    for(const indices of boundaryReview.values()) if(indices.includes(i))return true;
+    return false;
+  };
+  const resumeConfirmed=new Set<number>();
+  const ambiguousSkips=new Map<string,number[]>();
+  const unresolvedEcho=new Set<number>();
 
   // Live state, updated from position + checker events.
   // H2 (2026-11-27): ONLY locked observations count as "reached".
@@ -2552,6 +2468,7 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
    * this exact word conf>=0.5; directWeak = locked conf<0.5;
    * spanEvidence = span/cover membership only (weak), upgraded to
    * 'span-clean' only under the near-zero absolute error budget. */
+  const opening150=qalam150();
   const directLocks = new Map<string, { confidence: number; timeMs: number }[]>();
   const spanEvidence = new Map<string, 'span' | 'span-clean'>();
   const resolvedPending = new Map<string, {
@@ -2581,11 +2498,12 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
     idx: number; confidence: number; timeMs: number;
     kind: 'direct' | 'span-clean';
   }>();
-  const suspectedById = new Map<string, string>();
+  const pendingSpans=new PendingSpans();
+  const passageCheck=new PassageCheck();
   /** Audio time each checker id was first suspected (resolved
    * omission credit must postdate it — see resolvedCreditLock). */
   const suspectedTimeById = new Map<string, number>();
-  const suspectedKeys = new Set<string>();
+  const suspectedKeys = pendingSpans.keys;
   /** Unresolved suspected omissions by checker id -> passage idx. */
   const suspectedOmissionById = new Map<string, number>();
   /** Latest session-audio clock seen on any engine event. */
@@ -2593,15 +2511,10 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
   /** Max passage index with a direct (conf>=0.5) lock, or -1. */
   let directFrontierIdx = -1;
   let pendingGreenTimer: ReturnType<typeof setTimeout> | null = null;
-  const directIndicesSet = (): Set<number> => {
-    const out = new Set<number>();
-    for (const [k, locks] of directLocks) {
-      if (!locks.some((l) => l.confidence >= ANCHOR_MIN_CONFIDENCE)) continue;
-      const ki = orderedIndex.get(k);
-      if (ki !== undefined) out.add(ki);
-    }
-    return out;
-  };
+  // Maintain the support index incrementally. A long take no longer scans
+  // all prior locks for every live callback. Withdrawals remove the index.
+  const strongIndices = new Set<number>();
+  const directIndicesSet = () => strongIndices;
   const addPendingGreen = (
     key: string, idx: number, confidence: number, timeMs: number,
     kind: 'direct' | 'span-clean',
@@ -2616,22 +2529,47 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
       kind: prev?.kind === 'direct' ? 'direct' : kind,
     });
   };
+  let nextPendingAt=Infinity;
   const flushPendingGreen = (uptoIdx: number, nowMs = lastEventTimeMs) => {
     if (!pendingGreen.size || stopped) return;
     const frontierIdx = Math.max(uptoIdx, directFrontierIdx);
     const directIndices = directIndicesSet();
     const suspectedOmissions = [...suspectedOmissionById.values()];
+
+    const blocked=(i:number) => {
+      if(!precise) return suspectedOmissions;
+      // A confirmed local sequence beyond the gap has independent evidence.
+      // Keep the disputed positions protected, release the following run.
+      for (const [id,start] of suspectedOmissionById) {
+        if (i<start) continue;
+        const end=suspectEnds.get(id) ?? start;
+        if (i<=end) return [i];
+        let resumed=false;
+        for(let d=Math.max(end+1,i-3);d<=i;d++){
+          if(directIndices.has(d) && !suspectedKeys.has(orderedKeys[d])) { resumed=true;break; }
+        }
+        if(!resumed && !resumeConfirmed.has(i)) return [i];
+      }
+      return [];
+    };
     let earliestTimeHoldMs = Number.POSITIVE_INFINITY;
     for (const [k, pg] of [...pendingGreen]) {
       if (flagged.has(k) || uncertainFlags.has(k) || suspectedKeys.has(k)) {
         pendingGreen.delete(k);
         continue;
       }
+      // A leap across a word can be followed by a checker event in
+      // the same audio tick. Never let that leap certify the previous
+      // candidate. Give the checker its full window around gaps.
+      const contiguous=directIndices.has(pg.idx+1);
+      const delay=precise && (resumeConfirmed.has(pg.idx) || (contiguous && directIndices.has(pg.idx+2)))
+        ? (pg.confidence>=.8 && contiguous && directIndices.has(pg.idx+2) && !aliasHorizons.has(pg.idx) ? 350 : 700) : PENDING_GREEN_MIN_DELAY_MS;
+      if(precise && (protectedBoundary(pg.idx) || unresolvedEcho.has(pg.idx) || withdrawnKeys.has(k) || captureLossKeys.has(k) || checkerUncertainKeys.has(k))){pendingGreen.delete(k);continue;}
       const decision = pendingGreenGate({
-        idx: pg.idx, timeMs: pg.timeMs, nowMs, frontierIdx,
+        idx: pg.idx, timeMs: pg.timeMs, nowMs: nowMs + PENDING_GREEN_MIN_DELAY_MS - delay, frontierIdx,
         directIndices, anchorIndex, scoringFloorIndex,
         aliasHazards: aliasHorizons.get(pg.idx),
-        suspectedOmissionIndices: suspectedOmissions,
+        suspectedOmissionIndices: blocked(pg.idx),
       });
       if (decision === 'drop') { pendingGreen.delete(k); continue; }
       if (decision === 'hold') {
@@ -2643,11 +2581,11 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
           nowMs: Number.POSITIVE_INFINITY, frontierIdx,
           directIndices, anchorIndex, scoringFloorIndex,
           aliasHazards: aliasHorizons.get(pg.idx),
-          suspectedOmissionIndices: suspectedOmissions,
+          suspectedOmissionIndices: blocked(pg.idx),
         }) === 'flush';
         if (timeOnly) {
           earliestTimeHoldMs = Math.min(
-            earliestTimeHoldMs, pg.timeMs + PENDING_GREEN_MIN_DELAY_MS,
+            earliestTimeHoldMs, pg.timeMs + delay,
           );
         }
         continue;
@@ -2658,8 +2596,14 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
       emitWord({ surah: ss, ayah: aa, word: ww },
         selfCorrected.has(k) ? 'self-corrected' : 'correct', pg.confidence);
     }
+    // Never delay a newly eligible word behind a timer for a different
+    // candidate. Re-evaluate all safety checks and the session clock on fire.
+    if(precise && pendingGreenTimer!==null&&earliestTimeHoldMs<nextPendingAt){
+      clearTimeout(pendingGreenTimer);pendingGreenTimer=null;
+    }
     if (Number.isFinite(earliestTimeHoldMs) && !stopped
       && pendingGreenTimer === null) {
+      nextPendingAt=earliestTimeHoldMs;
       // Wall delay approximates the remaining audio-time window
       // (realtime mic). The callback re-runs the full gate with
       // the latest known session clock — in a faster-than-realtime
@@ -2668,9 +2612,9 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
       // +500 ms grace for engine drain lag: the checker suspicion
       // this window waits for is timestamped in audio time and
       // must have had wall time to be emitted.
-      const delayMs = Math.max(50, earliestTimeHoldMs - nowMs) + 500;
+      const delayMs = Math.max(50, earliestTimeHoldMs - nowMs) + (precise ? 30 : 500);
       pendingGreenTimer = setTimeout(() => {
-        pendingGreenTimer = null;
+        pendingGreenTimer = null;nextPendingAt=Infinity;
         if (stopped) return;
         if (paused) {
           // No audio is flowing; wait for resume + its events.
@@ -3014,6 +2958,7 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
    * capture → no recording, honestly null in the result).
    */
   let takeTap: TapBufferController | null = null;
+  let continuous: TapBufferController['pipe'] | null = null;
   /** The take recording drained by stop(), attached to the result by buildResult(). */
   let takeRecording: TakeRecording | null = null;
   /** The AudioContext behind the prepared mic capture (set in
@@ -3257,19 +3202,39 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
     let suspectedTimeMs: number | null = null;
     if (ev.state !== 'suspected') {
       checkerFinalState.set(ev.id, ev.state);
-      const sk = suspectedById.get(ev.id);
-      if (sk) { suspectedById.delete(ev.id); suspectedKeys.delete(sk); }
+      pendingSpans.replace(ev.id,[]);
       suspectedTimeMs = suspectedTimeById.get(ev.id) ?? null;
       suspectedTimeById.delete(ev.id);
       suspectedOmissionById.delete(ev.id);
+      suspectEnds.delete(ev.id);
     }
     const key = wordKey(ev.location);
     const idx = orderedIndex.get(key);
     const beforeAnchor = idx !== undefined && anchorIndex !== null && idx < anchorIndex;
+    const exact = precise && idx!==undefined && (ev.errorClass==='omitted_word'||ev.errorClass==='skipped_passage')
+      ? omissionLength(orderedKeys,idx,ev.expected) : null;
+    if(precise && (ev.state==='resolved'||ev.state==='uncertain')) boundaryReview.delete(ev.id);
     if (ev.state === 'suspected') {
-      suspectedById.set(ev.id, key);
+      if(exact && idx!==undefined && idx>0 && exact===1 && !directLocks.has(key)){
+        // Rapid re-anchor at a weak single-word start can put the boundary
+        // one word off. Do not give the neighbour credit on this alone.
+        const ahead=directLocks.get(orderedKeys[idx+1])?.[0];
+        const prev=directLocks.get(orderedKeys[idx-1])?.at(-1);
+        if(ahead && prev && ahead.confidence<ANCHOR_MIN_CONFIDENCE &&
+            ahead.timeMs>prev.timeMs && ahead.timeMs-prev.timeMs<=1050 &&
+            Math.abs(ahead.timeMs-ev.timeMs)<=160 && !liveGreenKeys.has(orderedKeys[idx-1])){
+          boundaryReview.set(ev.id,[idx-1,idx]);
+          pendingGreen.delete(orderedKeys[idx-1]);
+        }
+      }
+      // The same ID may move or change from a suspected omission to
+      // another error. Retire its previous range without clearing another ID.
+      pendingSpans.replace(ev.id,idx!==undefined&&exact?orderedKeys.slice(idx,idx+exact):[key]);
+      suspectEnds.delete(ev.id);
+      suspectedOmissionById.delete(ev.id);
+      if(precise&&idx!==undefined)passageCheck.observe(idx,ev.errorClass,ev.state,ev.confidence,ev.observed,exact,ev.timeMs);
       if (!suspectedTimeById.has(ev.id)) suspectedTimeById.set(ev.id, ev.timeMs);
-      suspectedKeys.add(key);
+
       pendingGreen.delete(key);
       if (idx !== undefined
         && (ev.errorClass === 'omitted_word' || ev.errorClass === 'skipped_passage')) {
@@ -3279,6 +3244,19 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
         // holds every later pending green the suspicion covers
         // until this checker id finalises.
         suspectedOmissionById.set(ev.id, idx);
+        if(precise) {
+          const end=idx+(exact??1)-1;
+          suspectEnds.set(ev.id,end);
+          if(exact) resumeStarts.add(end+1);
+          for(let d=idx;d<=end;d++){
+            const k=orderedKeys[d];
+            pendingGreen.delete(k);
+            if(liveGreenKeys.delete(k) && emitLive){
+              const [surah,ayah,word]=k.split(':').map(Number);
+              emitWord({surah,ayah,word},'withdrawn');
+            }
+          }
+        } else {
         const doomed = new Set(suspectedPendingDeletion(
           idx,
           [...pendingGreen.values()].map((pg) => pg.idx),
@@ -3286,6 +3264,7 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
         ));
         for (const [pk, pg] of [...pendingGreen]) {
           if (doomed.has(pg.idx)) pendingGreen.delete(pk);
+        }
         }
       }
       // Not for display — except `due` omissions, shown provisionally
@@ -3316,9 +3295,19 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
       // bounded by the next direct lock (cursor gap), phonetic
       // plausibility checked in omissionSpanWords.
       const nextDirect = idx === undefined ? undefined
-        : [...directLocks.keys()].map((k) => orderedIndex.get(k) ?? -1)
-            .filter((i) => i > idx).sort((a, b) => a - b)[0];
-      const spanKeys = (ev.errorClass==='omitted_word'||ev.errorClass==='skipped_passage')
+        : (() => {for(let j=idx+1;j<orderedKeys.length;j++)if(directLocks.has(orderedKeys[j]))return j;})();
+      if (exact && idx!==undefined) {
+        // A B A C heard as A C has two equivalent alignments. Never
+        // accuse either occurrence of A unless later evidence resolves it.
+        if(normalisedWords[idx] && normalisedWords[idx]===normalisedWords[idx+exact]
+           && !(directLocks.has(key) && directLocks.has(orderedKeys[idx+exact]))) {
+          ambiguousSkips.set(ev.id,[idx,idx+exact]);
+        }
+        exactOmissions.set(ev.id,exact);
+        resumeStarts.add(idx+exact);
+      }
+      let spanKeys = exact && idx!==undefined ? orderedKeys.slice(idx,idx+exact)
+        : (ev.errorClass==='omitted_word'||ev.errorClass==='skipped_passage')
         ? omissionSpanWords({
             orderedKeys, startKey: key,
             endKey: endLoc ? wordKey(endLoc) : null,
@@ -3326,6 +3315,28 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
             normLens: orderedKeys.map((k) => expectedByKey.get(k)!.refWord.normalised.length),
           })
         : [key];
+      if(precise && exact && idx!==undefined && ev.confidence>=0.70 && idx>0 &&
+          directLocks.has(orderedKeys[idx-1]) && idx+exact+1<orderedKeys.length &&
+          !directLocks.has(orderedKeys[idx+exact]) && !captureLossKeys.has(orderedKeys[idx+exact]) &&
+          !withdrawnKeys.has(orderedKeys[idx+exact]) && !unresolvedEcho.has(idx+exact) &&
+          !aliasHorizons.has(idx+exact) && !uncertainFlags.has(orderedKeys[idx+exact]) &&
+          !checkerUncertainKeys.has(orderedKeys[idx+exact]) && !flagged.has(orderedKeys[idx+exact]) &&
+          (restarts.cleanRestart(idx+exact+1) || (exact===2 && restarts.startsWithCleanWord(idx+exact+1))) && !restarts.cleanRestart(idx+exact)){
+        // A clean restart after an adjacent unobserved token, bounded by
+        // the checker and uninterrupted audio. Never extend an open tail.
+        if(exact===1 && !directLocks.has(key) && !aliasHorizons.has(idx)){
+          spanKeys.push(orderedKeys[idx+exact]);
+          exactOmissions.set(ev.id,exact+1);
+        } else if(exact===2 &&
+          (directLocks.get(key)?.[0]?.confidence??0)>=ANCHOR_MIN_CONFIDENCE &&
+          (normalisedWords[idx]===normalisedWords[idx+exact] || (normalisedWords[idx].length>=4 && normalisedWords[idx+exact]==="و"+normalisedWords[idx]))){
+          // A B A C with evidence at first A and a clean restart at C.
+          spanKeys=orderedKeys.slice(idx+1,idx+exact+1);
+          flagged.delete(key); ambiguousSkips.delete(ev.id);
+          resumeConfirmed.add(idx);
+          if(emitLive)addPendingGreen(key,idx,directLocks.get(key)![0].confidence,directLocks.get(key)![0].timeMs,'direct');
+        }
+      }
       for (const sk of spanKeys) {
         liveGreenKeys.delete(sk);
         pendingGreen.delete(sk);
@@ -3333,7 +3344,8 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
         if (emitLive) {
           const [ss,aa,ww]=sk.split(':').map(Number);
           emitWord({surah:ss,ayah:aa,word:ww},
-            ev.errorClass === 'wrong_word' ? 'wrong' : ev.errorClass === 'added_word' ? 'extra' : 'missed',
+            protectedBoundary(orderedIndex.get(sk)!) || ambiguousSkips.get(ev.id)?.includes(orderedIndex.get(sk)!) ? 'uncertain' :
+              ev.errorClass === 'wrong_word' ? 'wrong' : ev.errorClass === 'added_word' ? 'extra' : 'missed',
             ev.confidence, spanKeys.length>1?ev.id:undefined);
         }
       }
@@ -3346,6 +3358,13 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
       // Only the SAME checker id can retire a confirmed/uncertain
       // flag; a different id is a different occurrence (a repeat),
       // whose confirmed flag still stands.
+      if(precise){
+        for(const [k,event] of flagged) if(event.id===ev.id && k!==key){
+          flagged.delete(k);
+          if(emitLive){const [surah,ayah,word]=k.split(':').map(Number);emitWord({surah,ayah,word},'withdrawn');}
+        }
+        exactOmissions.delete(ev.id); ambiguousSkips.delete(ev.id);
+      }
       if (flagged.get(key)?.id === ev.id) flagged.delete(key);
       if (uncertainFlags.get(key)?.id === ev.id) uncertainFlags.delete(key);
       // Before the anchor and never observed: the word was not
@@ -3689,7 +3708,13 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
           const wk = wordKey(ref);
           if (!orderedIndex.has(wk)) continue;
           withdrawnKeys.add(wk);
+          sequence?.reset();
+
+          resumeConfirmed.delete(orderedIndex.get(wk)!);
           directLocks.delete(wk);
+          strongIndices.delete(orderedIndex.get(wk)!);
+          restarts.reset();
+          resumeConfirmed.clear();
           pendingGreen.delete(wk);
           liveGreenKeys.delete(wk);
           spanEvidence.delete(wk);
@@ -3719,6 +3744,14 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
       if (!best) return;
       const key = wordKey(best.word);
       const idx = orderedIndex.get(key);
+      if (sequence && ev.state==='locked' && idx!==undefined) {
+        if(!Number.isFinite(ev.timeMs)||sequence.isStale(ev.timeMs))return;
+        if (!sequence.accept(idx,ev.timeMs)) {
+          if(!directLocks.has(key)) unresolvedEcho.add(idx);
+          return;
+        }
+        unresolvedEcho.delete(idx);
+      }
       // AMBIGUOUS EVIDENCE (mic perfection, 2026-11-27 — generalises
       // the old basmala-only list): before the first lock, an
       // `ambiguous` observation's committed span is the only witness
@@ -3737,6 +3770,7 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
         }
       }
 
+      if(orderedKeys[0]==='68:1:1')opening150.observe(ev,best,emitWord);
       // v1.30 blue tracking pending: sub-anchor/ambiguous evidence shows
       // blue only. It never enters observed, never counts correct/mastery,
       // and green still requires locked >=0.5 (below).
@@ -3925,6 +3959,41 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
         const locks = directLocks.get(key) ?? [];
         locks.push({ confidence: best.confidence, timeMs: ev.timeMs });
         directLocks.set(key, locks);
+        if(best.confidence>=ANCHOR_MIN_CONFIDENCE)strongIndices.add(idx);
+        if(precise && best.span && best.per!==undefined){
+          const start=orderedIndex.get(wordKey(best.span.start));
+          const end=orderedIndex.get(wordKey(best.span.end));
+          if(start!==undefined && end===idx && start<=idx && idx-start<=7){
+            restarts.push({start,end:idx,per:best.per,confidence:best.confidence,ms:ev.timeMs});
+            if((resumeStarts.has(start)||resumeStarts.has(start-1)) && restarts.anchored(start,idx)){
+              // Consecutive expanding spans with a shared post-gap start.
+              // Require an observed lock for every interior word.
+              for(let j=start;j<=idx;j++){
+                const k=orderedKeys[j];
+                if((j>start&&!directLocks.has(k))||flagged.has(k)||uncertainFlags.has(k)||
+                  suspectedKeys.has(k)||withdrawnKeys.has(k)||unresolvedEcho.has(j)||
+                  captureLossKeys.has(k)||checkerUncertainKeys.has(k)||aliasHorizons.has(j)||protectedBoundary(j))continue;
+                resumeConfirmed.add(j);
+                if(!liveGreenKeys.has(k))addPendingGreen(k,j,best.confidence,observed.get(k)?.timeMs??observed.get(orderedKeys[j+1])?.timeMs??ev.timeMs,'span-clean');
+              }
+            }
+          }
+        }
+        if(precise && best.span && best.per!==undefined && best.per<=0.06 && best.confidence>=0.5){
+          const start=orderedIndex.get(wordKey(best.span.start));
+          if(start!==undefined && start<idx && idx-start<=5 && resumeStarts.has(start)){
+            // A clean phrase anchored at the resumed word can include an
+            // initial word the tracker never emitted as a standalone event.
+            for(let j=start;j<idx;j++) {
+              const k=orderedKeys[j];
+              if(flagged.has(k)||uncertainFlags.has(k)||suspectedKeys.has(k)||withdrawnKeys.has(k)||unresolvedEcho.has(j)||captureLossKeys.has(k)) continue;
+              if(j!==start && !directLocks.has(k))continue;
+              if(j===start && idx===j+1 && best.per!==0)continue;
+              resumeConfirmed.add(j);
+              if(!liveGreenKeys.has(k)) addPendingGreen(k,j,best.confidence,ev.timeMs,'span-clean');
+            }
+          }
+        }
         if (best.confidence >= ANCHOR_MIN_CONFIDENCE && idx > directFrontierIdx) {
           directFrontierIdx = idx;
         }
@@ -4006,6 +4075,27 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
         } else {
           addPendingGreen(key, idx, best.confidence, ev.timeMs, 'direct');
           emitWord(best.word, 'tracking', best.confidence);
+        }
+      }
+      if(precise && idx!==undefined && ev.state==='locked' && anchorIndex!==null && idx>=anchorIndex) {
+        // Immediately follow the actual position in blue. Promote a weak
+        // lock only after its ordered neighbours support it, never from
+        // distance travelled or silence alone.
+        if(best.confidence>=0.18 && best.confidence<ANCHOR_MIN_CONFIDENCE
+           && !flagged.has(key) && !uncertainFlags.has(key) && !suspectedKeys.has(key) && !liveGreenKeys.has(key))
+          emitWord(best.word,'tracking',best.confidence);
+        if(best.confidence>=ANCHOR_MIN_CONFIDENCE){
+          for(let j=Math.max(anchorIndex,idx-4);j<idx;j++){
+            const k=orderedKeys[j], obs=observed.get(k);
+            if(!obs || obs.state!=='locked' || obs.confidence<0.25 || obs.confidence>=ANCHOR_MIN_CONFIDENCE
+              || liveGreenKeys.has(k)||flagged.has(k)||uncertainFlags.has(k)||suspectedKeys.has(k)||captureLossKeys.has(k)
+              || withdrawnKeys.has(k)||checkerUncertainKeys.has(k)||unresolvedEcho.has(j)||j===0) continue;
+            const prev=observed.get(orderedKeys[j-1]);
+            if(!prev || prev.state!=='locked'||prev.timeMs>=obs.timeMs||obs.timeMs>=ev.timeMs || prev.confidence<0.25) continue;
+            if(!directLocks.has(orderedKeys[j+1]) || aliasHorizons.has(j)) continue;
+
+            addPendingGreen(k,j,obs.confidence,obs.timeMs,'direct');
+          }
         }
       }
       // Every position event re-attempts the flush: a non-lock
@@ -4408,6 +4498,32 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
           aliasNormalised: normalisedWords, aliasAyahKeys: ayahKeyByIndex,
         },
       );
+      if (precise && !noSpeech && anchorIndex!==null) {
+        const ambiguous=new Set([...ambiguousSkips.values()].flat());
+        for (let i=Math.max(anchorIndex,scoringFloorIndex);i<words.length;i++) {
+          const k=orderedKeys[i], flag=flagged.get(k);
+          if(withdrawnKeys.has(k)||captureLossKeys.has(k)||selfCorrected.has(k)||resolvedCredited.has(k)) continue;
+          if (protectedBoundary(i)) { classified[i]='uncertain'; } else if (ambiguous.has(i) && (!flag || ambiguousSkips.has(flag.id))) {
+            classified[i]='uncertain';
+          } else if (flag && exactOmissions.has(flag.id) && (flag.confidence>=0.8 || (flag.confidence>=0.7 && (exactOmissions.get(flag.id)??0)>1 && restarts.cleanRestart((orderedIndex.get(wordKey(flag.location))??-100)+(exactOmissions.get(flag.id)??0)))) && !checkerUncertainKeys.has(k)
+             && i<directFrontierIdx && flag.state==='confirmed') {
+            classified[i]='missed';
+          } else if (!flag && !uncertainFlags.has(k) && !checkerUncertainKeys.has(k) && !suspectedKeys.has(k)) {
+            if(unresolvedEcho.has(i) && classified[i]==='correct') classified[i]='uncertain';
+            else if(resumeConfirmed.has(i) && !aliasHorizons.has(i) && !unresolvedEcho.has(i)
+                  && i<directFrontierIdx && (classified[i]==='uncertain'||classified[i]==='not-reached')) {
+              classified[i]='correct'; spanEvidence.set(k,'span-clean');
+            }
+          }
+        }
+        passageCheck.apply(orderedKeys,classified,phoneRows,directLocks,flagged,(i:number)=>i<Math.max(anchorIndex??0,scoringFloorIndex)||protectedBoundary(i)||unresolvedEcho.has(i)||ambiguous.has(i)||[withdrawnKeys,captureLossKeys,selfCorrected,resolvedCredited,checkerUncertainKeys,uncertainFlags,suspectedKeys].some(set=>set.has(orderedKeys[i])));
+        reconcile147(orderedKeys,classified,flagged,directLocks,phoneRows,(j:number)=>j<Math.max(anchorIndex??0,scoringFloorIndex)||protectedBoundary(j)||[withdrawnKeys,captureLossKeys,selfCorrected,resolvedCredited,checkerUncertainKeys].some(set=>set.has(orderedKeys[j])),ambiguousSkips,exactOmissions);
+      }
+      if(precise)for(const k of suspectedKeys){
+        const i=orderedIndex.get(k);
+        if(i!==undefined&&classified[i]==='correct'&&!resolvedCredited.has(k))classified[i]='uncertain';
+      }
+      if(opening150.recover(orderedKeys,classified,(j:number)=>j<scoringFloorIndex||[flagged,uncertainFlags,withdrawnKeys,captureLossKeys,selfCorrected,resolvedCredited,checkerUncertainKeys,suspectedKeys].some(set=>set.has(orderedKeys[j])),spanEvidence))anchorIndex=0;
       correctCount = 0; missedCount = 0; extraCount = 0;
       reachedCount = 0; uncertainCount = 0; selfCorrectedCount = 0;
       words.forEach((w, i) => {
@@ -4416,6 +4532,7 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
         // Gap-uncertain words stay upgradeable by a direct second
         // pass under mergeDecisionImproved; checkGap would block it.
         if (w.checkGap) delete w.checkGap;
+        if(precise && w.status==='uncertain' && (protectedBoundary(i) || unresolvedEcho.has(i) || [...ambiguousSkips.values()].some(a=>a.includes(i)))) w.checkGap=true;
         if (w.status !== 'not-reached') reachedCount++;
         if (w.status === 'correct' || w.status === 'self-corrected') correctCount++;
         if (w.status === 'self-corrected') selfCorrectedCount++;
@@ -4666,14 +4783,12 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
     stopOpts?.onStage?.('refining');
     const startedMs = Math.round(performance.now());
     const timeoutCtrl = new AbortController();
-    const timeoutId = setTimeout(() => timeoutCtrl.abort(), REANALYSIS_TIMEOUT_MS);
-    const signals = [stopOpts?.signal, timeoutCtrl.signal].filter(
-      (s): s is AbortSignal => s !== undefined,
-    );
-    const signal =
-      signals.length > 1 && typeof AbortSignal.any === 'function'
-        ? AbortSignal.any(signals)
-        : signals[0] ?? timeoutCtrl.signal;
+    // Budget only the optional refinement, never truncate the live audio drain.
+    const refineBudget=precise?Math.min(REANALYSIS_TIMEOUT_MS,Math.max(6000,Math.ceil(live.durationMs*0.45))):REANALYSIS_TIMEOUT_MS;
+    const timeoutId = setTimeout(() => timeoutCtrl.abort(), refineBudget);
+    const cancelRefinement=()=>timeoutCtrl.abort();
+    stopOpts?.signal?.addEventListener('abort',cancelRefinement,{once:true});
+    const signal=timeoutCtrl.signal;
     try {
       // v1.29 segmented second verification: takes over 60s are
       // re-checked in 45s windows around uncertain/not-reached words
@@ -4799,6 +4914,7 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
       console.log('[tilawa] reanalysis-failed:', JSON.stringify({ error: report.error, ms: report.durationMs }));
       return withReport(live);
     } finally {
+      stopOpts?.signal?.removeEventListener('abort',cancelRefinement);
       clearTimeout(timeoutId);
     }
   };
@@ -4833,11 +4949,24 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
         const tapBuffer = tapBuffers.get(prepared);
         takeTap = tapBuffer ?? null;
         if (tapBuffer) {
+          if(await tapBuffer.pipe.ready){
+            continuous=tapBuffer.pipe;
+            const first=startOpts?.skipTapBufferFeed?null:tapBuffer.snapshot();
+            tapBuffer.finishOpening?.();
+            listenStartWallMs=Math.round(performance.now());
+            preListenAudioMsRef=first?.durationMs??0;
+            // Worklet continuity and input track events supersede JS callback timing.
+            mic=continuous.attach(session,db=>{lastLevelWallMs=0;recordLevel(db)},first?.samples??null,!!first?.truncated);
+            console.log('[tilawa] continuous-start:',preListenAudioMsRef);
+            return;
+          }
+          if(!startOpts?.skipTapBufferFeed)await tapBuffer.sync147?.();
           const elapsedMs = tapBuffer.elapsedMs();
           // Job 0: buffer ms actually snapshotted vs elapsedMs — the
           // gap is audio the worklet had not delivered yet (or that
           // the sliding window dropped from the head).
-          const snapPeek = tapBuffer.snapshot();
+          const snapPeek = startOpts?.skipTapBufferFeed ? null : tapBuffer.snapshot();
+          tapBuffer.finishOpening?.();
           console.log('[tilawa] tap-buffer-decision:', JSON.stringify({
             elapsedMs,
             snapMs: snapPeek ? snapPeek.durationMs : null,
@@ -4852,7 +4981,7 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
             // opening audio from this copy while the tap KEEPS
             // running as the take recorder — draining here would
             // lose the rest of the take.
-            const snap = tapBuffer.snapshot();
+            const snap = snapPeek;
             if (snap && snap.durationMs >= TAP_BUFFER_MIN_MS) {
               preListenAudioMs = snap.durationMs;
               console.log('[tilawa] tap-buffer:', JSON.stringify({
@@ -4893,6 +5022,7 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
     async pause() {
       if (paused || stopped) return;
       paused = true;
+      if(continuous)return continuous.pause(()=>takeTap?.sync147?.()??Promise.resolve());
       // Suspend the context: the worklet stops pulling frames, so no
       // audio reaches the tracker and the session clock (audio-delivered
       // ms) stops advancing. The tracker itself has no pause call.
@@ -4903,9 +5033,12 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
     async resume() {
       if (!paused || stopped) return;
       paused = false;
-      if (preparedContext && preparedContext.state === 'suspended') {
+      if(continuous)await continuous.resume();
+      else if (preparedContext && preparedContext.state === 'suspended') {
         await preparedContext.resume().catch(() => undefined);
       }
+      lastLevelWallMs=0;
+      flushPendingGreen(directFrontierIdx,lastEventTimeMs);
     },
     get paused() {
       return paused;
@@ -4940,11 +5073,12 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
         // the continuing take now. Detach the mic handle so a later
         // stop()/dispose() on this segment cannot close the context
         // out from under the new segment.
+        if(continuous)await continuous.detach();
         mic = null;
         // session.end() drains the listener and decides open
         // mistakes; pushes after it reject (SessionEndedError).
         await session.end().catch(() => undefined);
-        const result = buildResult();
+        const result = continuous?.broken()?ungraded(buildResult()):buildResult();
         // C7/C24 (v1.7): dispose the ended Tilawa session now that
         // its result is built — its subscribers/taps are released
         // instead of lingering until the take ends. The SDK worklet
@@ -4977,6 +5111,12 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
         // D-03 (v1.7): the live drain is the 'flushing' stage — the
         // UI labels it separately from the re-analysis ('refining').
         stopOpts?.onStage?.('flushing');
+        if(continuous){
+          await continuous.settle();
+          if(!paused && preparedContext?.state==='running')await takeTap?.sync147?.();
+          else if(!paused)continuous.lost();
+          paused=false; // never resume capture just to stop it
+        }
         // A paused take must be resumed first so mic.stop() can drain
         // the session cleanly.
         if (paused) {
@@ -5011,7 +5151,7 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
           console.log('[tilawa] stop-drain-timed-out:', JSON.stringify({ ms: LIVE_DRAIN_TIMEOUT_MS }));
           void drain.catch(() => undefined);
         }
-        const liveResult = buildResult();
+        const liveResult = drained===null || continuous?.broken()?ungraded(buildResult()):buildResult();
         liveResult.stopTiming = {
           ackMs: null,
           firstResultMs: Math.round(performance.now() - stopStartWall),
@@ -5021,7 +5161,7 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
         // behind it instead of blocking the results screen.
         try { stopOpts?.onLiveResult?.(liveResult); } catch { /* UI only */ }
         try {
-          const final = await applyPostStopReanalysis(liveResult, stopOpts);
+          const final = liveResult.interrupted ? liveResult : await applyPostStopReanalysis(liveResult, stopOpts);
           final.stopTiming = {
             ackMs: null,
             firstResultMs: liveResult.stopTiming.firstResultMs,
@@ -5137,6 +5277,7 @@ export async function runPostStopReanalysis(
     toAyah: opts.toAyah,
     expected: opts.expected,
     startAyah: opts.startAyah,
+    positionGuard: opts.positionGuard,
     micVariant: opts.micVariant,
   };
   const reSession = createSession(tilawa, quietOpts);
@@ -5314,6 +5455,8 @@ export function mergeSessionResults(segments: SessionResult[]): SessionResult {
   if (segments.length === 0) {
     throw new Error('mergeSessionResults: no segments');
   }
+  const broken=segments.find(s=>s.interrupted);
+  if(broken)return ungraded({...broken,takeRecording:segments[segments.length-1].takeRecording});
   if (segments.length === 1) return segments[0];
   const rank: Record<CoachWordStatus, number> = {
     wrong: 4,

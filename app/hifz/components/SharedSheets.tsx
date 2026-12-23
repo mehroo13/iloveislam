@@ -381,16 +381,7 @@ export function SessionAnalyticsSheet({
 
 /* ---------------- Tajweed colours — display only ---------------- */
 
-const TAJWEED_GUIDE: { cls: string; nameKey: string; noteKey: string }[] = [
-  { cls: 'tj-madd-laazim', nameKey: 'sheet.tjNameLaazim', noteKey: 'sheet.tjNoteLaazim' },
-  { cls: 'tj-madd-wajib', nameKey: 'sheet.tjNameWajib', noteKey: 'sheet.tjNoteWajib' },
-  { cls: 'tj-madd-aarid', nameKey: 'sheet.tjNameAarid', noteKey: 'sheet.tjNoteAarid' },
-  { cls: 'tj-madd-tabeei', nameKey: 'sheet.tjNameTabeei', noteKey: 'sheet.tjNoteTabeei' },
-  { cls: 'tj-ghunna', nameKey: 'sheet.tjNameGhunna', noteKey: 'sheet.tjNoteGhunna' },
-  { cls: 'tj-qalqalah', nameKey: 'sheet.tjNameQalqalah', noteKey: 'sheet.tjNoteQalqalah' },
-  { cls: 'tj-tafkhim', nameKey: 'sheet.tjNameTafkhim', noteKey: 'sheet.tjNoteTafkhim' },
-  { cls: 'tj-silent', nameKey: 'sheet.tjNameSilent', noteKey: 'sheet.tjNoteSilent' },
-];
+import { TAJWEED_GUIDE } from './tajweed-colours';
 
 /** Word-level Tajweed colour (whole word coloured, so Arabic letter-joining
  * is never broken). Approximate display layer only — this app does NOT
@@ -416,8 +407,8 @@ export function TajweedGuide({ onClose }: { onClose: () => void }) {
       <ul className="mt-3 space-y-2">
         {TAJWEED_GUIDE.map((g) => (
           <li key={g.nameKey} className="flex items-baseline gap-3 rounded-xl border border-[#E5E7EB] px-3 py-2 text-sm">
-            <span aria-hidden="true" className={`font-quran text-xl ${g.cls}`}>
-              بِسْمِ
+            <span aria-hidden="true" className={`text-xl ${g.cls}`}>
+              ●
             </span>
             <span>
               <span className="font-bold">{t(g.nameKey)}</span>

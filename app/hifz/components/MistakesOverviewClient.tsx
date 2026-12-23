@@ -615,7 +615,7 @@ export default function MistakesOverviewClient() {
                               {surah.name}
                             </Link>
                           ) : (
-                            <span className="font-semibold text-[#111827]">Surah {s.surah}</span>
+                            <span className="font-semibold text-[#111827]">{t('common.surah')} {s.surah}</span>
                           )}
                           {' '}
                           <span className="text-[#6B7280]">

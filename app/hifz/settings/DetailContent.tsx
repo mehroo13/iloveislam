@@ -4,6 +4,8 @@
 // SettingsClient (same storage keys, same behaviour) — only the
 // presentation moved.
 'use client';
+import { restoreVerified, discardPendingSaves } from '../lib/verified-restore';
+import { BACKUP_MAX_FILE_BYTES } from '../lib/backup-vault';
 
 import { useEffect, useRef, useState } from 'react';
 import {
@@ -33,6 +35,8 @@ export function DataDetail() {
   const vaultSectionRef = useRef<HTMLElement | null>(null);
   const vaultPwRef = useRef<HTMLInputElement | null>(null);
   const t = useT();
+  // Match the exported reminder markup until preferences have loaded.
+  const canReadPrefs = settings !== null;
 
   // Deep link /hifz/settings/data#vault (Settings + Data usage entry
   // points): land on the encrypted-backup section, password focused.
@@ -56,13 +60,13 @@ export function DataDetail() {
   }, []);
 
   const doExport = () => {
-    try { localStorage.setItem('ili_last_backup', String(Date.now())); } catch { /* ignore */ }
+    setMsg(null);
     try {
       const progress = loadProgress();
       const mistakes = loadMistakes();
       // Stage 7 (§24): the backup must carry EVERYTHING — bookmarks and
       // group challenges included, not just progress/mistakes/settings.
-      downloadProgressJson(
+      if (!downloadProgressJson(
         `hifz-${localDateString()}.json`,
         exportProgress(progress, mistakes, settings!, {
           bookmarks: loadBookmarks(),
@@ -71,7 +75,8 @@ export function DataDetail() {
         readerPosition: readReaderSavedPos(847) as unknown as Record<string, unknown> | null,
           localData: collectBackupLocalData(window.localStorage),
         }),
-      );
+      )) {setMsg(t('storage.downloadFail'));return;}
+      try {localStorage.setItem('ili_last_backup',String(Date.now()))}catch{}
     } catch {
       setMsg(t('rb.set.exportFailed'));
     }
@@ -79,8 +84,10 @@ export function DataDetail() {
 
 
   const buildBackupJson=()=>exportProgress(loadProgress(),loadMistakes(),settings!,{bookmarks:loadBookmarks(),challenges:loadChallenges(),goals:loadGoals(),readerPosition:readReaderSavedPos(847) as unknown as Record<string,unknown>|null,localData:collectBackupLocalData(window.localStorage)});
-  const doVaultExport=async()=>{if(vaultPw.length<12||vaultPw!==vaultPw2){setMsg(t('studio.vaultMismatch'));return;}try{const sealed=await sealBackup(buildBackupJson(),vaultPw);setVaultText(sealed);downloadProgressJson(`hifz-${localDateString()}.locked.json`,sealed);try{localStorage.setItem('ili_last_backup',String(Date.now()));}catch{}}catch(err){setMsg(t(backupErrorMessageKey(err)));}};
+  const doVaultExport=async()=>{if(vaultPw.length<12||vaultPw!==vaultPw2){setMsg(t('studio.vaultMismatch'));return;}try{const sealed=await sealBackup(buildBackupJson(),vaultPw);setVaultText(sealed);if(!downloadProgressJson(`hifz-${localDateString()}.locked.json`,sealed)){setMsg(t('storage.downloadFail'));return;}try{localStorage.setItem('ili_last_backup',String(Date.now()));}catch{}}catch(err){setMsg(t(backupErrorMessageKey(err)));}};
   const doImport = (file: File) => {
+    setImportMsg(null);
+    if(file.size>BACKUP_MAX_FILE_BYTES){setImportMsg(t('backup.errTooLarge'));return;}
     const reader = new FileReader();
     reader.onload = async () => {
       let text=String(reader.result ?? '');
@@ -105,6 +112,7 @@ export function DataDetail() {
       // Stage 7 (§24): an import restores the whole backup — bookmarks
       // and challenges included. (Before this fix the import validated
       // them and then silently dropped them.)
+      const outcome = restoreVerified(result, () => {
       saveProgress(result.progress);
       saveMistakes(result.mistakes);
       saveSettings(result.settings);
@@ -120,8 +128,13 @@ export function DataDetail() {
       saveGoals(result.goals as Goal[]);
       if (result.readerPosition) writeReaderSavedPos(result.readerPosition as unknown as ReaderSavedPos);
       else { try { window.localStorage.removeItem(READER_POS_KEY); } catch { /* ignore */ } }
-      mirrorAllToIdb();
-      setSettings(result.settings);
+      });
+    if(outcome!=='ok') {
+      setImportMsg(t(outcome==='incomplete'?'lesson.incomplete':'storage.saveFail'));
+      return;
+    }
+    mirrorAllToIdb();
+      setVaultText('');setVaultPw('');setVaultPw2('');setSettings(result.settings);
       setImportMsg(t('rb.dash.importedOk'));
       // An import can carry a different language/theme — apply it at once.
       syncPrefsFromStorage();
@@ -139,6 +152,7 @@ export function DataDetail() {
   const clearAll = async () => {
     if (!window.confirm(t('rb.set.deleteAllConfirm'))) return;
     try {
+      discardPendingSaves();
       wipePersonalLocalStorage(localStorage);
       const wiped = await deleteAllLocalData();
       if (!wiped || !personalStorageIsEmpty(localStorage, NON_PERSONAL_MODEL_KEYS)) {
@@ -218,7 +232,7 @@ export function DataDetail() {
       )}
       {(() => {
         let planner = resolvePlannerPrefs(null); let last: number | null = null;
-        try { planner = resolvePlannerPrefs(JSON.parse(localStorage.getItem('ili_planner_v1') ?? '{}')); last = Number(localStorage.getItem('ili_last_backup') || 0) || null; } catch { /* defaults */ }
+        if (canReadPrefs) try { planner = resolvePlannerPrefs(JSON.parse(localStorage.getItem('ili_planner_v1') ?? '{}')); last = Number(localStorage.getItem('ili_last_backup') || 0) || null; } catch { /* defaults */ }
         return (
           <div className="mt-3 grid gap-2">
             {backupDue(last, planner.backupReminderDays, Date.now()) && <p role="status" className="text-sm font-semibold" style={{ color: 'var(--reader-danger)' }}>{t('planner.backupDue')}</p>}

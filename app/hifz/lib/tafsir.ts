@@ -264,6 +264,38 @@ export async function fetchValidatedTafsir(
     force?: boolean;
   } = {},
 ): Promise<ValidatedTafsir> {
+  return request155(fetchPrimary155,apiBase,tafsirId,verseKey,opts);
+}
+async function request155(call:typeof fetchPrimary155,base:string,id:number,key:string,opts:NonNullable<Parameters<typeof fetchPrimary155>[3]>){
+ const backup=async()=>{
+   if(opts.signal?.aborted)throw new DOMException('Cancelled','AbortError')
+   return call('https://api.quran.com/api/v4',id,key,{...opts,force:true,timeoutMs:12500})
+ }
+ if(opts.fetchFn||opts.timeoutMs!=null||base!=='https://www.iloveislam.life/api/quran')return call(base,id,key,opts)
+ try{
+  const item=await call(base,id,key,opts)
+  if(item.text.trim()&&(id!==169||/[a-z]{2}/i.test(item.text)))return item
+ }catch(error){
+  if(opts.signal?.aborted||/HTTP (401|403|429)/.test(String(error))||typeof navigator!=='undefined'&&navigator.onLine===false)throw error
+ }
+ return backup()
+}
+async function fetchPrimary155(
+  apiBase: string,
+  tafsirId: number,
+  verseKey: string,
+  opts: {
+    fetchFn?: typeof fetch;
+    timeoutMs?: number;
+    /** Caller cancellation (source changed / sheet closed). Aborting
+     *  it aborts the request; the rejection is an AbortError and the
+     *  result is never cached. */
+    signal?: AbortSignal;
+    expectedLanguageId?: number;
+    /** Skip the in-memory cache (explicit retry after a failure). */
+    force?: boolean;
+  } = {},
+): Promise<ValidatedTafsir> {
   if (!opts.force) {
     const cached = getCachedTafsir(tafsirId, verseKey);
     if (cached) return cached;

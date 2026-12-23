@@ -13,10 +13,8 @@
  * inside the effect, so WaveSurfer never enters the first-paint
  * bundle.
  *
- * REGIONS ARE APPROXIMATE (said plainly under the player): the
- * engine reports WHICH words were wrong, not WHEN they were said,
- * so a region is placed by word order — word i of N covers
- * [i/N, (i+1)/N) of the take. It shows roughly where in the take
+ * REGIONS ARE APPROXIMATE (said plainly under the player): observed
+ * clips are preferred, with interpolation for missing timestamps. It shows roughly where in the take
  * the word falls, never a claimed timestamp.
  *
  * When there is no recording (opted out, or the take captured
@@ -25,6 +23,7 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
+import { reviewWindows } from '../lib/resume-evidence';
 import type WaveSurfer from 'wavesurfer.js';
 import type RegionsPlugin from 'wavesurfer.js/dist/plugins/regions.js';
 import { useT } from '../lib/i18n';
@@ -49,17 +48,17 @@ const REGION_COLORS: Record<TakeReplayRegion['status'], string> = {
  * wrong/missed/uncertain words get regions.
  */
 export function regionsForWords(
-  words: Array<{ status: 'correct' | 'wrong' | 'missed' | 'extra' | 'not-reached' | 'uncertain' | 'self-corrected' | 'provisional' | 'withdrawn' | 'tracking'; display: string }>,
+  words: Array<{ status: 'correct' | 'wrong' | 'missed' | 'extra' | 'not-reached' | 'uncertain' | 'self-corrected' | 'provisional' | 'withdrawn' | 'tracking'; display: string;clipStartMs?:number;clipEndMs?:number }>,
   durationSec: number,
 ): TakeReplayRegion[] {
   if (words.length === 0 || !(durationSec > 0)) return [];
   const regions: TakeReplayRegion[] = [];
-  for (let i = 0; i < words.length; i++) {
+  const times=reviewWindows(words,durationSec);
+  for (let i = 0; i < times.length; i++) {
     const w = words[i];
     if (w.status !== 'wrong' && w.status !== 'missed' && w.status !== 'uncertain') continue;
     regions.push({
-      startSec: (i / words.length) * durationSec,
-      endSec: ((i + 1) / words.length) * durationSec,
+      ...times[i],
       status: w.status,
       label: w.display,
     });
@@ -244,8 +243,9 @@ export default function TakeReplay({
                 onClick={() => {
                   const ws = wsRef.current;
                   if (!ws || !ready) return;
-                  ws.setTime(Math.max(0, r.startSec));
-                  void ws.play();
+                  const start=Math.max(0,r.startSec-0.85);
+                  const end=Math.min(ws.getDuration(),r.endSec+0.85);
+                  if(end>start)void ws.play(start,end).catch(()=>{if(wsRef.current===ws)setLoadError(t('replay.playFailed'))});
                 }}
                 className={`font-quran min-h-11 rounded-full border px-4 py-1 text-lg leading-[1.9] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420] disabled:opacity-40 ${
                   r.status === 'uncertain'

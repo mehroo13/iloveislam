@@ -62,10 +62,8 @@ export interface StudioPrefs {
    * on the page starts the qari's recitation from there. OFF: taps
    * never start listening. Screen taps NEVER start the microphone
    * (v1.35 tap-to-recite was a misunderstanding, removed). */
-  tapListen: boolean;
-  /** v1.45 precise tracking (positionGuard): checks skipped/repeated
-   * words in the reader. Default ON; off = original tracking. */
   positionGuard: boolean;
+  tapListen: boolean;
 }
 
 export const STUDIO_DEFAULTS: StudioPrefs = {
@@ -84,8 +82,8 @@ export const STUDIO_DEFAULTS: StudioPrefs = {
   awake: true,
   phoneProcessing: false,
   micVariant: 'original',
-  tapListen: true,
   positionGuard: true,
+  tapListen: true,
 };
 
 export function resolveStudioPrefs(stored: unknown): StudioPrefs {
@@ -110,8 +108,8 @@ export function resolveStudioPrefs(stored: unknown): StudioPrefs {
     // Migration: a stored 'native' or 'improved' choice (or anything
     // else) reads back as the one mic, 'original'.
     micVariant: 'original',
+    positionGuard: true,
     tapListen: s.tapListen !== false,
-    positionGuard: s.positionGuard !== false,
   };
 }
 

@@ -50,7 +50,7 @@ export default function MushafStatusStrip({
       ? t('strip.downloading')
       : status.state === 'waiting-wifi'
         ? t('strip.waitingWifi').replace('{what}', what)
-        : `${t('strip.failed').replace('{what}', what)}${status.error ? ` ${status.error}` : ''}`;
+        : `${t('strip.failed').replace('{what}', what)}${status.error && status.resource !== 'nastaleeq' ? ` ${status.error}` : ''}`;
   // Known config errors do not loop Retry.
   const configError =
     status.reason === 'config' ||

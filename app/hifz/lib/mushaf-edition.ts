@@ -187,6 +187,7 @@ export function editionForLines(
 export function normalizeMushafEditionId(
   id: string | undefined | null,
 ): MushafEditionId | null {
+  if (id === 'indopak-9') return 'indopak';
   // Qudratullah 13-line/849 was removed (never shipped with real
   // data): any stored value naming it lands on the real Indo-Pak
   // 13-line print, and no code path can resurrect it.

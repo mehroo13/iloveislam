@@ -484,8 +484,8 @@ test('native metered plugin + explicit manifest permission + version 1.18/20', (
   assert.ok(manifest.includes('android.permission.MODIFY_AUDIO_SETTINGS'), 'mic permission kept');
   assert.ok(manifest.includes('android.permission.RECORD_AUDIO'));
   const gradle = read('android/app/build.gradle');
-  assert.ok(gradle.includes('versionCode 42'));
-  assert.ok(gradle.includes('versionName "1.41"'));
+  assert.ok(gradle.includes('versionCode 58'));
+  assert.ok(gradle.includes('versionName "2.0"'));
 });
 
 test('secondary readers: continuous default, no hardcoded clip', () => {

@@ -610,6 +610,10 @@ export default function ReaderSettings({
       ref={panelRef}
       role="dialog"
       data-testid="settings-unified"
+      data-quick-layout={current === 'mushafLayout' && seededScreen === 'mushafLayout' ? 'yes' : undefined}
+      onClick={(event) => {
+        if (event.target === event.currentTarget && current === 'mushafLayout' && seededScreen === 'mushafLayout') backFromCurrent();
+      }}
       aria-label={t('dash.feat.settings')}
       className="absolute inset-0 z-[70] flex flex-col transition-opacity duration-200"
       style={{ backgroundColor: 'var(--reader-bg)', opacity: shown ? 1 : 0 }}

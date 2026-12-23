@@ -1,3 +1,4 @@
+import { T, GuideLabel } from '../hifz/components/LocalizedText';
 // app/guides/page.tsx — Guides index (2026-11-28). Small hub listing
 // the four SEO guide pages; also the target of the guides' breadcrumb
 // "Guides" link. Original blurbs only — no copied text.
@@ -63,32 +64,32 @@ export default function GuidesIndex() {
           <ol className="flex flex-wrap items-center gap-1.5 text-sm text-[#6B7280]">
             <li>
               <Link href="/" className="hover:text-[#111827] hover:underline">
-                Home
+                <T k="nav.home"/>
               </Link>
             </li>
             <li aria-hidden="true">›</li>
             <li aria-current="page" className="font-medium text-[#111827]">
-              Guides
+              <T k="deep.guides"/>
             </li>
           </ol>
         </nav>
-        <div className="rounded-[12px] border border-[#E5E7EB] bg-white p-6 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
+        <div lang="en" dir="ltr" className="rounded-[12px] border border-[#E5E7EB] bg-white p-6 shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
           <p className="text-sm leading-relaxed text-[#6B7280]">
             Short, practical guides to learning and memorizing the Quran with the AI
-            coach on this site — the whole Quran included.
+            coach on this site — the whole Quran included, free with no sign-up.
           </p>
         </div>
-        {GUIDES.map((g) => (
+        {GUIDES.map((g,i) => (
           <div
             key={g.slug}
             className="rounded-[12px] border border-[#E5E7EB] bg-white p-6 shadow-[0_1px_3px_rgba(0,0,0,0.05)]"
           >
             <h2 className="text-lg font-bold">
               <Link href={`/guides/${g.slug}`} className="hover:underline">
-                {g.title}
+                <GuideLabel title={g.title} index={i}/>
               </Link>
             </h2>
-            <p className="mt-2 text-sm leading-relaxed text-[#6B7280]">{g.blurb}</p>
+            <p className="mt-2 text-sm leading-relaxed text-[#6B7280]"><GuideLabel title={g.title} description={g.blurb} index={i}/></p>
           </div>
         ))}
         <div className="rounded-[12px] border border-[#E5E7EB] bg-white p-6 text-center shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
@@ -96,11 +97,11 @@ export default function GuidesIndex() {
             href="/hifz/recite"
             className="inline-block rounded-full bg-[#102E26] px-5 py-3 text-sm font-bold text-white hover:opacity-90"
           >
-            Open the coach
+            <T k="common.startReciting"/>
           </Link>
           <p className="mt-3 text-sm leading-relaxed text-[#6B7280]">
             <Link href="/hifz" className="font-bold text-[#111827] hover:underline">
-              Browse the Hifz Hub
+              <T k="trust.hifzHub"/>
             </Link>
           </p>
         </div>

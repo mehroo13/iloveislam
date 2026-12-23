@@ -383,7 +383,7 @@ export default function MemorizeClient() {
           <p className="mt-1 leading-relaxed">{t('mem.rulesFull')}</p>
         </details>
         <p className="mt-3 text-xs text-[#6B7280]">
-          You have {totalMemorised} memorised {totalMemorised === 1 ? 'ayah' : 'ayahs'} so far.
+          {t('mile.ayahsMemorised').replace('{n}',String(totalMemorised))}
         </p>
       </section>
 
@@ -763,8 +763,7 @@ export default function MemorizeClient() {
           </ul>
         )}
         <p className="mt-4 text-xs text-[#6B7280]">
-          Mark an ayah memorised from its surah page (tap “Mark memorised”) or by reciting it
-          correctly three times in a row with the coach. Nothing here is shared — it lives on this device.
+          {t('surah.markMemorised')} · {t('mem.rulesFull')}
         </p>
       </section>
     </div>

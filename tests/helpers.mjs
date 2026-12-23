@@ -30,6 +30,9 @@ export function compileTs(...relPaths) {
       '--module', 'commonjs',
       '--target', 'es2020',
       '--lib', 'es2020,dom',
+      '--esModuleInterop',
+      '--allowJs',
+      '--types', 'next,node',
       '--skipLibCheck',
     ], { cwd: repoRoot, stdio: 'pipe' });
   } catch (err) {

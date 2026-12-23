@@ -6,6 +6,10 @@
 // weak-ayah spaced revision, similar verses, result review with
 // approximate clips, diagnostics. All strings via i18n (13 langs).
 // Hints are offered only while paused and mark words assisted.
+import {LessonDesk} from './LessonDesk';
+import {focusToday} from '../lib/lessons';
+import {V150} from '../lib/study150';
+import * as R150 from 'react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { loadSettings, saveSettings, loadMistakes } from '../progress';
 import { formatDate, formatNumber, tPlural, useT, useUiLocale } from '../lib/i18n';
@@ -64,12 +68,12 @@ export function readFsrsBook(): FsrsBook {
     const book = migrateWeakBook(
       parseFsrsBook(JSON.parse(localStorage.getItem(FSRS_STORAGE_KEY) ?? 'null')),
       readWeakBook(), Date.now());
-    localStorage.setItem(FSRS_STORAGE_KEY, JSON.stringify(book));
+    try{localStorage.setItem(FSRS_STORAGE_KEY, JSON.stringify(book));}catch{/* preserve readable cards on a full device */}
     return book;
   } catch { return parseFsrsBook(null); }
 }
 
-type Tab = 'review' | 'revision' | 'similar' | 'settings' | 'hint' | 'planner' | 'recall';
+type Tab = 'lessons' | 'review' | 'revision' | 'similar' | 'settings' | 'hint' | 'planner' | 'recall';
 
 export interface StudioProps {
   currentKey?: string;
@@ -80,6 +84,7 @@ export interface StudioProps {
   hintWords?: string[];
   hintPos?: number;
   onHint?: (level: HintLevel) => string;
+  readerHint150?: (level:number,show:(s:string)=>void)=>void;
   onPause?: () => void | Promise<void>;
   onResume?: () => void | Promise<void>;
   hidden?: boolean;
@@ -129,7 +134,7 @@ export function StudioButton(props: StudioProps & { initialTab?: Tab; label?: st
   const [open, setOpen] = useState(false);
   return (
     <>
-      <button type="button" data-testid="studio-open" onClick={() => setOpen(true)}
+      <button type="button" data-testid={props.initialTab==='lessons'?'lessons-open':'studio-open'} onClick={() => setOpen(true)}
         className="ili-vault-primary text-left">
         {props.label ?? `${t('studio.coach')} ›`}
       </button>
@@ -236,7 +241,7 @@ function StudioSheet(props: StudioProps & { onClose: () => void; initialTab?: Ta
   const [similar, setSimilar] = useState<Array<{ key: string }> | null>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
   const ownerRef = useRef<object>({});
-  const current = props.currentKey ?? '1:1';
+  const current = props.currentKey ?? V150.position();
   // Planner/recall only (non-mic): stable surprise seed per sheet open,
   // saved plan loaded on open, recall juz/page selection.
   const surpriseSeedRef = useRef(Date.now());
@@ -338,17 +343,22 @@ function StudioSheet(props: StudioProps & { onClose: () => void; initialTab?: Ta
           <button type="button" onClick={close} aria-label={t('common.close')} className={btn}>×</button>
         </header>
         <nav className="flex gap-1 overflow-x-auto px-3 py-2" aria-label={t('studio.coach')}>
-          {(props.active ? (['hint', 'settings'] as Tab[]) : (['review', 'revision', 'planner', 'recall', 'similar', 'settings'] as Tab[])).map((k) => (
+          {(props.active ? (['hint', 'settings'] as Tab[]) : (['review', 'revision', 'lessons', 'planner', 'recall', 'similar', 'settings'] as Tab[])).map((k) => (
             <button key={k} type="button" aria-pressed={tab === k}
-              onClick={() => { setTab(k); if (k === 'similar') void loadSimilar(); }}
+              onClick={(e) => { e.currentTarget.scrollIntoView({block:'nearest',inline:'nearest'});setMsg('');setTab(k); if (k === 'similar') void loadSimilar(); }}
               className={tab === k ? hot : btn}>
-              {k === 'review' ? t('common.review') : k === 'revision' ? t('test.typeRevision')
+              {k === 'lessons' ? t('lesson.title') : k === 'review' ? t('common.review') : k === 'revision' ? t('test.typeRevision')
                 : k === 'similar' ? t('sim.title') : k === 'hint' ? t('studio.hint') : k === 'planner' ? t('studio.planner') : k === 'recall' ? t('studio.recallMap') : t('set.title')}
             </button>
           ))}
         </nav>
         {msg && <output className="px-4 text-sm font-semibold">{msg}</output>}
         <main className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-[calc(max(22px,env(safe-area-inset-bottom))+var(--ili-ad-banner-h,0px))] pt-2">
+          {tab === 'lessons' && !props.active && <LessonDesk current={current} go={go} focus={()=>{
+            const prefs=readLearningPrefs();
+            if(!prefs.personalisation)return [];
+            return focusToday(effectiveScheduler(prefs)==='fsrs'?readFsrsBook():null,readWeakBook(),readDisputedAyahKeys(),Date.now(),5);
+          }}/>}
           {tab === 'hint' && (
             <section className="grid gap-2">
               <strong>{current} · {t('studio.hint')}</strong>
@@ -356,7 +366,7 @@ function StudioSheet(props: StudioProps & { onClose: () => void; initialTab?: Ta
               {([1, 2, 3, 4, 5] as HintLevel[]).map((level) => (
                 <button key={level} type="button" className={btn} onClick={() => {
                   if (!props.paused) { setMsg(t('mic.pause')); return; }
-                  const words = props.hintWords ?? [];
+                  if(props.readerHint150)return props.readerHint150(level,setHintText);const words = props.hintWords ?? [];
                   const pos = props.hintPos ?? 0;
                   const span = hintSpan(level, pos, words.length);
                   const shown = level === 1 ? firstLetter(words[pos] ?? '')
@@ -380,6 +390,7 @@ function StudioSheet(props: StudioProps & { onClose: () => void; initialTab?: Ta
               {result && (
                 <>
                   <strong>{t('reader.yourTake')}</strong>
+                  <p className="text-sm">{t('mic.covered')} {result.reachedCount} · {t('mic.toReview')} {result.uncertainCount}</p>
                   <div className="flex flex-wrap gap-2 text-sm">
                     {Object.entries(MISTAKE_STATE_META).map(([k, meta]) => {
                       const n = result.words.filter((w) => w.status === k && !w.helped).length;
@@ -440,7 +451,7 @@ function StudioSheet(props: StudioProps & { onClose: () => void; initialTab?: Ta
               ? dueQueue(fsrsBook, now, { disputedKeys: readDisputedAyahKeys() }).map((c) => ({ k: c.key, due: c.due, card: c, legacy: null as null | (typeof queue)[number] }))
               : queue.map((w) => ({ k: w.k, due: w.due, card: null, legacy: w }));
             const tracked = fsrsBook ? Object.keys(fsrsBook.cards).length : rawLegacy.length;
-            const items = allItems.slice(0, 20);
+            const items = (V150.rank(allItems,now) as typeof allItems).slice(0,20);
             const dueN = allItems.filter((w) => w.due <= now).length;
             const summary = revisionSummary({
               tracked, visible: allItems.length, due: dueN,
@@ -524,7 +535,7 @@ function StudioSheet(props: StudioProps & { onClose: () => void; initialTab?: Ta
               setRevisionTick((n) => n + 1);
             };
             return (
-            <section className="grid gap-3" data-testid="revision-review">
+            <section className="grid gap-3" data-testid="revision-review">{!items.length && V150.card(R150,current,t)}
               <strong>
                 {t('learn.revisionHeader')
                   .replace('{due}', formatNumber(summary.due, locale))
@@ -573,7 +584,7 @@ function StudioSheet(props: StudioProps & { onClose: () => void; initialTab?: Ta
                 return (
                 <div key={w.k} className="grid gap-1 rounded-[18px] border p-3">
                   <span className="font-bold">{w.k} · {w.due <= now ? t('studio.due') : `${t('studio.next')} ${formatDate(w.due, undefined, locale)}`}</span>
-                  <span className="hint text-sm">{counters}</span>
+                  {V150.card(R150,w.k,t)}<span className="hint text-sm">{counters}</span>
                   <div className="flex flex-wrap gap-2">
                     <button type="button" className={hot} onClick={() => go(w.k)}>{t('common.recite')}</button>
                     <button type="button" className={btn} aria-expanded={reportOpenKey === w.k}
@@ -843,7 +854,7 @@ function StudioSheet(props: StudioProps & { onClose: () => void; initialTab?: Ta
               </section>
               {range && (
                 <section>
-                  <h3>{t('mem.page').replace('{p}',String(range.page))} · {range.first} – {range.last}</h3>
+                  <h3>{t('mem.page').replace('{p}',String(range.page))} · {range.first} – {range.last}</h3>{V150.card(R150,range.first,t)}
                   <div className="row flex flex-wrap gap-2">
                     <button type="button" className="solid" onClick={()=>go(range.first)}>
                       {t('common.review')} · {range.count}</button>
@@ -852,7 +863,7 @@ function StudioSheet(props: StudioProps & { onClose: () => void; initialTab?: Ta
                   </div>
                   <div className="grid33">
                     {sequentialAyahChain(range.first,Math.min(range.count-1,29),ayahCounts).map(k=>(
-                      <button key={k} type="button" onClick={()=>go(k)}>{k}</button>))}
+                      <button key={k} type="button" className={'b'+bandOf(book[k]?[book[k]]:[])} title={bandLabel(bandOf(book[k]?[book[k]]:[]))} aria-label={k+' · '+bandLabel(bandOf(book[k]?[book[k]]:[]))} onClick={()=>go(k)}>{k}</button>))}
                   </div>
                 </section>
               )}
@@ -864,7 +875,7 @@ function StudioSheet(props: StudioProps & { onClose: () => void; initialTab?: Ta
               {similar === null && <p className="text-sm">{t('common.loading')}</p>}
               {similar?.length === 0 && <p className="text-sm">{t('sim.title')} · 0</p>}
               {(similar ?? []).map((p) => (
-                <div key={p.key} className="flex items-center justify-between rounded-[18px] border p-3">
+                <div key={p.key} className="grid gap-2 rounded-[18px] border p-3">{V150.card(R150,current,t,p.key)}
                   <span className="font-bold">{p.key}</span>
                   <button type="button" className={hot} onClick={() => go(p.key)}>{t('common.recite')}</button>
                 </div>
@@ -873,7 +884,7 @@ function StudioSheet(props: StudioProps & { onClose: () => void; initialTab?: Ta
           )}
 
           {tab === 'settings' && (
-            <section className="grid gap-4">
+            <section className="grid gap-4">{V150.timer(R150,t)}
               <div className="grid gap-2">
                 <strong>{t('studio.mode')}</strong>
                 <div className="flex flex-wrap gap-2">
@@ -931,14 +942,13 @@ function StudioSheet(props: StudioProps & { onClose: () => void; initialTab?: Ta
               </div>
               <div className="grid gap-2">
                 {([['reveal', 'studio.reveal'], ['follow', 'studio.tracking'], ['verify', 'studio.verify'],
-                  ['noise', 'studio.noise'], ['autoHint', 'studio.autoHint'], ['awake', 'studio.wake'], ['phoneProcessing', 'studio.phoneProcessing'], ['positionGuard', 'mic.precisePosition']] as const).map(([field, label]) => (
+                  ['noise', 'studio.noise'], ['autoHint', 'studio.autoHint'], ['awake', 'studio.wake'], ['phoneProcessing', 'studio.phoneProcessing']] as const).map(([field, label]) => (
                   <label key={field} className="flex min-h-11 items-center justify-between gap-3 text-sm font-semibold">
                     <span>{t(label)}</span>
-                    <input type="checkbox" className="h-6 w-6" data-testid={field === 'positionGuard' ? 'settings-precise-position' : undefined} checked={!!prefs[field]}
+                    <input type="checkbox" className="h-6 w-6" checked={!!prefs[field]}
                       onChange={(e) => update({ [field]: e.target.checked })} />
                   </label>
                 ))}
-                <p className="hint text-sm">{t('mic.preciseNote')}</p>
                 <p className="hint text-sm">{t('studio.range')}</p>
               </div>
 

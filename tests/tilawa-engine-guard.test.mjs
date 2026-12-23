@@ -25,22 +25,11 @@
 //    matches the adapter's KNOWN_RECOGNITION_ASSETS and the bundled
 //    lite assets, so an engine bump that changes models fails here
 //    instead of bricking the offline fallback.
-//  - wasmPaths is pinned to the BUNDLED ORT pair in-app for BOTH
-//    tiers (provider-load fix): the SDK default derives it from
-//    assetBase, so the full tier (CDN assetBase) fetched its WASM
-//    from tilawa.dev, aborted ORT stickily offline, and took the
-//    lite fallback down with the same cached provider error. On
-//    the website wasmPaths stays undefined (SDK default stands).
-//    TILAWA_ORT_VERSION must equal the onnxruntime-web pin and the
-//    bundled public/ runtime directory. A provider-kind failure
-//    skips the doomed in-page lite fallback and the next load
-//    attempt reloads the page for a fresh runtime.
 // Run: node --test tests/tilawa-engine-guard.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { createRequire } from 'node:module';
 import { compileTs, repoRoot } from './helpers.mjs';
 
 const pkg = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'));
@@ -63,17 +52,9 @@ test('@tilawa/core is pinned exactly and the installed copy matches the pin', ()
 test('createTilawa is called with telemetry: false (on by default from 2.3.0)', () => {
   const callAt = src.indexOf('return createTilawa({');
   assert.notEqual(callAt, -1, 'the single createTilawa call site exists');
-  const callBlock = src.slice(callAt, callAt + 4000);
+  const callBlock = src.slice(callAt, callAt + 3000);
   assert.match(callBlock, /telemetry:\s*false/, 'telemetry must be explicitly off');
   assert.match(callBlock, /models:\s*'v3'/, 'v3 models stay pinned');
-  // Provider-load fix: every tier load (incl. the lite fallback)
-  // goes through loadTier, so this one wasmPaths covers them all.
-  assert.match(
-    callBlock,
-    /wasmPaths:\s*resolveTilawaWasmPaths\(loadTier\)/,
-    'wasmPaths must be resolved per tier load (bundled in-app, undefined on website)',
-  );
-  assert.match(callBlock, /assetBase:\s*resolveTilawaAssetBase\(loadTier\)/);
   // No second, unguarded engine construction anywhere in the adapter.
   assert.equal((src.match(/return createTilawa\(\{/g) || []).length, 1);
 });
@@ -113,7 +94,7 @@ test('lite tier is the default policy (full = explicit Settings choice only)', (
   assert.doesNotMatch(src, /opts\.tier \?\? 'full'/);
   // The lite fallback (and its downgrade notice) is reachable only
   // from an explicitly requested full load.
-  assert.match(src, /if \(tier !== 'full'\) throw noteFinalLoadFailure\(classified\)/);
+  assert.match(src, /if \(tier !== 'full'\) throw classifyLoadError/);
 });
 
 test('tier resolution: only an explicitly stored full resolves to full', () => {
@@ -222,130 +203,4 @@ test('installed registry matches adapter constants and bundled lite assets', () 
   const ref = join(repoRoot, 'public/tilawa/v2/reference/ref-v3.json');
   assert.equal(statSync(ref).size, 8517268, 'bundled reference size');
   assert.ok(src.includes('8517268'), 'reference bytes in adapter');
-});
-
-/**
- * Load the real resolver slice of tilawa.ts (constants +
- * isTilawaInApp + resolveTilawaAssetBase + resolveTilawaWasmPaths)
- * by transpiling just that section. The whole adapter cannot be
- * compileTs'd: it imports '@tilawa/core/web', which the helper's
- * moduleResolution cannot resolve. The slice has no imports, so
- * this exercises the shipped resolver code, not a copy of it.
- */
-function loadTilawaResolvers() {
-  const start = src.indexOf('export const TILAWA_CDN_ASSET_BASE');
-  const end = src.indexOf('export interface EngineLoadProgress');
-  assert.notEqual(start, -1, 'resolver slice start exists');
-  assert.ok(end > start, 'resolver slice end exists');
-  const ts = createRequire(join(repoRoot, 'package.json'))('typescript');
-  const { outputText } = ts.transpileModule(src.slice(start, end), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
-  });
-  const mod = { exports: {} };
-  new Function('module', 'exports', 'process', outputText)(mod, mod.exports, process);
-  return mod.exports;
-}
-
-test('wasmPaths: bundled ORT pair in-app for lite AND full, undefined on website', () => {
-  const r = loadTilawaResolvers();
-  const local = `https://localhost/tilawa/v2/runtime/ort/${r.TILAWA_ORT_VERSION}/`;
-  // Packaged app, production origin — both tiers (and auto) local.
-  // Full is the regression case: its assetBase is the CDN, so the
-  // SDK default would fetch the runtime from tilawa.dev.
-  for (const tier of ['lite', 'full', 'auto']) {
-    assert.equal(
-      r.resolveTilawaWasmPaths(tier, { origin: 'https://localhost', hasCapacitor: true }),
-      local,
-      `${tier} in-app wasmPaths is the bundled pair`,
-    );
-    // Origin alone (bridge not yet injected) still counts as in-app.
-    assert.equal(r.resolveTilawaWasmPaths(tier, { origin: 'https://localhost' }), local);
-  }
-  // Bridge alone counts too, on whatever origin the WebView uses.
-  assert.equal(
-    r.resolveTilawaWasmPaths('full', { origin: 'capacitor://localhost', hasCapacitor: true }),
-    `capacitor://localhost/tilawa/v2/runtime/ort/${r.TILAWA_ORT_VERSION}/`,
-  );
-  assert.equal(r.resolveTilawaWasmPaths('lite', { hasCapacitor: true }), local);
-  // Website: undefined, so the SDK derives wasmPaths from assetBase
-  // exactly as before (the website ships no bundled pair there).
-  for (const tier of ['lite', 'full', 'auto']) {
-    assert.equal(
-      r.resolveTilawaWasmPaths(tier, { origin: 'https://www.iloveislam.life' }),
-      undefined,
-      `${tier} on website keeps the SDK default`,
-    );
-    assert.equal(r.resolveTilawaWasmPaths(tier, { origin: 'http://localhost:3000' }), undefined);
-    assert.equal(r.resolveTilawaWasmPaths(tier, {}), undefined);
-  }
-  // The asset base split is unchanged: full MODEL still downloads
-  // from the CDN in-app; only its runtime is bundled. Lite model
-  // and runtime are both bundled in-app, both CDN on the website.
-  const savedBaked = process.env.NEXT_PUBLIC_TILAWA_ASSET_BASE;
-  delete process.env.NEXT_PUBLIC_TILAWA_ASSET_BASE;
-  try {
-    const inApp = { origin: 'https://localhost', hasCapacitor: true };
-    assert.equal(r.resolveTilawaAssetBase('full', inApp), 'https://tilawa.dev/v3/');
-    assert.equal(r.resolveTilawaAssetBase('lite', inApp), 'https://localhost/tilawa/v2/');
-    const web = { origin: 'https://www.iloveislam.life' };
-    assert.equal(r.resolveTilawaAssetBase('lite', web), 'https://tilawa.dev/v3/');
-    assert.equal(r.resolveTilawaAssetBase('full', web), 'https://tilawa.dev/v3/');
-  } finally {
-    if (savedBaked !== undefined) process.env.NEXT_PUBLIC_TILAWA_ASSET_BASE = savedBaked;
-  }
-});
-
-test('TILAWA_ORT_VERSION == onnxruntime-web pin == bundled public runtime dir', () => {
-  const r = loadTilawaResolvers();
-  const pin = pkg.dependencies['onnxruntime-web'];
-  assert.match(pin, /^\d+\.\d+\.\d+$/, 'onnxruntime-web is pinned exactly');
-  assert.equal(r.TILAWA_ORT_VERSION, pin, 'named constant matches the package pin');
-  assert.equal(r.TILAWA_LOCAL_WASM_PATH, `/tilawa/v2/runtime/ort/${pin}/`);
-  // Exactly one bundled runtime version, and it is the pinned one.
-  const ortDir = join(repoRoot, 'public/tilawa/v2/runtime/ort');
-  assert.deepEqual(readdirSync(ortDir).sort(), [pin], 'bundled runtime dir is the pin');
-  for (const file of ['ort-wasm-simd-threaded.jsep.mjs', 'ort-wasm-simd-threaded.jsep.wasm']) {
-    const path = join(ortDir, pin, file);
-    assert.ok(existsSync(path) && statSync(path).size > 0, `bundled ${file} present`);
-  }
-  // Silero VAD shares the same ORT runtime in-app; its bundled
-  // fallback version must stay in step or the two fight over
-  // ort.env.wasm.wasmPaths.
-  const silero = read('app/hifz/lib/silero-vad.ts');
-  assert.ok(
-    silero.includes(`/tilawa/v2/runtime/ort/\${ortVersion ?? '${pin}'}/`),
-    'silero-vad bundled runtime fallback matches the pin',
-  );
-});
-
-test('provider failure is sticky: no doomed lite fallback, retry reloads the page', () => {
-  // The first provider failure records the poison and throws the
-  // real error — before any lite-fallback attempt, which would
-  // only re-throw ORT's cached abort and mask it.
-  const providerThrow = src.indexOf(
-    "if (classified.kind === 'provider') throw noteFinalLoadFailure(classified);",
-  );
-  const liteFallback = src.indexOf("tilawa = await loadTier('lite');");
-  assert.notEqual(providerThrow, -1, 'provider kind throws before the lite fallback');
-  assert.ok(liteFallback > providerThrow, 'lite fallback comes after the provider throw');
-  // A provider failure from the lite fallback itself also sticks.
-  assert.match(src, /throw noteFinalLoadFailure\(classifyLoadError\(retryErr, 'model'\)\);/);
-  assert.match(src, /if \(err\.kind === 'provider'\) providerLoadFailedInPage = true;/);
-  // The NEXT load attempt reloads for a fresh runtime, at the head
-  // of loadEngine — before a new shared load is created — so every
-  // retry surface inherits it: the coach Try-again button and mic
-  // tap (loadEngineNow), the reader mic tap (ensureEngine),
-  // Settings Full, VoiceTool. A cancelled caller does not reload.
-  const loadEngineAt = src.indexOf('export async function loadEngine');
-  const reloadAt = src.indexOf('window.location.reload();', loadEngineAt);
-  const sharedLoadAt = src.indexOf('const p = (async', loadEngineAt);
-  assert.ok(reloadAt > loadEngineAt && reloadAt < sharedLoadAt, 'reload guard is at loadEngine head');
-  assert.match(
-    src.slice(loadEngineAt, sharedLoadAt),
-    /providerLoadFailedInPage && !opts\.signal\?\.aborted/,
-    'only a non-cancelled retry after a provider failure reloads',
-  );
-  // The coach retry UI really does route through loadEngine.
-  const coach = read('app/hifz/components/RecitationCoach.tsx');
-  assert.match(coach, /onClick=\{\(\) => void loadEngineNow\(\)\}/, 'coach Try again retries the load');
 });

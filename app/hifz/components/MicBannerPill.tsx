@@ -97,7 +97,7 @@ export default function MicBannerPill({
         className="hit-48-40 flex min-h-10 shrink-0 items-center justify-center rounded-full px-2 text-[13px] font-bold text-[#1C2420] hover:bg-[#F4F5F7] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
       >
         <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-          {paused ? <path d="M6 3v18l15-9z" /> : <path d="M5 4h5v16H5zM14 4h5v16h-5z" />}
+          {paused?<path d="M6 3v18l15-9z"/>:<path d="M5 4h5v16H5zM14 4h5v16h-5z"/>}
         </svg>
       </button>
       <button
@@ -107,7 +107,7 @@ export default function MicBannerPill({
         className="hit-48-40 flex min-h-10 shrink-0 items-center justify-center rounded-full px-2 text-[13px] font-bold text-[#1C2420] hover:bg-[#F4F5F7] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1C2420]"
       >
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M3 4v6h6M3 10a9 9 0 1 1 2 8" />
+          <path d="M3 4v6h6M3 10a9 9 0 1 1 2 8"/>
         </svg>
       </button>
       <button

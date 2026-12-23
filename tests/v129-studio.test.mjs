@@ -138,7 +138,9 @@ test('changed words only + mutashabihat validation vs bundled data', () => {
 test('source guards: no worker chunk hack, 30min cap, batching, studio wired', () => {
   const tilawa = readFileSync(join(repoRoot, 'app/hifz/lib/tilawa.ts'), 'utf8');
   assert.ok(tilawa.includes('TAKE_RECORD_MAX_MS = 1800000'));
-  assert.ok(tilawa.includes('sampleRate/100'));
+  // Build 1.47 introduced 40 ms capture batches and a final partial flush.
+  // v152-frames.test.mjs also checks every sample and the stop acknowledgement.
+  assert.ok(tilawa.includes('sampleRate/25') && tilawa.includes('ready147'));
   assert.ok(!tilawa.includes('0d59~i~ut7i4w'));
   assert.ok(tilawa.includes("coachMode === 'pronunciation'"));
   const studio = readFileSync(join(repoRoot, 'app/hifz/components/RecitationStudio.tsx'), 'utf8');

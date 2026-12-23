@@ -59,10 +59,10 @@ test('floating back: Practice, Settings sub/main, My Progress wired', () => {
   assert.ok(progress.includes('useScrolledPast()'));
 });
 
-test('version is 32 / 1.31', () => {
+test('version is 58 / 2.0', () => {
   const gradle = read('android/app/build.gradle');
-  assert.ok(gradle.includes('versionCode 42'));
-  assert.ok(gradle.includes('versionName "1.41"'));
+  assert.ok(gradle.includes('versionCode 58'));
+  assert.ok(gradle.includes('versionName "2.0"'));
 });
 
 test('opening shortened: 350+250ms, cream, once-only, tap-dismiss, CSS fallback', () => {

@@ -22,7 +22,12 @@
 // edition. Back closes this first (ReaderScreen's layer handler).
 // Overscroll is contained so scrolling here never chains to the page.
 'use client';
+import * as React151 from 'react';
+import {Study151} from '../lib/study151';
 
+
+import {V150} from '../lib/study150';
+import {jsx as jsx150} from 'react/jsx-runtime';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { API, TAFSIRS, groupByLanguage, tafsirLangDir, tafsirLangTag } from '../../quran/lib';
 import {
@@ -163,7 +168,7 @@ export default function TafsirCompare({
         if (!force) {
           const offlineText = await readOfflineText(tafsirId, verseKey);
           if (!token.isCurrent()) return;
-          if (offlineText) {
+          if (offlineText && V150.usable(tafsirId,offlineText)) {
             setSlots((s) => ({
               ...s,
               [slot]: { status: 'ready', text: offlineText, verseKeys: [verseKey], offline: true, slow: false },
@@ -208,7 +213,10 @@ export default function TafsirCompare({
     loadedBRef.current = key;
     void loadSlot('B', idB);
   }, [idB, mode, loadSlot, verseKey]);
-  useEffect(() => () => { gates.current.A.cancel(); gates.current.B.cancel(); }, []);
+  useEffect(() => () => {
+    loadedBRef.current = '';
+    gates.current.A.cancel(); gates.current.B.cancel();
+  }, []);
 
   /* Arabic ayah (identity-validated; failure just hides the line). */
   useEffect(() => {
@@ -254,20 +262,26 @@ export default function TafsirCompare({
     let live = true;
     void (async () => {
       const counts: Record<number, number> = {};
-      for (const x of TAFSIRS) counts[x.id] = (await offlineVerseKeys(x.id)).length;
+      for (const x of TAFSIRS) {
+        if (!live) return;
+        counts[x.id] = (await offlineVerseKeys(x.id)).length;
+      }
       if (live) setSavedCounts(counts);
     })();
     return () => { live = false; };
   }, [mode, studyTick, saveA.complete, saveA.saved]);
 
   const pickA = (id: number) => {
-    if (id === idB) setIdB(idA); // swap rather than compare a source with itself
+    if (id === idB) {
+      setIdB(idA);
+      try { localStorage.setItem(COMPARE_KEY, String(idA)); } catch { /* session only */ }
+    }
     setIdA(id);
     if (onSelectTafsir) onSelectTafsir(id);
     else { try { localStorage.setItem(TAFSIR_KEY, String(id)); } catch { /* session only */ } }
   };
   const pickB = (id: number) => {
-    if (id === idA) { pickA(idB); }
+    if (id === idA) { pickA(idB); return; }
     setIdB(id);
     try { localStorage.setItem(COMPARE_KEY, String(id)); } catch { /* session only */ }
   };
@@ -358,7 +372,7 @@ export default function TafsirCompare({
           </div>
         )}
         {st.status === 'ready' && (
-          <p
+          <div
             lang={tafsirLangTag(id)}
             dir={tafsirLangDir(id)}
             translate="no"
@@ -371,8 +385,8 @@ export default function TafsirCompare({
               unicodeBidi: 'plaintext',
             }}
           >
-            {shown}
-          </p>
+            {V150.english(jsx150,id,shown,st.text)}
+          </div>
         )}
 
         {st.status === 'ready' && (
@@ -663,6 +677,7 @@ export default function TafsirCompare({
             paddingBottom: `calc(env(safe-area-inset-bottom, 0px) + var(--ili-ad-banner-h, 0px) + ${16 + kbPad}px)`,
           }}
         >
+          {Study151.render(React151,verseKey,t,API,mode,(label:string)=>wifiGate(readDownloadOver(),null,(navigator as any).connection?.saveData)==='allow'||window.confirm(label))}
           {mode === 'saved' ? (
             savedTab()
           ) : mode === 'compare' ? (

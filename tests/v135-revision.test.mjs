@@ -54,7 +54,7 @@ test('studio: no Correct xN, pluralised counters, header, showing', () => {
   assert.match(studio, /formatNumber\(summary\.due, locale\)/);
   assert.match(studio, /formatNumber\(summary\.tracked, locale\)/);
   assert.match(studio, /t\('learn\.showingOf'\)/);
-  assert.match(studio, /allItems\.slice\(0, 20\)/);
+  assert.match(studio, /V150\.rank\(allItems,\s*now\).*\.slice\(0,\s*20\)/);
   for (const k of ['learn.emptyNoneTracked', 'learn.emptyAllReported', 'learn.emptyNoneDue']) {
     assert.match(studio, new RegExp(`t\\('${k.replace('.', '\\.')}'\\)`), k);
   }

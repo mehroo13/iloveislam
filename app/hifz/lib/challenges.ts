@@ -296,6 +296,7 @@ export function loadChallenges(): GroupChallenge[] {
 }
 
 let lastSavedChallenges: string | null = null;
+export function discardPendingChallenges() { lastSavedChallenges=null; }
 let challengesFlushInstalled = false;
 
 /** Flush the last saved challenge list on pagehide / background
@@ -305,7 +306,7 @@ let challengesFlushInstalled = false;
 export function flushChallengesOnHide(): boolean {
   try {
     if (typeof window === 'undefined' || lastSavedChallenges === null) return false;
-    if (window.localStorage.getItem(CHALLENGES_KEY) === lastSavedChallenges) return false;
+    if (window.localStorage.getItem(CHALLENGES_KEY) !== null) return false;
     window.localStorage.setItem(CHALLENGES_KEY, lastSavedChallenges);
     return true;
   } catch {
@@ -317,6 +318,7 @@ function installChallengesFlush(): void {
   if (challengesFlushInstalled || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
   challengesFlushInstalled = true;
   window.addEventListener('pagehide', flushChallengesOnHide);
+  window.addEventListener('storage', e=>{if(!e.key || e.key===CHALLENGES_KEY)discardPendingChallenges()});
   if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') flushChallengesOnHide();
   });

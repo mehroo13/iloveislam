@@ -2629,7 +2629,7 @@ export default function RecitationCoach({
             {loadErrorAction === 'clear-cache' ? t('coach.retryDownload') : loadErrorAction === 'free-space' ? t('coach.tryAfterSpace') : t('coach.tryAgain')}
           </button>
           {loadErrorAction === 'clear-cache' && (
-            <p className="mt-1 text-[#5b6b62]">If it keeps failing, clear the recognition cache in Diagnostics → Engine.</p>
+            <p className="mt-1 text-[#5b6b62]">{t('set.diagnosticsLink')} · {t('diag.clearCache')}</p>
           )}
         </div>
       )}
@@ -2737,7 +2737,7 @@ export default function RecitationCoach({
                   above already includes them. */}
               {result.reanalysis?.ran && result.reanalysis.upgradedKeys.length > 0 && (
                 <p className="mt-2 text-sm text-[#5b6b62]">
-                  Checked the recording again after you stopped — {result.reanalysis.upgradedKeys.length} more {result.reanalysis.upgradedKeys.length === 1 ? 'word' : 'words'} counted as right.
+                  {t('deep.upgrade').replace('{n}',String(result.reanalysis.upgradedKeys.length))}
                   {/* D-01 (v1.7): honest coverage — the re-check feeds
                       at most the first minute, so a longer take says
                       so instead of implying the whole take was

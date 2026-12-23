@@ -53,8 +53,6 @@
 import { ALL_SURAHS, getSurahById, type HifzSurah } from '../surahs';
 import { totalPagesForEdition, type MushafEditionId } from './mushaf-edition';
 import { t } from './i18n';
-import { normalizeArabic, normalizeDigits } from './arabic-normalize';
-export { normalizeArabic, normalizeDigits };
 
 export type SearchJump =
   | { kind: 'ayah'; surah: HifzSurah; ayah: number }
@@ -63,6 +61,13 @@ export type SearchJump =
   | { kind: 'page'; page: number }
   | { kind: 'juz'; juz: number };
 
+/** Arabic-Indic (٠-٩) and Eastern Arabic / Urdu (۰-۹) digits → ASCII,
+ *  so "٢:٢٥٥" and "۷۹:۲" parse exactly like "2:255" and "79:2". */
+export function normalizeDigits(raw: string): string {
+  return raw
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
+}
 
 /** A "S:A" reference, or null. "S.A" and "S-A" (the URL ref form)
  *  count too. */
@@ -81,6 +86,27 @@ export function parseRefRange(query: string): { surah: number; from: number; to:
   return { surah: Number(ref[1]), from: Number(ref[2]), to: Number(ref[3]) };
 }
 
+/** Strip the marks that make the same Arabic word look different and
+ *  fold the letter variants together, for Arabic AND Urdu script:
+ *  tatweel, tashkeel (incl. dagger alef and Quranic annotation marks),
+ *  zero-width joiners; alef variants → ا, ة → ه, ى/ی/ے → ي, ئ → ي,
+ *  ؤ → و, Urdu ہ/ھ → ه, ک → ك. Matching only: the original text is
+ *  never changed. Shared with the word-search route (scoped search). */
+export function normalizeArabic(raw: string): string {
+  if (typeof raw !== 'string') return '';
+  return normalizeDigits(raw)
+    .replace(/ٰ/g, 'ا')
+    .replace(/[ـً-ٟۖ-ۭ࣓-ࣿ‌‍‎‏]/g, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ة/g, 'ه')
+    .replace(/[ىیےئ]/g, 'ي')
+    .replace(/ؤ/g, 'و')
+    .replace(/[ہھۃۀ]/g, 'ه')
+    .replace(/ک/g, 'ك')
+    .replace(/[^\u0600-\u06FF0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 /** Arabic/Urdu matching key: normalised, "سورة/سورہ" prefix dropped,
  *  the definite article ال dropped per word (النازعات ≡ نازعات,

@@ -31,7 +31,8 @@
 'use client';
 
 import { afterPaint } from '../lib/after-paint';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useLayoutEffect } from 'react';
+import { TAJWEED_GUIDE } from './tajweed-colours';
 import type { MushafVerse } from '../lib/fetch';
 import { MUSHAF_EDITIONS, type MushafEdition, type MushafEditionId } from '../lib/mushaf-edition';
 import { useT } from '../lib/i18n';
@@ -107,36 +108,52 @@ export default function MushafTypeScreen({
     return () => window.clearTimeout(timer);
   }, [open ]);
 
-  // One fetch per edition, in parallel, of its own preview page.
+  // Reuse a preview on reopen. Commit a single group of ready cards per
+  // animation frame instead of repainting the carousel on every response.
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
-    for (const ed of MUSHAF_EDITIONS) {
-      void fetchReaderPageCached(ed.previewPage, ed.id)
-        .then((d) => {
-          if (cancelled) return;
-          if (d.verses.length > 0) {
-            setPreviews((p) => ({ ...p, [ed.id]: d.verses }));
-          } else {
-            setFailed((f) => ({ ...f, [ed.id]: true }));
-          }
-        })
-        .catch(() => {
-          if (!cancelled) setFailed((f) => ({ ...f, [ed.id]: true }));
-        });
-    }
-    return () => {
-      cancelled = true;
+    let frame = 0;
+    let loaded: Partial<Record<MushafEditionId, MushafVerse[]>> = {};
+    const flush = () => {
+      frame = 0;
+      const batch = loaded;
+      loaded = {};
+      setPreviews(p => ({...p,...batch}));
     };
-  }, [open ]);
+    for (const ed of MUSHAF_EDITIONS) {
+      if (previews[ed.id]?.length) continue;
+      void fetchReaderPageCached(ed.previewPage, ed.id).then(d => {
+        if (cancelled) return;
+        if (!d.verses.length) throw new Error('No verses');
+        loaded[ed.id] = d.verses;
+        if (!frame) frame = requestAnimationFrame(flush);
+      }).catch(() => {
+        if (!cancelled) setFailed(f => ({...f,[ed.id]:true}));
+      });
+    }
+    return () => { cancelled = true; cancelAnimationFrame(frame); };
+  }, [open]);
 
-  // Keep the selected card fully visible on open and on change.
-  useEffect(() => {
-    if (!open) return;
-    carouselRef.current
-      ?.querySelector(`[data-mushaf-type="${edition}"]`)
-      ?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
-  }, [edition, open]);
+  const priorSelection = useRef<MushafEditionId | null>(null);
+  useLayoutEffect(() => {
+    if (!open || !rendered) { priorSelection.current = null; return; }
+    const el = carouselRef.current;
+    const card = el?.querySelector<HTMLElement>(`[data-mushaf-type="${edition}"]`);
+    if (!el || !card) return;
+    const previous = priorSelection.current;
+    priorSelection.current = edition;
+    const centre = (animate:boolean) => {
+      const a = el.getBoundingClientRect(), b = card.getBoundingClientRect();
+      const shift = (b.left + b.right - a.left - a.right) / 2;
+      if (Math.abs(shift) < 1) return;
+      el.scrollBy({left:shift,behavior:animate && !window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'instant'});
+    };
+    centre(previous !== null && previous !== edition);
+    const resize = () => centre(false);
+    window.addEventListener('resize',resize);
+    return () => window.removeEventListener('resize',resize);
+  }, [edition, open, rendered]);
 
   if (!rendered) return null;
 
@@ -210,7 +227,7 @@ export default function MushafTypeScreen({
                     edition={ed.id}
                     page={ed.previewPage}
                     verses={previews[ed.id] ?? null}
-                    failed={failed[ed.id] ?? false}
+                    failed={!previews[ed.id]?.length && !!failed[ed.id]}
                     tajweedOn={tajweedOn}
                   />
                   {selected && (
@@ -268,6 +285,16 @@ export default function MushafTypeScreen({
           </button>
         </div>
         <p className="mt-2 text-xs leading-relaxed text-[#6B7280]">{t('rb.book.tajweedHint')}</p>
+        <details className="ili-colour-key" data-tajweed-guide>
+          <summary>{t('sheet.tajweedTitle')}</summary>
+          <p>{t('sheet.tajweedColoursNote')}</p>
+          {TAJWEED_GUIDE.map(g => (
+            <details key={g.cls}>
+              <summary><span aria-hidden="true" className={g.cls} />{t(g.nameKey)}</summary>
+              <p dir="auto">{t(g.noteKey)}</p>
+            </details>
+          ))}
+        </details>
         <MushafPacks />
       </div>
     </div>

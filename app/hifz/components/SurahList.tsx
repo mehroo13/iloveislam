@@ -324,7 +324,7 @@ export default function SurahList({ variant = 'full' }: { variant?: 'full' | 'dr
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate font-bold text-[#111827]">
-                      Juz {j.n} · {j.name}
+                      {t('reader.juzLabel').replace('{n}',String(j.n))} · {j.name}
                     </span>
                     <span className="block truncate text-sm text-[#6B7280]">
                       {j.totalAyahs} {t('common.ayahs')}
