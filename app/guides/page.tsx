@@ -7,6 +7,7 @@ import Link from 'next/link';
 import TrustShell from '../components/TrustShell';
 import { SITE_URL, ogTwitter } from '../hifz/lib/fetch';
 import { GUIDES, jsonLdHtml } from './guide-shared';
+import { BLOG_ARTICLES } from '../blog/articles';
 
 const TITLE = 'Quran Guides — Learn & Memorise the Quran';
 const DESCRIPTION =
@@ -78,6 +79,26 @@ export default function GuidesIndex() {
             <p className="mt-2 text-sm leading-relaxed text-[#6B7280]"><GuideLabel title={g.title} description={g.blurb} index={i}/></p>
           </div>
         ))}
+        {/* Restored articles (2026-12-25): crawlable links to the five
+            blog articles brought back at their original URLs — see
+            app/blog/articles.ts. Kept here, not on the homepage. */}
+        <div
+          lang="en"
+          dir="ltr"
+          className="rounded-[12px] border border-[#E5E7EB] bg-white p-6 shadow-[0_1px_3px_rgba(0,0,0,0.05)]"
+        >
+          <h2 className="text-lg font-bold">More articles</h2>
+          <ul className="mt-3 space-y-3">
+            {BLOG_ARTICLES.map((a) => (
+              <li key={a.slug} className="text-sm leading-relaxed">
+                <Link href={`/blog/${a.slug}`} className="font-bold text-[#111827] hover:underline">
+                  {a.title}
+                </Link>
+                <span className="text-[#6B7280]"> — {a.excerpt}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
         <div className="rounded-[12px] border border-[#E5E7EB] bg-white p-6 text-center shadow-[0_1px_3px_rgba(0,0,0,0.05)]">
           <Link
             href="/hifz/recite"

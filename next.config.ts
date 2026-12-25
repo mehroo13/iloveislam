@@ -16,25 +16,38 @@ const nextConfig: NextConfig = {
   // permanently redirected to the Hifz hub. The old route folders stay in
   // the repo (app/quran/lib.ts is shared by the Hifz pages) but no old tool
   // URL can ever be served again — redirects run before routing.
+  //
+  // Retargets (SEO 2026-12-25, from verified Search Console demand):
+  // where a live page genuinely matches the old URL's topic, the blanket
+  // /hifz redirect was a mismatch, so those URLs now land on the match:
+  //   /kids (+ subpaths) -> /guides/quran-for-kids (11 clicks/304 imp)
+  //   /quran             -> / (the homepage is the Quran reader/coach)
+  //   /faq               -> /guides
+  //   /install           -> /features
+  // Subpaths of /quran, /faq and /install keep the retired /hifz rule.
+  // Five blog articles are restored at their original URLs (see
+  // app/blog/articles.ts); /blog and every non-restored /blog/* URL go
+  // to /guides, the closest live equivalent.
+  // /qibla (520 impressions, position ~50.8) is NOT restored and NOT
+  // retargeted: there is no live equivalent, and a qibla tool's
+  // accuracy/maintenance is the owner's decision, still pending. It
+  // keeps the /hifz redirect — a known mismatch, documented here and in
+  // app/blog/articles.ts, until he decides.
   async redirects() {
     const retired = [
-      'blog',
       'compare-religions',
       'dhikr',
       'dua',
       'dua-for-this-moment',
       'eid',
       'eid-adha',
-      'faq',
       'hadith',
       'hajj',
       'halal-finance',
       'halal-scanner',
       'hijri',
       'inheritance',
-      'install',
       'kaffarah',
-      'kids',
       'mizan',
       'mosque',
       'mosque-finder',
@@ -43,12 +56,23 @@ const nextConfig: NextConfig = {
       'night',
       'prayer-times',
       'qibla',
-      'quran',
       'ramadan',
       'sadaqah',
       'travel',
       'will',
       'zakat',
+    ];
+    // Retired routes whose subpaths still go to /hifz even though the
+    // exact URL was retargeted above.
+    const retiredSubpathsOnly = ['faq', 'install', 'quran'];
+    // The five restored blog slugs — keep in sync with
+    // app/blog/articles.ts (tests/seo-technical.test.mjs checks both).
+    const restoredBlogSlugs = [
+      'islamic-new-year-2026-muharram',
+      'dua-before-sleeping-night-adhkar',
+      'halal-food-ingredients-complete-guide',
+      'islamic-inheritance-mirath-rules',
+      'night-recitation-quran-before-sleep',
     ];
     const rules: { source: string; destination: string; permanent: boolean }[] = [
       // Retired voice-search page (SEO 2026-12-25): the route renders
@@ -58,9 +82,32 @@ const nextConfig: NextConfig = {
       // page component stays for the Capacitor bundle (redirects()
       // does not run in the static export).
       { source: '/hifz/voice-search', destination: '/hifz/search', permanent: true },
+      // Topic-matched retargets (see the comment above redirects()).
+      { source: '/kids', destination: '/guides/quran-for-kids', permanent: true },
+      { source: '/kids/:path*', destination: '/guides/quran-for-kids', permanent: true },
+      { source: '/quran', destination: '/', permanent: true },
+      { source: '/faq', destination: '/guides', permanent: true },
+      { source: '/install', destination: '/features', permanent: true },
+      // Blog: the index and every non-restored article go to /guides.
+      // The negative lookahead keeps the five restored slugs (exact
+      // match only) serving their articles; anything else under /blog,
+      // including subpaths of a restored slug, redirects to /guides.
+      // Paths with a file extension are excluded: the article
+      // illustrations live in public/blog/*.jpg (also the OG images),
+      // and redirects run before the filesystem, so without this the
+      // images themselves would redirect to /guides.
+      { source: '/blog', destination: '/guides', permanent: true },
+      {
+        source: `/blog/:slug((?!(?:${restoredBlogSlugs.join('|')})$)(?!.*\\.[a-z0-9]+$).+)`,
+        destination: '/guides',
+        permanent: true,
+      },
     ];
     for (const route of retired) {
       rules.push({ source: `/${route}`, destination: '/hifz', permanent: true });
+      rules.push({ source: `/${route}/:path*`, destination: '/hifz', permanent: true });
+    }
+    for (const route of retiredSubpathsOnly) {
       rules.push({ source: `/${route}/:path*`, destination: '/hifz', permanent: true });
     }
     return rules;

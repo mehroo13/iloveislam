@@ -1,9 +1,12 @@
 import { ALL_SURAHS } from '../hifz/surahs';
 import { JUZ_PAGES } from '../hifz/juz';
+import { BLOG_ARTICLES, BLOG_RESTORED_DATE } from '../blog/articles';
 
 // app/sitemap.xml/route.ts — I Love Islam-only sitemap (single-purpose refocus,
-// 2026-11-21). The old tool pages and blog redirect to /hifz and are NOT
-// listed. The legal pages, About and Contact ARE listed (2026-11-21 SEO /
+// 2026-11-21). The old tool pages redirect to /hifz and are NOT listed.
+// The five restored blog articles ARE listed (2026-12-25, generated from
+// app/blog/articles.ts so the sitemap can never drift from the registry);
+// every other old /blog/* URL redirects to /guides and is not listed. The legal pages, About and Contact ARE listed (2026-11-21 SEO /
 // AdSense fix — AdSense reviewers look for About, Contact, Privacy and
 // Terms). Interactive tool pages (/hifz/recite, /hifz/test,
 // /hifz/search, /hifz/memorize, /hifz/goals, /hifz/my-progress) are noindex
@@ -77,6 +80,12 @@ export async function GET() {
     { loc: '/guides/tajweed', lastmod: LASTMOD.guides },
     { loc: '/guides/quran-for-kids', lastmod: LASTMOD.guides },
     { loc: '/guides/revision-murajahah', lastmod: LASTMOD.guides },
+    // Restored blog articles (2026-12-25): lastmod is the restoration
+    // date, when their dead-tool/date edits were made.
+    ...BLOG_ARTICLES.map((a) => ({
+      loc: `/blog/${a.slug}`,
+      lastmod: BLOG_RESTORED_DATE,
+    })),
   ];
 
   // Hifz hub URLs, generated from the full-Quran slug table so the sitemap

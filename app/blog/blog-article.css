@@ -1,0 +1,144 @@
+/* app/blog/blog-article.css — typography for the five restored blog
+   articles (2026-12-25). The old HTML carries its own Tailwind classes
+   from the retired emerald design (text-3xl emerald headings, dark:
+   variants, gradient boxes). These scoped rules restyle that markup
+   into the current site design — the same white-card, #111827/#6B7280,
+   #102E26-accent look as app/guides — without rewriting the article
+   text. Every selector is under .blog-article, so nothing else on the
+   site can be affected. Specificity (.blog-article h2 = 0,1,1) beats
+   the single-class Tailwind utilities in the old markup (0,1,0),
+   including their dark: variants. */
+
+.blog-article {
+  color: #6b7280;
+  font-size: 0.875rem;
+  line-height: 1.75;
+}
+
+.blog-article h2 {
+  color: #111827;
+  font-size: 1.125rem;
+  font-weight: 700;
+  line-height: 1.4;
+  margin: 1.75rem 0 0.5rem;
+}
+
+.blog-article h2:first-of-type {
+  margin-top: 0.5rem;
+}
+
+.blog-article h3 {
+  color: #111827;
+  font-size: 0.9375rem;
+  font-weight: 700;
+  line-height: 1.4;
+  margin: 1.25rem 0 0.375rem;
+}
+
+.blog-article p {
+  margin: 0.5rem 0;
+}
+
+.blog-article ul,
+.blog-article ol {
+  margin: 0.5rem 0;
+  padding-left: 1.25rem;
+}
+
+.blog-article ul {
+  list-style: disc;
+}
+
+.blog-article ol {
+  list-style: decimal;
+}
+
+.blog-article li {
+  margin: 0.25rem 0;
+}
+
+.blog-article a {
+  color: #111827;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.blog-article a:hover {
+  text-decoration: underline;
+}
+
+/* Old call-to-action buttons (none survive the restore edits, but keep
+   the rule so any future restored article matches the site buttons). */
+.blog-article a.inline-block {
+  background: #102e26;
+  border-radius: 9999px;
+  color: #fff;
+  font-size: 0.875rem;
+  padding: 0.75rem 1.25rem;
+}
+
+.blog-article a.inline-block:hover {
+  opacity: 0.9;
+  text-decoration: none;
+}
+
+.blog-article img {
+  border-radius: 8px;
+  height: auto;
+  margin: 0 0 1rem;
+  max-width: 100%;
+  width: 100%;
+}
+
+.blog-article blockquote {
+  border-left: 3px solid #e5e7eb;
+  color: #111827;
+  font-style: italic;
+  margin: 0.75rem 0;
+  padding-left: 1rem;
+}
+
+.blog-article strong {
+  color: #111827;
+}
+
+/* Arabic lines in the old markup (dir="rtl" + .font-arabic). */
+.blog-article [dir='rtl'] {
+  color: #111827;
+  font-size: 1.25rem;
+  line-height: 2;
+  margin: 1rem 0;
+  text-align: right;
+}
+
+/* Old tinted/gradient callout boxes and FAQ details: flatten to the
+   current card look. The old classes set background/border via
+   utilities; these rules win on specificity. */
+.blog-article div[class*='bg-gradient'],
+.blog-article div[class*='bg-white'],
+.blog-article details {
+  background: #f8f8f8;
+  border: 1px solid #e5e7eb;
+  border-radius: 12px;
+  margin: 1rem 0;
+  padding: 1rem;
+}
+
+.blog-article .grid > div {
+  margin: 0;
+}
+
+/* Any remaining emerald text utilities (closing lines, labels). */
+.blog-article [class*='text-emerald'] {
+  color: #111827;
+}
+
+.blog-article details summary {
+  color: #111827;
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.blog-article details p {
+  margin-top: 0.5rem;
+}

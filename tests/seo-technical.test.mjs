@@ -72,3 +72,78 @@ test('features page is crawlable from guides/trust footer', () => {
   assert.ok(read('app/components/TrustShell.tsx').includes("href: '/features'"));
   assert.ok(read('app/guides/guide-shared.tsx').includes('href="/features"'));
 });
+
+// Restored blog + redirect retargets (2026-12-25). The five slugs must
+// stay in sync across the registry, the redirect exclusion, the sitemap
+// and the guides index; no restored article may link to a retired tool.
+const RESTORED_SLUGS = [
+  'islamic-new-year-2026-muharram',
+  'dua-before-sleeping-night-adhkar',
+  'halal-food-ingredients-complete-guide',
+  'islamic-inheritance-mirath-rules',
+  'night-recitation-quran-before-sleep',
+];
+
+test('redirect retargets: kids/quran/faq/install land on their topic match', () => {
+  const cfg = read('next.config.ts');
+  assert.ok(cfg.includes("source: '/kids', destination: '/guides/quran-for-kids'"));
+  assert.ok(cfg.includes("source: '/kids/:path*', destination: '/guides/quran-for-kids'"));
+  assert.ok(cfg.includes("source: '/quran', destination: '/'"));
+  assert.ok(cfg.includes("source: '/faq', destination: '/guides'"));
+  assert.ok(cfg.includes("source: '/install', destination: '/features'"));
+  // Subpaths of quran/faq/install and every other retired route keep /hifz.
+  assert.ok(cfg.includes("const retiredSubpathsOnly = ['faq', 'install', 'quran']"));
+  for (const route of ['qibla', 'ramadan', 'dhikr', 'dua', 'hijri', 'inheritance']) {
+    assert.ok(cfg.includes(`'${route}',`), `${route} must stay retired to /hifz`);
+  }
+  // The blanket blog/kids/quran/faq/install retired entries are gone.
+  const retiredBlock = cfg.slice(cfg.indexOf('const retired = ['), cfg.indexOf('];', cfg.indexOf('const retired = [')));
+  for (const route of ['blog', 'kids', 'quran', 'faq', 'install']) {
+    assert.ok(!retiredBlock.includes(`'${route}',`), `${route} must not be blanket-retired`);
+  }
+});
+
+test('blog: only the five restored slugs serve; the rest go to /guides', () => {
+  const cfg = read('next.config.ts');
+  const registry = read('app/blog/articles.ts');
+  const contentFile = {
+    'islamic-new-year-2026-muharram': 'islamic-new-year-2026',
+    'dua-before-sleeping-night-adhkar': 'dua-before-sleeping',
+    'halal-food-ingredients-complete-guide': 'halal-food-ingredients-guide',
+    'islamic-inheritance-mirath-rules': 'islamic-inheritance',
+    'night-recitation-quran-before-sleep': 'night-recitation-tool',
+  };
+  for (const slug of RESTORED_SLUGS) {
+    assert.ok(cfg.includes(`'${slug}'`), `next.config.ts missing restored slug ${slug}`);
+    assert.ok(
+      read(`app/blog/content/${contentFile[slug]}.ts`).includes(`slug: "${slug}"`),
+      `content missing ${slug}`,
+    );
+  }
+  assert.ok(registry.includes('BLOG_ARTICLES'), 'registry missing');
+  assert.ok(cfg.includes("source: '/blog', destination: '/guides'"));
+  assert.ok(cfg.includes('restoredBlogSlugs.join'), 'blog exclusion regex missing');
+  // public/blog/*.jpg illustrations (and OG images) must not redirect.
+  assert.ok(cfg.includes('(?!.*\\\\.[a-z0-9]+$)'), 'blog image-extension exclusion missing');
+  const page = read('app/blog/[slug]/page.tsx');
+  assert.ok(page.includes("permanentRedirect('/guides')"), 'unknown blog slug must go to /guides');
+  assert.ok(page.includes('generateStaticParams'), 'restored slugs must be static params');
+  assert.ok(page.includes('alternates: { canonical: url }'), 'article canonical missing');
+  assert.ok(page.includes("'@type': 'Article'") && page.includes("'@type': 'BreadcrumbList'"), 'article JSON-LD missing');
+});
+
+test('restored articles: no retired-tool links, sitemap + guides link them', () => {
+  const dead = ['/halal-scanner', '/inheritance', '/will', '/night', '/dua', '/dhikr', '/hijri', '/eid', '/quran"', '/blog/islamic-new-year-muharram'];
+  for (const f of ['islamic-new-year-2026', 'dua-before-sleeping', 'halal-food-ingredients-guide', 'islamic-inheritance', 'night-recitation-tool']) {
+    const content = read(`app/blog/content/${f}.ts`);
+    for (const href of dead) {
+      assert.ok(!content.includes(`href="${href}`), `${f} still links to retired ${href}`);
+    }
+    assert.ok(content.includes('0224ba3'), `${f} must cite its source commit`);
+  }
+  const sitemap = read('app/sitemap.xml/route.ts');
+  assert.ok(sitemap.includes('BLOG_ARTICLES.map'), 'sitemap must list restored articles from the registry');
+  assert.ok(read('app/guides/page.tsx').includes('BLOG_ARTICLES.map'), 'guides index must link restored articles');
+  const registry = read('app/blog/articles.ts');
+  assert.ok(registry.includes('not a fatwa'), 'rulings disclaimer missing');
+});
