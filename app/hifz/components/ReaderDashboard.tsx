@@ -1291,17 +1291,7 @@ function ActivityTab({
           <h2 className="dash-h2">
             {t('dash.engagement')}
           </h2>
-          <select
-            value={rangeDays}
-            onChange={(e) => setRangeDays(Number(e.target.value) as 3 | 7 | 30)}
-            aria-label={t('dash.engagementChartRange')}
-            className="min-h-[44px] rounded-full border border-hairline bg-card px-3 text-[13px] font-semibold outline-none"
-            style={{ color: INK }}
-          >
-            <option value={3}>{t('rb.dash.last3Days')}</option>
-            <option value={7}>{t('rb.dash.last7Days')}</option>
-            <option value={30}>{t('dash.last30Days')}</option>
-          </select>
+          
         </div>
         <div className="dash-card mt-3 p-3">
           {hasMinutesData ? (
@@ -1525,6 +1515,7 @@ function CommunityTab() {
         ]);
         if (!alive) return;
         if (error || !Array.isArray(data)) {
+          console.error('global_leaderboard RPC failed', error?.code, error?.message);
           setBoardState('unavailable');
           return;
         }

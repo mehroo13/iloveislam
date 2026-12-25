@@ -93,14 +93,17 @@ export default function ChallengesClient() {
   // computes the identical formula from the 0002 columns, so the board
   // shows the same points before and after 0003 is applied.
   const [globalRows, setGlobalRows] = useState<GlobalRow[]>([]);
+  const [boardState, setBoardState] = useState<'loading'|'ready'|'unavailable'>('loading');
+  const [boardRetry, setBoardRetry] = useState(0);
   useEffect(() => {
     let alive = true;
     (async () => {
       try {
         const sb = getSupabase();
-        if (!sb) return;
+        if (!sb) { if (alive) setBoardState('unavailable'); return; }
         const { data, error } = await sb.rpc('global_leaderboard', { p_limit: 50 });
-        if (!alive || error || !Array.isArray(data)) return;
+        if (!alive) return;
+        if (error || !Array.isArray(data)) { console.error('global_leaderboard RPC failed', error?.code, error?.message); setBoardState('unavailable'); return; }
         const rows: GlobalRow[] = [];
         for (const r of data as unknown[]) {
           if (typeof r !== 'object' || r === null) continue;
@@ -130,14 +133,16 @@ export default function ChallengesClient() {
             b.currentStreak - a.currentStreak,
         );
         setGlobalRows(rows);
-      } catch {
-        /* RPC missing / offline / unconfigured: board stays empty. */
+        setBoardState('ready');
+      } catch (e) {
+        console.error('global_leaderboard RPC failed', e);
+        if (alive) setBoardState('unavailable');
       }
     })();
     return () => {
       alive = false;
     };
-  }, []);
+  }, [boardRetry]);
 
   const persist = useCallback((next: GroupChallenge[]) => {
     saveChallenges(next);
@@ -614,9 +619,14 @@ export default function ChallengesClient() {
           <h2 id="global-heading" className="text-xl font-bold text-[#102E26]">{t('chal.globalLeaderboard')}</h2>
           <p className="mt-1 text-sm text-[#5b6b62]">{t('chal.globalNote')}</p>
           <p className="mt-1 text-sm font-semibold text-[#102E26]">{t('chal.pointsFormula')}</p>
-          {globalRows.length === 0 ? (
+          {boardState === 'unavailable' ? (
+            <div className="mt-4 rounded-xl bg-[#E4FFF2] px-4 py-3 text-sm leading-relaxed text-[#102E26]">
+              <p>{t('dash.boardUnavailable')}</p>
+              <button type="button" onClick={() => { setBoardState('loading'); setBoardRetry((n) => n + 1); }} className="mt-2 min-h-[44px] rounded-full bg-[#0b6b4f] px-4 font-bold text-white">{t('dash.retry')}</button>
+            </div>
+          ) : globalRows.length === 0 ? (
             <p className="mt-4 rounded-xl bg-[#E4FFF2] px-4 py-3 text-sm leading-relaxed text-[#102E26]">
-              {t('chal.globalEmpty')}
+              {boardState === 'loading' ? t('dash.boardLoading') : t('chal.globalEmpty')}
             </p>
           ) : (
             <ol className="mt-4 space-y-2">
