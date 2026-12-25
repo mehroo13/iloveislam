@@ -322,7 +322,10 @@ export default function UnifiedSearch({
 
   /** Overlay only: the URL that re-opens this query's results. */
   const overlaySearchUrlFor = useCallback(
-    (query: string) => `/?search=${encodeURIComponent(query)}`,
+    // Same reader route the overlay sits on (/, /hifz/mushaf, …):
+    // a search jump must never unmount the reader to go home.
+    (query: string) =>
+      `${window.location.pathname}?search=${encodeURIComponent(query)}`,
     [],
   );
 
@@ -465,7 +468,7 @@ export default function UnifiedSearch({
                   // the reader — without it the tap jumps in place on
                   // the search entry and Back pops the search itself.
                   await ensureOverlaySearchEntry(query);
-                  void router.push('/', { scroll: false });
+                  void router.push(window.location.pathname, { scroll: false });
                   onSelectPage(page, s.id, `${s.id}:${ayah}`);
                 })();
               }
@@ -485,7 +488,7 @@ export default function UnifiedSearch({
               leaveSearchFor(query, `/hifz/${s.slug}`);
             } else if (onSelectPage) {
               await ensureOverlaySearchEntry(query);
-              void router.push('/', { scroll: false });
+              void router.push(window.location.pathname, { scroll: false });
               onSelectPage(firstPage[s.id] ?? 1, s.id, `${s.id}:1`);
             }
           }),
@@ -507,7 +510,7 @@ export default function UnifiedSearch({
                 leaveSearchFor(query, `/hifz/mushaf?page=${n}`);
               } else if (onSelectPage) {
                 await ensureOverlaySearchEntry(query);
-                void router.push('/', { scroll: false });
+                void router.push(window.location.pathname, { scroll: false });
                 onSelectPage(n);
               }
             }),
@@ -528,7 +531,7 @@ export default function UnifiedSearch({
               leaveSearchFor(query, `/hifz/juz/${n}`);
             } else if (onSelectPage) {
               await ensureOverlaySearchEntry(query);
-              void router.push('/', { scroll: false });
+              void router.push(window.location.pathname, { scroll: false });
               onSelectPage(firstPage, undefined, seg ? `${seg.surahId}:${seg.fromAyah}` : null);
             }
           }),
@@ -935,7 +938,7 @@ export default function UnifiedSearch({
         // Overlay: search entry first, then the jumped-reader entry,
         // then the in-place jump (see the ayah jump card above).
         await ensureOverlaySearchEntry(query);
-        void router.push('/', { scroll: false });
+        void router.push(window.location.pathname, { scroll: false });
         onSelectPage(r.page, r.surah, `${r.surah}:${r.ayah}`);
       }
     },

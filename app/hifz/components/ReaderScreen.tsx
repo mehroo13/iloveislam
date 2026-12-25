@@ -118,6 +118,17 @@ import { rememberTake, autoFullDecision, lagStats, micWarning } from '../lib/rec
 import { audioWarningV2 } from '../lib/v130-core';
 import MicBannerPill, { IconChevronDown } from './MicBannerPill';
 import { setReaderBackHandler, setMicBackHandler, useModalBackHandler } from './HifzShared';
+import {
+  EMPTY_OVERLAY,
+  deepLinkHasLocation,
+  overlayEquals,
+  overlayHistoryAction,
+  parseDeepLink,
+  parseOverlayState,
+  withOverlayState,
+  type ReaderOverlayState,
+  type TafsirMode,
+} from '../lib/reader-history';
 import SileroVadIndicator, { useSileroVadTake } from './SileroVadIndicator';
 import TakeReplay, { regionsForWords } from './TakeReplay';
 import { useSyncUiPrefs, useT } from '../lib/i18n';
@@ -449,7 +460,17 @@ function IconPlaySpinner() {
 /*  Screen                                                             */
 /* ---------------------------------------------------------------- */
 
-export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
+export default function ReaderScreen({
+  initial,
+  routePage,
+}: {
+  initial: ReaderPageData;
+  /** /hifz/mushaf/[page]: the page named by the route. This ONE
+   *  reader serves `/`, `/hifz/mushaf` and `/hifz/mushaf/[page]`
+   *  (2026-12-25 unification) — same component, controls and
+   *  behaviour everywhere; only the entry location differs. */
+  routePage?: number;
+}) {
   const router = useRouter();
   /* READER-ROUTE LOCALE SYNC GAP (2026-11-26): `/` renders this
    * screen WITHOUT the /hifz/* layout, so ThemeApplier /
@@ -510,6 +531,36 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
    * all others. */
   const [openModal, setOpenModal] = useState<ReaderModal | null>(null);
   const [dashboardTab, setDashboardTab] = useState<string | null>(null);
+  /* Overlay-history state (2026-12-25): the layers Back/Forward
+   * restore, encoded in the URL by the sync effect below
+   * (lib/reader-history.ts). Settings stack / sheet tab / tafsir
+   * mode are reported up by their components. */
+  const [sheetTab, setSheetTab] = useState<string | null>(null);
+  const [settingsStack, setSettingsStack] = useState<string[]>([]);
+  const [settingsRestore, setSettingsRestore] = useState<{
+    stack: SettingsScreenId[];
+    token: number;
+    seeded?: SettingsScreenId | null;
+  } | null>(null);
+  const [tafsirMode, setTafsirMode] = useState<TafsirMode>('read');
+  const overlayPrevRef = useRef<ReaderOverlayState | null>(null);
+  const overlayApplyingRef = useRef(0);
+  const overlayEntryPushedRef = useRef(false);
+  const leavingReaderRef = useRef(false);
+  const overlaySuppressOnceRef = useRef(false);
+  /* Settings stack the child must report before its reports are
+   * trusted: the dynamically-loaded Settings mounts with an empty
+   * stack and reports it before the seed/restore applies — that
+   * transient must never read as "user popped a screen". */
+  const settingsExpectRef = useRef<string | null>(null);
+  const handleSettingsStackChange = useCallback((stack: string[]) => {
+    const expect = settingsExpectRef.current;
+    if (expect !== null) {
+      if (stack.join(',') !== expect) return;
+      settingsExpectRef.current = null;
+    }
+    setSettingsStack(stack);
+  }, []);
   /* v1.11 immersive reading: page only, tap to bring controls back. */
   const { immersive, setImmersive, hint: immersiveHint, tapHandlers: immersiveTap } = useImmersive();
   /* v1.12: modal overlays mount on first open, then stay mounted
@@ -681,6 +732,8 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
   /** Which screen Settings opens on: the gear opens main (null);
    *  the book button seeds the Mushaf Layout screen. */
   const [settingsSeed, setSettingsSeed] = useState<SettingsScreenId | null>(null);
+  const settingsSeedRef = useRef<SettingsScreenId | null>(null);
+  settingsSeedRef.current = settingsSeed;
   useEffect(() => {
     try {
       const s = loadSettings();
@@ -730,10 +783,12 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         if ('serviceWorker' in navigator && !navigator.serviceWorker.controller) {
           window.sessionStorage.setItem(DASHBOARD_INTENT_KEY, '1');
         }
-        q.delete('dashboard');
-        q.delete('tab');
-        const rest = q.toString();
-        window.history.replaceState(null, '', rest ? `/?${rest}` : '/');
+        /* The param STAYS in the URL (2026-12-25): this history
+         * entry is what Back from a feature returns to, and it must
+         * reopen the Dashboard on the same tab. The overlay sync
+         * below normalises dashboard=1 to panel=dashboard in place
+         * (replaceState — no extra entry, no trap for a direct
+         * Google visitor, whose Back still leaves the site). */
       }
     } catch {
       /* ignore — the reader opens normally */
@@ -793,11 +848,12 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
    *  push when the URL already carries a search entry (e.g.
    *  reopening after Back landed on one). */
   const openSearch = useCallback(() => {
+    overlaySuppressOnceRef.current = true;
     setOpenModal('search');
     if (typeof window !== 'undefined' &&
         !new URLSearchParams(window.location.search).has('search')) {
       searchEntryPushedRef.current = true;
-      void router.push('/?search', { scroll: false });
+      void router.push(`${window.location.pathname}?search`, { scroll: false });
     }
   }, [router]);
   /** Close the search overlay. The entry this session pushed is on
@@ -819,7 +875,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     setOpenModal(null);
     if (typeof window !== 'undefined' &&
         new URLSearchParams(window.location.search).has('search')) {
-      window.history.replaceState(null, '', '/');
+      window.history.replaceState(null, '', window.location.pathname);
     }
   }, [router]);
   /* Settings subtree: the reader's translation + tafsir (Settings →
@@ -829,6 +885,165 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
   const [tafsirId, setTafsirId] = useState(TAFSIR_ID);
   /** The verse whose tafsir sheet is open (tapped ayah number), or null. */
   const [tafsirSheet, setTafsirSheet] = useState<string | null>(null);
+  /* ---------------- overlay history (2026-12-25) ----------------
+   * Browser Back closes ONE reader layer at a time and Forward
+   * restores it, on every route this reader serves. The URL is
+   * the record (lib/reader-history.ts): opening/deepening a layer
+   * pushes an entry; closing it from the UI pops that entry (so
+   * Forward reopens it); tab/context switches rewrite the current
+   * entry. A direct load pushes NOTHING — Back leaves the site
+   * exactly as before, never trapped by dummy entries. Search
+   * keeps its own ?search= entries and is excluded here.
+   * Android system Back is unchanged: CapacitorBackHandler still
+   * unwinds the same layers through the modal/reader registries,
+   * and the state changes it causes flow through this sync. */
+  const overlaySnapshot: ReaderOverlayState = {
+    panel:
+      openModal && openModal !== 'search' ? openModal : null,
+    dashboardTab: openModal === 'dashboard' ? dashboardTab : null,
+    sheetTab: openModal === 'sheet' ? sheetTab : null,
+    settingsStack: openModal === 'settings' ? settingsStack : [],
+    tafsir: tafsirSheet,
+    tafsirMode,
+    immersive,
+    modes: modesOpen,
+  };
+  const applyOverlayFromUrl = useCallback(() => {
+    const state = parseOverlayState(
+      new URLSearchParams(window.location.search),
+    );
+    overlayApplyingRef.current += 1;
+    const token = overlayApplyingRef.current;
+    overlayPrevRef.current = state;
+    overlayEntryPushedRef.current =
+      (window.history.state as { iliReaderOverlay?: boolean } | null)
+        ?.iliReaderOverlay === true;
+    setOpenModal((cur) => {
+      if (state.panel) return state.panel;
+      // Search owns its own param; only close non-search panels.
+      return cur === 'search' ? cur : null;
+    });
+    setDashboardTab(state.dashboardTab);
+    setSheetTab(state.sheetTab);
+    setSettingsStack(state.settingsStack);
+    settingsExpectRef.current = state.settingsStack.join(',');
+    setSettingsRestore({
+      stack: state.settingsStack as SettingsScreenId[],
+      token,
+      seeded:
+        state.settingsStack.length === 1 &&
+        state.settingsStack[0] === settingsSeedRef.current
+          ? settingsSeedRef.current
+          : null,
+    });
+    setTafsirSheet(state.tafsir);
+    setTafsirMode(state.tafsirMode);
+    setImmersive(state.immersive);
+    setModesOpen(state.modes);
+    // Backstop: if applying changed no state, the sync effect may
+    // not run to consume the applying flag.
+    window.setTimeout(() => {
+      if (overlayApplyingRef.current === token) {
+        overlayApplyingRef.current = 0;
+      }
+    }, 60);
+  }, [setImmersive]);
+  useEffect(() => {
+    // Mount: honour a direct load's layers without pushing.
+    if (overlayPrevRef.current === null) {
+      const state = parseOverlayState(
+        new URLSearchParams(window.location.search),
+      );
+      overlayPrevRef.current = state;
+      // Normalise a legacy dashboard=1 entry in place (replace,
+      // never push — a direct visitor's Back still leaves).
+      const q = new URLSearchParams(window.location.search);
+      if (q.get('dashboard') === '1') {
+        window.history.replaceState(
+          window.history.state,
+          '',
+          `${window.location.pathname}?${withOverlayState(q, state).toString()}`,
+        );
+      }
+      if (!overlayEquals(state, EMPTY_OVERLAY)) applyOverlayFromUrl();
+    }
+    const onPop = () => applyOverlayFromUrl();
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [applyOverlayFromUrl]);
+  useEffect(() => {
+    const prev = overlayPrevRef.current;
+    if (prev === null) return;
+    if (overlayApplyingRef.current > 0) {
+      overlayApplyingRef.current = 0;
+      // overlayPrevRef already holds the applied URL state; the
+      // snapshot catches up on the next render and must not push
+      // a duplicate entry for the layer Back/Forward just showed.
+      return;
+    }
+    if (overlaySuppressOnceRef.current) {
+      overlaySuppressOnceRef.current = false;
+      overlayPrevRef.current = overlaySnapshot;
+      return;
+    }
+    if (leavingReaderRef.current) {
+      overlayPrevRef.current = overlaySnapshot;
+      return;
+    }
+    // Packaged app: Android system Back is owned by
+    // CapacitorBackHandler + the modal registries, exactly as
+    // before — web history entries must never fight it.
+    if ((window as unknown as { Capacitor?: unknown }).Capacitor) {
+      overlayPrevRef.current = overlaySnapshot;
+      return;
+    }
+    const action = overlayHistoryAction(prev, overlaySnapshot);
+    overlayPrevRef.current = overlaySnapshot;
+    if (action === 'none') return;
+    const qs = withOverlayState(
+      new URLSearchParams(window.location.search),
+      overlaySnapshot,
+    ).toString();
+    const url = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
+    if (action === 'push') {
+      window.history.pushState({ iliReaderOverlay: true }, '', url);
+      overlayEntryPushedRef.current = true;
+    } else if (action === 'back' && overlayEntryPushedRef.current) {
+      // Pop the entry this layer pushed; popstate re-applies the
+      // shallower state and Forward restores the layer.
+      window.history.back();
+    } else {
+      window.history.replaceState(window.history.state, '', url);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    openModal,
+    dashboardTab,
+    sheetTab,
+    settingsStack,
+    tafsirSheet,
+    tafsirMode,
+    immersive,
+    modesOpen,
+  ]);
+
+  /** Reveal the reader as a DESTINATION (Dashboard Resume/Read,
+   *  Features→Mushaf, chapter-sheet jump): push a bare-reader entry
+   *  instead of popping the layer's entry, so Back returns to the
+   *  Dashboard/Features/sheet context and Forward reveals the
+   *  reader again — no unmount, no position or model reset. */
+  const pushReaderEntry = useCallback(() => {
+    overlaySuppressOnceRef.current = true;
+    const qs = withOverlayState(
+      new URLSearchParams(window.location.search),
+      EMPTY_OVERLAY,
+    ).toString();
+    const url = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
+    window.history.pushState({ iliReaderOverlay: true }, '', url);
+    overlayEntryPushedRef.current = true;
+    setOpenModal(null);
+  }, []);
   const selectTranslation = useCallback((id: number) => {
     setTranslationId(id);
     try {
@@ -1689,24 +1904,30 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     } catch {
       q = null;
     }
-    // An explicit mode in the URL (a recite/test landing) owns the
-    // position — do not restore over it, and do not save over the
-    // stored spot from this session (see savePosition).
-    if (q?.get('mode')) {
+    /* Deep link (2026-12-25 unification): route page
+     * (/hifz/mushaf/[page]) and ?page/surah/ayah/edition/mode/
+     * memorize/layout params from the retired secondary readers
+     * land HERE, in this reader, at the exact location. A practice
+     * mode (?mode=recite …) with no location still owns the
+     * landing as before; ?mode=continuous|page is the secondary
+     * reader's page flow, not a practice mode. */
+    const link = parseDeepLink(q ?? new URLSearchParams(), routePage);
+    if (link.practiceMode && !deepLinkHasLocation(link)) {
       restoreSkippedRef.current = true;
       return;
     }
-    const qPage = Number(q?.get('page') ?? '');
-    // Cap is the largest edition (Indo-Pak 13-line, 847 pages); the
-    // target is clamped to the selected edition's total below.
-    const explicitPage =
-      Number.isInteger(qPage) && qPage >= 1 && qPage <= 847 ? qPage : null;
-    const saved = explicitPage === null ? readReaderSavedPos() : null;
+    if (link.flow) {
+      writePageFlow(link.flow);
+      setPageFlow(link.flow);
+    }
+    if (link.memorize) setHideVerses(true);
+    const hasLocation = deepLinkHasLocation(link);
+    const saved = hasLocation ? null : readReaderSavedPos();
     // No stored spot and no deep link: a fresh user stays on
     // Al-Fatihah / page 1, exactly as before.
-    if (explicitPage === null && !saved) return;
-    // Resolve the edition first: the saved one when present (the
-    // page number belongs to it), else the settings doc's.
+    if (!hasLocation && !saved) return;
+    // Resolve the edition first: an explicit ?edition= wins, then
+    // the saved one (the page number belongs to it), else settings.
     let ed: MushafEditionId = 'madani-1405';
     try {
       ed = editionFromSettings(loadSettings(), getScriptPref());
@@ -1714,9 +1935,18 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       /* default stands */
     }
     if (saved?.edition) ed = saved.edition;
+    if (link.edition) ed = link.edition;
     const total = totalPagesForEdition(ed);
+    const explicitPage =
+      link.page ??
+      (link.ayah
+        ? editionPageForVerse(ed, link.ayah)
+        : link.surah
+          ? (surahFirstPageForEdition(ed)[link.surah] ?? 1)
+          : null);
     const target = Math.min(total, Math.max(1, explicitPage ?? saved!.page));
     const layout: ReaderLayoutMode =
+      link.layout ??
       // v1.15: a spot saved by an old Book session (layout 'book'),
       // flowing-text session ('text') or MushafReader (mode 'page')
       // lands in the fixed-layout mushaf mode, not a dead layout.
@@ -1731,7 +1961,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         }
         return 'text' as ReaderLayoutMode;
       })();
-    const ayah = explicitPage === null ? saved?.ayah ?? null : null;
+    const ayah = hasLocation ? link.ayah : saved?.ayah ?? null;
     // Book has no scroll to land: the page commit IS the restore,
     // so there is no restoring window and saving stays live. (An
     // earlier version set restoringRef here unconditionally and
@@ -2217,7 +2447,11 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
   // toggle writes the document.
   useEffect(() => {
     try {
-      setHideVerses(loadSettings().hideVerses ?? false);
+      // ?memorize=1 (secondary-reader deep link) wins over the
+      // stored choice for this visit only.
+      const memorize =
+        new URLSearchParams(window.location.search).get('memorize') === '1';
+      setHideVerses(memorize || (loadSettings().hideVerses ?? false));
     } catch {
       /* default stands */
     }
@@ -2656,7 +2890,10 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     },
     [reveal],
   );
-  const openTafsirSheet = useCallback((verseKey: string) => setTafsirSheet(verseKey), []);
+  const openTafsirSheet = useCallback((verseKey: string) => {
+    setTafsirMode('read');
+    setTafsirSheet(verseKey);
+  }, []);
   /* Cached per page (v1.20): a fresh Set on every render defeated
    * ReaderPage/MushafFixedPage memo, so every scroll-driven
    * visible-ayah change re-rendered every mounted page — a direct
@@ -6223,14 +6460,17 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       setModesOpen(false);
       if (requestMode(m)) return;
       if (m === 'test') {
+        leavingReaderRef.current = true;
         router.push('/hifz/test');
         return;
       }
       if (m === 'reading') return; // already reading, handled in place
       if (m === 'recite') {
+        leavingReaderRef.current = true;
         router.push(`/hifz/recite?surah=${lastReadSlug()}&ayah=1&from=home`);
         return;
       }
+      leavingReaderRef.current = true;
       router.push(`/hifz/${lastReadSlug()}?mode=${m}`);
     },
     [router],
@@ -7575,7 +7815,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         <button
           type="button"
           aria-label={t('rb.dash.tabDashboard')}
-          onClick={() => setOpenModal('dashboard')}
+          onClick={() => { setDashboardTab(null); setOpenModal('dashboard'); }}
           className="hit-48-40 flex h-10 w-10 shrink-0 items-center justify-center"
         >
           <IconMenu />
@@ -7627,6 +7867,8 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
             onClick={() => {
               // The gear opens Settings at the main screen (no seed).
               setSettingsSeed(null);
+              setSettingsStack([]);
+              settingsExpectRef.current = '';
               setOpenModal('settings');
             }}
             className="hit-48-36 flex h-9 w-9 items-center justify-center"
@@ -8073,6 +8315,8 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
               // (Settings subtree, commit E) — the Phase 1 bottom
               // sheet is retired. Back returns to the reader.
               setSettingsSeed('mushafLayout');
+              setSettingsStack(['mushafLayout']);
+              settingsExpectRef.current = 'mushafLayout';
               setOpenModal('settings');
             }}
             className="flex h-11 w-11 items-center justify-center rounded-full border border-[#D1D5DB] bg-white shadow-sm"
@@ -8571,9 +8815,14 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         onOpenSettings={() => {
           // Dashboard → Settings always starts at main (no seed).
           setSettingsSeed(null);
+          setSettingsStack([]);
+          settingsExpectRef.current = '';
           setOpenModal('settings');
         }}
+        onTabChange={setDashboardTab}
+        onOpenReader={pushReaderEntry}
         onTestYourself={() => {
+          leavingReaderRef.current = true;
           setOpenModal(null);
           router.push('/hifz/test');
         }}
@@ -8627,10 +8876,13 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
           setSettingsSeed(null);
         }}
         onTestYourself={() => {
+          leavingReaderRef.current = true;
           setOpenModal(null);
           router.push('/hifz/test');
         }}
         initialScreen={settingsSeed}
+        onStackChange={handleSettingsStackChange}
+        restoreStack={settingsRestore}
         hideVerses={hideVerses}
         onToggleHideVerses={toggleHideVerses}
         detectMistakes={detectMistakes}
@@ -8672,14 +8924,14 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
         onClose={() => setOpenModal(null)}
         currentSurahId={surahsOnMushafPageForEdition(visiblePage, edition)[0] ?? 1}
         onSelectSurah={(id) => {
-          setOpenModal(null);
+          pushReaderEntry();
           // Anchor the jump on the surah's first ayah: the surah
           // starts mid-page (e.g. Hud opens below 10:107 on p221),
           // and a page-only jump lands on the previous surah's tail.
           jumpToPage(surahFirstPageForEdition(edition)[id] ?? 1, id, `${id}:1`);
         }}
         onSelectPage={(p, juz) => {
-          setOpenModal(null);
+          pushReaderEntry();
           if (juz != null) {
             // A Juz tap anchors on the Juz's first ayah
             // (segments[0] — e.g. Juz 4 opens at 3:93): the Juz
@@ -8693,6 +8945,8 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
           }
         }}
         edition={edition}
+        initialTab={sheetTab}
+        onTabChange={setSheetTab}
       />
       )}
 
@@ -8712,6 +8966,9 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
           key={tafsirSheet}
           verseKey={tafsirSheet}
           initialTafsirId={tafsirId}
+          mode={tafsirMode}
+          onModeChange={setTafsirMode}
+          translationId={translationId}
           onClose={() => setTafsirSheet(null)}
           onSelectTafsir={selectTafsir}
         />

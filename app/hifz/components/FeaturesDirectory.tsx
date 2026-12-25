@@ -27,9 +27,15 @@ type Filter = 'all' | FeatureCategory;
 
 export default function FeaturesDirectory({
   onNavigate,
+  onOpenMushaf,
   headingLevel = 1,
 }: {
   onNavigate?: () => void;
+  /** When the directory sits over the reader (Dashboard overlay),
+   *  the Mushaf card reveals that same reader in place — no route
+   *  change, no unmount, no position/model reset. Absent on
+   *  /features, where the card links to /hifz/mushaf (same reader). */
+  onOpenMushaf?: () => void;
   headingLevel?: 1 | 2;
 }) {
   const t = useT();
@@ -67,6 +73,15 @@ export default function FeaturesDirectory({
   const handleNavigate = () => {
     try { sessionStorage.setItem(SCROLL_KEY, String(window.scrollY)); } catch { /* ignore */ }
     onNavigate?.();
+  };
+  const handleCard = (id: string) => (e: React.MouseEvent) => {
+    if (id === 'mushaf' && onOpenMushaf && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+      e.preventDefault();
+      handleNavigate();
+      onOpenMushaf();
+      return;
+    }
+    handleNavigate();
   };
 
   const results = useMemo(() => {
@@ -177,7 +192,7 @@ export default function FeaturesDirectory({
               href={entry.href}
               prefetch={false}
               data-feature-card={entry.id}
-              onClick={handleNavigate}
+              onClick={handleCard(entry.id)}
               className="dash-card dash-press flex min-h-[88px] flex-col gap-1.5 px-4 py-3.5 focus-visible:outline-2"
               style={{ borderRadius: 18 }}
             >
@@ -205,7 +220,7 @@ export default function FeaturesDirectory({
                   href={entry.href}
                   prefetch={false}
                   data-feature-card={entry.id}
-                  onClick={handleNavigate}
+                  onClick={handleCard(entry.id)}
                   className="dash-card dash-press flex min-h-[88px] flex-col gap-1.5 px-4 py-3.5 focus-visible:outline-2"
                   style={{ borderRadius: 18 }}
                 >

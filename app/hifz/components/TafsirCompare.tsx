@@ -29,7 +29,7 @@ import {Study151} from '../lib/study151';
 import {V150} from '../lib/study150';
 import {jsx as jsx150} from 'react/jsx-runtime';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { API, TAFSIRS, groupByLanguage, tafsirLangDir, tafsirLangTag } from '../../quran/lib';
+import { API, TAFSIRS, TRANSLATIONS, groupByLanguage, stripHtml, tafsirLangDir, tafsirLangTag, translationLangDir, translationLangTag } from '../../quran/lib';
 import {
   fetchValidatedTafsir,
   parseVerseKey,
@@ -96,10 +96,21 @@ export default function TafsirCompare({
   onClose,
   onSelectTafsir,
   onVerseChange,
+  mode: controlledMode,
+  onModeChange,
+  translationId,
 }: {
   verseKey: string;
   initialTafsirId: number;
   initialMode?: Mode;
+  /** Overlay-history sync: when set, the reader owns the mode so
+   *  Back from Compare returns to Read and Forward restores it. */
+  mode?: Mode;
+  onModeChange?: (mode: Mode) => void;
+  /** Reader's chosen translation, shown with transliteration
+   *  (resource 57) — the retired secondary reader's tap-a-line
+   *  panel, preserved here because a page tap is tap-to-listen. */
+  translationId?: number;
   onClose: () => void;
   /** Features-directory entry: surah/ayah selector + prev/next. */
   onVerseChange?: (verseKey: string) => void;
@@ -120,7 +131,12 @@ export default function TafsirCompare({
   const parsed = parseVerseKey(verseKey);
   const surah = parsed ? getSurahById(parsed.surah) : undefined;
 
-  const [mode, setMode] = useState<Mode>(initialMode);
+  const [ownMode, setOwnMode] = useState<Mode>(initialMode);
+  const mode = controlledMode ?? ownMode;
+  const setMode = useCallback((m: Mode) => {
+    setOwnMode(m);
+    onModeChange?.(m);
+  }, [onModeChange]);
   const [idA, setIdA] = useState(initialTafsirId);
   const [idB, setIdB] = useState<number>(() => {
     try {
@@ -142,6 +158,24 @@ export default function TafsirCompare({
     return 17;
   });
   const [studyTick, setStudyTick] = useState(0);
+  const [verseText, setVerseText] = useState<{ translation: string; transliteration: string } | null>(null);
+  useEffect(() => {
+    if (!translationId) return;
+    let alive = true;
+    setVerseText(null);
+    fetch(`/api/quran/verses/by_key/${verseKey}?fields=text_uthmani&translations=${translationId},57`)
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(String(res.status)))))
+      .then((data) => {
+        if (!alive || data?.verse?.verse_key !== verseKey) return;
+        const trs = (data?.verse?.translations ?? []) as { resource_id?: number; text?: string }[];
+        setVerseText({
+          translation: stripHtml(String(trs.find((x) => x.resource_id === translationId)?.text ?? '')),
+          transliteration: stripHtml(String(trs.find((x) => x.resource_id === 57)?.text ?? '')),
+        });
+      })
+      .catch(() => { /* tafsir itself still renders; no fake text */ });
+    return () => { alive = false; };
+  }, [verseKey, translationId]);
   const [savedCounts, setSavedCounts] = useState<Record<number, number>>({});
   const [msg, setMsg] = useState('');
   const [kbPad, setKbPad] = useState(0);
@@ -640,6 +674,21 @@ export default function TafsirCompare({
                 {arabic}
               </span>
             </button>
+          )}
+          {verseText && (verseText.translation || verseText.transliteration) && (
+            <div className="mt-1" data-tafsir-translation>
+              {verseText.translation && (
+                <p lang={translationLangTag(translationId ?? 20)} dir={translationLangDir(translationId ?? 20)} translate="no" className="text-sm leading-relaxed">
+                  {verseText.translation}
+                  <span className="opacity-60"> — {TRANSLATIONS.find((x) => x.id === translationId)?.name ?? ''}</span>
+                </p>
+              )}
+              {verseText.transliteration && (
+                <p lang="ar-Latn" translate="no" className="mt-0.5 text-sm italic leading-relaxed opacity-80">
+                  {verseText.transliteration}
+                </p>
+              )}
+            </div>
           )}
           <div className="mt-1 flex items-center gap-2" role="tablist" aria-label={t('common.tafsir')}>
             {modeTab('read', tt('tafsir.read', 'Read'))}

@@ -410,6 +410,8 @@ export default function ReaderSettings({
   script,
   saveAudio,
   onToggleSaveAudio,
+  onStackChange,
+  restoreStack,
 }: {
   open: boolean;
   onClose: () => void;
@@ -467,6 +469,13 @@ export default function ReaderSettings({
    *  coach saves session recordings on this device. */
   saveAudio?: boolean;
   onToggleSaveAudio?: (v: boolean) => void;
+  /** Overlay-history sync (2026-12-25): report the sub-screen stack
+   *  so the reader can encode it in the URL (Back pops one screen,
+   *  Forward restores it); `restoreStack` re-applies a stack from
+   *  Back/Forward/direct load. Token-keyed so a restore never
+   *  fights the user's own push/pop. */
+  onStackChange?: (stack: SettingsScreenId[]) => void;
+  restoreStack?: { stack: SettingsScreenId[]; token: number; seeded?: SettingsScreenId | null } | null;
 }) {
   const t = useT();
   const [rendered, setRendered] = useState(open);
@@ -495,6 +504,17 @@ export default function ReaderSettings({
       setSearchQuery('');
     }
   }, [open, initialScreen]);
+  const restoreTokenRef = useRef(0);
+  useEffect(() => {
+    if (!restoreStack || restoreStack.token === restoreTokenRef.current) return;
+    restoreTokenRef.current = restoreStack.token;
+    setStack(restoreStack.stack);
+    setSeededScreen(restoreStack.seeded ?? null);
+  }, [restoreStack]);
+  useEffect(() => {
+    onStackChange?.(stack);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stack]);
   const current: SettingsScreenId | null = stack.length > 0 ? stack[stack.length - 1] : null;
   const push = (screen: SettingsScreenId) => setStack((s) => [...s, screen]);
   const pop = () => setStack((s) => (s.length === 0 ? s : s.slice(0, -1)));

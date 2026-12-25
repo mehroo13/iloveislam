@@ -9,7 +9,7 @@
  *    restores the saved position for the current path.
  * 3. history.scrollRestoration = 'manual' stops browser + Next.js fighting us.
  *
- * Exception: the continuous mushaf reader (/hifz/mushaf) owns its own
+ * Exception: the one Mushaf reader (/, /hifz/mushaf, /hifz/mushaf/[page]) owns its own
  * scroll restoration (localStorage ili_mushaf_reader_pos_v1). When it has
  * a saved spot, this component does not touch scroll at all on that
  * route — neither the fresh-session scrollTo(0) nor the sessionStorage
@@ -60,7 +60,12 @@ export default function ScrollRestorer() {
     // sessionStorage Y), or to a stale sessionStorage Y via double-rAF
     // after the reader's restore — it would yank the restore and the
     // reader would then save page 1 over the real position.
-    if (pathname === '/hifz/mushaf' && hasSavedMushafPos()) return;
+    if (
+      (pathname === '/' ||
+        pathname === '/hifz/mushaf' ||
+        /^\/hifz\/mushaf\/\d+$/.test(pathname)) &&
+      hasSavedMushafPos()
+    ) return;
 
     // Anchor links win
     // over both the saved position and the fresh-page top: without

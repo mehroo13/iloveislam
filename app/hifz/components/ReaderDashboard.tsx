@@ -109,6 +109,7 @@ const ACTION = 'var(--t-accent-text)';
  * saved to sessionStorage (survives the return navigation to
  * /?dashboard=1) and restored when the overlay mounts. */
 const DASHBOARD_SCROLL_KEY = 'ili_dashboard_features_scroll_v1';
+const FEATURES_SCROLL_KEY = 'ili_dashboard_features_tab_scroll_v1';
 
 /* ---------------------------------------------------------------- */
 /*  Icons (inline SVG, our own).                                     */
@@ -531,6 +532,7 @@ function DashboardTab({
   onTestYourself,
   onGoToTab,
   onClose,
+  onOpenReader,
   onFeatureTap,
 }: {
   displayName: string | null;
@@ -542,6 +544,9 @@ function DashboardTab({
   onTestYourself: () => void;
   onGoToTab: (tab: string) => void;
   onClose: () => void;
+  /** Reveal the reader as a destination (Resume / Read): pushes a
+   *  reader history entry so Back returns here. */
+  onOpenReader?: () => void;
   onFeatureTap: () => void;
 }) {
   const t = useT();
@@ -574,7 +579,7 @@ function DashboardTab({
           (never the surah start). No position yet = honest start. */}
       <button
         type="button"
-        onClick={onClose}
+        onClick={onOpenReader ?? onClose}
         className="dash-hero dash-press mt-4 flex w-full items-center gap-4 px-5 py-4 text-left"
       >
         <span className="dash-medallion" style={{ width: 52, height: 52 }}>
@@ -608,11 +613,21 @@ function DashboardTab({
       <section className="mt-4" aria-label={t('feat.quickActions')}>
         <div className="grid grid-cols-4 gap-2">
           {([
-            { key: 'feat.quickRead', icon: 'book', tone: 'emerald', href: '/hifz/mushaf' },
+            { key: 'feat.quickRead', icon: 'book', tone: 'emerald', href: null },
             { key: 'feat.quickRecite', icon: 'mic', tone: 'teal', href: '/hifz/recite' },
             { key: 'feat.quickMemorise', icon: 'target', tone: 'gold', href: '/hifz/memorize' },
             { key: 'feat.quickRevise', icon: 'calendar', tone: 'violet', href: '/hifz/practice?tool=reminders' },
-          ] as const).map((a) => (
+          ] as const).map((a) => a.href === null ? (
+            /* Read reveals the reader underneath this overlay — the
+               same single Mushaf reader, never a second route/engine
+               and no position reset (2026-12-25 unification). */
+            <button key={a.key} type="button" onClick={onOpenReader ?? onClose}
+              className="dash-card dash-press flex min-h-[76px] flex-col items-center justify-center gap-1.5 px-1 py-3 text-center"
+              style={{ borderRadius: 18 }}>
+              <FeatureChip icon={a.icon} tone={a.tone} />
+              <span className="text-[12px] font-semibold leading-tight" style={{ color: INK }}>{t(a.key)}</span>
+            </button>
+          ) : (
             <Link key={a.href} href={a.href} prefetch={false} onClick={onFeatureTap}
               className="dash-card dash-press flex min-h-[76px] flex-col items-center justify-center gap-1.5 px-1 py-3 text-center"
               style={{ borderRadius: 18 }}>
@@ -1821,8 +1836,14 @@ export default function ReaderDashboard({
   onClose,
   onOpenSettings,
   onTestYourself,
+  onTabChange,
+  onOpenReader,
 }: {
   open: boolean;
+  onOpenReader?: () => void;
+  /** Overlay-history sync: report tab so Back/Forward and a
+   *  feature-route return restore the same tab. */
+  onTabChange?: (tab: string) => void;
   /** Deep link (?dashboard=1&tab=Community) — consumed on open. */
   initialTab?: string | null;
   onClose: () => void;
@@ -1932,11 +1953,14 @@ export default function ReaderDashboard({
   // Exact features-list position (v1.13): save on scroll/feature tap,
   // restore the same pixel position on return, retrying while layout
   // settles and never letting a clamped restore overwrite the save.
-  const {
-    ref: scrollerRef,
-    onScroll: saveDashboardScroll,
-    save: saveDashboardScrollNow,
-  } = useExactScrollRestore(DASHBOARD_SCROLL_KEY, rendered && tab === 'Dashboard');
+  const dashScroll = useExactScrollRestore(DASHBOARD_SCROLL_KEY, rendered && tab === 'Dashboard');
+  const featScroll = useExactScrollRestore(FEATURES_SCROLL_KEY, rendered && tab === 'Features');
+  const scrollerRef = dashScroll.ref;
+  const saveDashboardScroll = () => { dashScroll.onScroll(); featScroll.onScroll(); };
+  const saveDashboardScrollNow = () => {
+    if (tab === 'Features') featScroll.save();
+    else dashScroll.save();
+  };
 
   // Per-tab scroll memory (v1.28 adoption 9): each tab remembers
   // its own position; Dashboard keeps its exact-scroll-restore
@@ -1946,11 +1970,12 @@ export default function ReaderDashboard({
     (next: string) => {
       if (scrollerRef.current) tabTopsRef.current[tab] = scrollerRef.current.scrollTop;
       setTab(next);
+      onTabChange?.(next);
     },
-    [tab],
+    [tab, onTabChange],
   );
   useEffect(() => {
-    if (tab !== 'Dashboard') {
+    if (tab !== 'Dashboard' && tab !== 'Features') {
       const top = tabTopsRef.current[tab] ?? 0;
       requestAnimationFrame(() => {
         scrollerRef.current?.scrollTo({ top, behavior: 'instant' });
@@ -2035,6 +2060,7 @@ export default function ReaderDashboard({
     if (showAllBadges || tab !== 'Dashboard') {
       setShowAllBadges(false);
       setTab('Dashboard');
+      onTabChange?.('Dashboard');
       return true;
     }
     return false;
@@ -2069,6 +2095,7 @@ export default function ReaderDashboard({
             if (showAllBadges || tab !== 'Dashboard') {
               setShowAllBadges(false);
               setTab('Dashboard');
+              onTabChange?.('Dashboard');
               return;
             }
             onClose();
@@ -2162,10 +2189,10 @@ export default function ReaderDashboard({
 
       {/* Scrollable content — the active tab's view. */}
       <div
-        ref={scrollerRef}
+        ref={(el) => { dashScroll.ref.current = el; featScroll.ref.current = el; }}
         onScroll={(e) => {
           tabTopsRef.current[tab] = e.currentTarget.scrollTop;
-          if (tab === 'Dashboard') saveDashboardScroll();
+          saveDashboardScroll();
         }}
         className="safe-pb-8 min-h-0 flex-1 overflow-y-auto px-4"
       >
@@ -2182,13 +2209,14 @@ export default function ReaderDashboard({
             onTestYourself={onTestYourself}
             onGoToTab={selectTab}
             onClose={onClose}
+            onOpenReader={onOpenReader}
             onFeatureTap={saveDashboardScrollNow}
           />
           </div>
         )}
         {tab === 'Features' && (
           <div className="dash-tabpanel pb-6" role="tabpanel" id="dash-panel-Features" aria-labelledby="dash-tab-Features">
-            <FeaturesDirectory headingLevel={2} onNavigate={saveDashboardScrollNow} />
+            <FeaturesDirectory headingLevel={2} onNavigate={saveDashboardScrollNow} onOpenMushaf={onOpenReader ?? onClose} />
           </div>
         )}
         {tab === 'Goals' && (

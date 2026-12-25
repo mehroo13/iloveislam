@@ -7,8 +7,9 @@ import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { MUSHAF_TOTAL_PAGES, surahsOnMushafPage } from '../../mushaf';
 import { getSurahById } from '../../surahs';
-import { breadcrumbJsonLd, SITE_URL, type MushafVerse } from '../../lib/fetch';
-import MushafPageView from '../../components/MushafPageView';
+import { breadcrumbJsonLd, SITE_URL } from '../../lib/fetch';
+import ReaderScreen from '../../components/ReaderScreen';
+import { fetchReaderPage } from '../../lib/reader-page';
 
 export async function generateStaticParams() {
   return Array.from({ length: MUSHAF_TOTAL_PAGES }, (_, i) => ({
@@ -62,10 +63,12 @@ export default async function MushafPage({
   const n = Number(page);
   if (!Number.isInteger(n) || n < 1 || n > MUSHAF_TOTAL_PAGES) notFound();
 
-  // CAPACITOR (packaged app, static export): prerendered as a SHELL —
-  // no page words fetched at build time (604 pages x ~300KB). The
-  // client fetches the page on mount via fetchMushafPage (same call).
-  const verses: MushafVerse[] = [];
+  // ONE Mushaf reader (2026-12-25): the homepage ReaderScreen,
+  // seeded with this route's page. Page 1 data is the shared shell
+  // (fetch-cached across all 604 static shells); the reader's
+  // restore lands on routePage before paint (restoreHiding), in
+  // the reader's chosen edition — never a second interface.
+  const initial = await fetchReaderPage(1);
   const surahs = surahsOnMushafPage(n)
     .map(getSurahById)
     .filter((s): s is NonNullable<typeof s> => Boolean(s));
@@ -77,7 +80,7 @@ export default async function MushafPage({
   // On a phone the container is fluid and the page scales down.
   // Tarteel-clean reader: the legacy page chrome (breadcrumb, "Mushaf —
   // Page N of 604" header, MushafNav prev/next + jump box above and below
-  // the page) is gone — the MushafPageView top bar (sticky) is the only
+  // the page) is gone — the reader top bar is the only
   // top chrome. Page navigation lives under the page (Prev/Next row +
   // ← / → keys) and in the chapter sheet (chapter / juz / bookmark
   // jumps). The h1 stays, screen-reader-only, so the page keeps its
@@ -85,7 +88,7 @@ export default async function MushafPage({
   // bar sits flush at the top of the viewport, full-screen like the
   // reference.
   return (
-    <main className="safe-pb-16 safe-px-4 mx-auto max-w-5xl px-4">
+    <main>
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{
@@ -105,8 +108,8 @@ export default async function MushafPage({
       </h1>
 
       {/* SEO (2026-11-30, audit finding 5): crawlable prev/next links.
-          Screen-reader-only — the visible Prev/Next row lives in
-          MushafPageView and is untouched. Plain <a> links on purpose:
+          Screen-reader-only — page turning lives in
+          the reader and is untouched. Plain <a> links on purpose:
           no client JS, no prefetch storm. */}
       <nav aria-label="Mushaf page navigation" className="sr-only">
         {n > 1 && <a href={`/hifz/mushaf/${n - 1}`}>Previous mushaf page — page {n - 1}</a>}
@@ -126,7 +129,7 @@ export default async function MushafPage({
         ))}
       </nav>
 
-      <MushafPageView page={n} verses={verses} />
+      <ReaderScreen initial={initial} routePage={n} />
     </main>
   );
 }

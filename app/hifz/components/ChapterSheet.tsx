@@ -76,6 +76,8 @@ export default function ChapterSheet({
   onSelectSurah,
   onSelectPage,
   edition,
+  initialTab,
+  onTabChange,
 }: {
   open: boolean;
   onClose: () => void;
@@ -87,11 +89,20 @@ export default function ChapterSheet({
   onSelectPage: (page: number, juz?: number) => void;
   /** The print edition: Juz/surah first pages differ per edition. */
   edition: MushafEditionId;
+  /** Overlay-history sync: tab restored from Back/Forward, and
+   *  reported up so the current history entry carries it. */
+  initialTab?: string | null;
+  onTabChange?: (tab: Tab) => void;
 }) {
   const t = useT();
   const [rendered, setRendered] = useState(open);
   const [shown, setShown] = useState(false);
   const [tab, setTab] = useState<Tab>('juz');
+  useEffect(() => {
+    if (open && (initialTab === 'juz' || initialTab === 'surah' || initialTab === 'bookmarks')) {
+      setTab(initialTab);
+    }
+  }, [open, initialTab]);
   const [sortDir, setSortDir] = useState<SortDir>('asc');
   const [lastRead, setLastRead] = useState<HifzSurah | null>(null);
   // Alive pass: the real bookmarks, read when the sheet opens.
@@ -234,7 +245,7 @@ export default function ChapterSheet({
               type="button"
               role="tab"
               aria-selected={tab === value}
-              onClick={() => setTab(value)}
+              onClick={() => { setTab(value); onTabChange?.(value); }}
               className={`inline-flex min-h-9 flex-1 items-center justify-center gap-1.5 rounded-full px-4 py-1.5 text-sm font-semibold ${
                 tab === value
                   ? 'border border-[#111827]/20 bg-white text-[#111827] shadow-sm'
