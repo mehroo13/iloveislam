@@ -95,7 +95,6 @@ import {
  * the Dashboard tab actually renders the card. */
 const SsmDashboardCard = dynamic(() => import('./SsmDashboardCard'), { ssr: false });
 const FeaturesDirectory = dynamic(() => import('./FeaturesDirectory'), { ssr: false });
-const PlannerLaunch = dynamic(() => import('./RecitationStudio').then((m) => m.PlannerLaunch), { ssr: false });
 const RevisionLaunch = dynamic(() => import('./RecitationStudio').then((m) => m.RevisionLaunch), { ssr: false });
 
 const INK = 'var(--reader-ink)';
@@ -630,11 +629,13 @@ function DashboardTab({
         </button>
       </section>
 
-      <PlannerLaunch />
-      <RevisionLaunch />
 
       {/* Today's Hifz — Sabaq/Sabqi/Manzil (today's revision+practice). */}
       <SsmDashboardCard onFeatureTap={onFeatureTap} />
+
+      {/* Recommended revision: one specific due-work action (FSRS /
+          classic queue). Planner + Recall Map live in Features. */}
+      <RevisionLaunch />
 
       <StreakCard streak={streak} onNewGoal={onNewGoal} />
       <p className="mt-1.5 px-1 text-[12px] leading-relaxed" style={{ color: MUTED }}>
@@ -1517,7 +1518,11 @@ function CommunityTab() {
           if (alive) setBoardState('unavailable');
           return;
         }
-        const { data, error } = await sb.rpc('global_leaderboard', { p_limit: 50 });
+        const { data, error } = await Promise.race([
+          sb.rpc('global_leaderboard', { p_limit: 50 }),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('leaderboard timeout')), 10000)),
+        ]);
         if (!alive) return;
         if (error || !Array.isArray(data)) {
           setBoardState('unavailable');
@@ -1821,11 +1826,14 @@ const TABS: { id: string; key: string }[] = [
 
 export default function ReaderDashboard({
   open,
+  initialTab,
   onClose,
   onOpenSettings,
   onTestYourself,
 }: {
   open: boolean;
+  /** Deep link (?dashboard=1&tab=Community) — consumed on open. */
+  initialTab?: string | null;
   onClose: () => void;
   onOpenSettings: () => void;
   /** Alive pass: the Highlights card opens Testing Mode. */
@@ -1869,7 +1877,7 @@ export default function ReaderDashboard({
       total: ms.reduce((n, m) => n + m.attempts, 0),
       uncorrected: ms.reduce((n, m) => n + (m.corrected ? 0 : m.attempts), 0),
     });
-  }, [open ]);
+  }, [open, initialTab]);
 
   // Phase 4: save a goal from the modal into the shared store.
   // Alive pass: archive / restore / delete, and the modal's action.
@@ -1908,7 +1916,7 @@ export default function ReaderDashboard({
   useEffect(() => {
     if (open) {
       setRendered(true);
-      setTab('Dashboard');
+      setTab(initialTab && TABS.some((tb) => tb.id === initialTab) ? initialTab : 'Dashboard');
       setShowAllBadges(false);
       return afterPaint(() => setShown(true));
     }

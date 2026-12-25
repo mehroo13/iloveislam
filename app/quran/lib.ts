@@ -12,7 +12,15 @@
 /*  Server components use UPSTREAM_API directly — that path works.     */
 /* ------------------------------------------------------------------ */
 
-export const API = 'https://www.iloveislam.life/api/quran';
+/* Same-origin on the website (live + preview deployments alike —
+ * an absolute live URL is CSP-blocked on preview origins); absolute
+ * inside the Capacitor app and on the server, where relative URLs
+ * cannot resolve. */
+export const API =
+  typeof window !== 'undefined' &&
+  !(window as unknown as { Capacitor?: unknown }).Capacitor
+    ? '/api/quran'
+    : 'https://www.iloveislam.life/api/quran';
 export const UPSTREAM_API = 'https://api.quran.com/api/v4';
 export const AUDIO_BASE = 'https://verses.quran.com/';
 

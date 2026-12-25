@@ -73,7 +73,7 @@ export function readFsrsBook(): FsrsBook {
   } catch { return parseFsrsBook(null); }
 }
 
-type Tab = 'lessons' | 'review' | 'revision' | 'similar' | 'settings' | 'hint' | 'planner' | 'recall';
+export type StudioTab = 'lessons' | 'review' | 'revision' | 'similar' | 'settings' | 'hint' | 'planner' | 'recall';
 
 export interface StudioProps {
   currentKey?: string;
@@ -129,7 +129,7 @@ export function StudioBar(props: StudioProps) {
   );
 }
 
-export function StudioButton(props: StudioProps & { initialTab?: Tab; label?: string }) {
+export function StudioButton(props: StudioProps & { initialTab?: StudioTab; label?: string }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   return (
@@ -146,7 +146,7 @@ export function StudioButton(props: StudioProps & { initialTab?: Tab; label?: st
 /** Dashboard/settings launch row: planner + recall map (candidate ili33-launch). */
 export function PlannerLaunch(props: StudioProps) {
   const t = useT();
-  const [openTab, setOpenTab] = useState<Tab | null>(null);
+  const [openTab, setOpenTab] = useState<StudioTab | null>(null);
   const [pinned, setPinned] = useState<string[]>([]);
   const readPinned = useCallback(() => {
     try { setPinned(resolvePlannerPrefs(JSON.parse(localStorage.getItem('ili_planner_v1') ?? '{}')).pinned); }
@@ -215,9 +215,9 @@ export function RevisionLaunch(props: StudioProps) {
   );
 }
 
-function StudioSheet(props: StudioProps & { onClose: () => void; initialTab?: Tab }) {
+export function StudioSheet(props: StudioProps & { onClose: () => void; initialTab?: StudioTab }) {
   const t = useT();
-  const [tab, setTab] = useState<Tab>(props.initialTab ?? (props.active ? 'hint' : props.result ? 'review' : 'settings'));
+  const [tab, setTab] = useState<StudioTab>(props.initialTab ?? (props.active ? 'hint' : props.result ? 'review' : 'settings'));
   const [prefs, setPrefs] = useState<StudioPrefs>(() => readStudioPrefs());
   const [planner, setPlanner] = useState<PlannerPrefs>(() => {
     try { return resolvePlannerPrefs(JSON.parse(localStorage.getItem('ili_planner_v1') ?? '{}')); }
@@ -343,7 +343,7 @@ function StudioSheet(props: StudioProps & { onClose: () => void; initialTab?: Ta
           <button type="button" onClick={close} aria-label={t('common.close')} className={btn}>×</button>
         </header>
         <nav className="flex gap-1 overflow-x-auto px-3 py-2" aria-label={t('studio.coach')}>
-          {(props.active ? (['hint', 'settings'] as Tab[]) : (['review', 'revision', 'lessons', 'planner', 'recall', 'similar', 'settings'] as Tab[])).map((k) => (
+          {(props.active ? (['hint', 'settings'] as StudioTab[]) : (['review', 'revision', 'lessons', 'planner', 'recall', 'similar', 'settings'] as StudioTab[])).map((k) => (
             <button key={k} type="button" aria-pressed={tab === k}
               onClick={(e) => { e.currentTarget.scrollIntoView({block:'nearest',inline:'nearest'});setMsg('');setTab(k); if (k === 'similar') void loadSimilar(); }}
               className={tab === k ? hot : btn}>

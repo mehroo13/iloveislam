@@ -103,8 +103,7 @@ import {
   clearLegacyMicFlags,
   stopStageLabel,
   type AggregatedLoadProgress,
-  type StopStage,
-} from '../lib/mic-state';
+  type StopStage, isCapacitorApp } from '../lib/mic-state';
 import { setMicBackHandler, useModalBackHandler } from './HifzShared';
 
 /** One Quran.com audio segment: [wordIndex0, wordPosition1, startMs, endMs]. */
@@ -2611,7 +2610,7 @@ export default function RecitationCoach({
           {/* v1.8 (item 1): after a genuine denial in this tap, the
               next step names the Android system Settings path. */}
           {micDenied && (
-            <p className="mt-1 text-[#5b6b62]">{t('coach.permsPath')}</p>
+            <p className="mt-1 text-[#5b6b62]">{t(isCapacitorApp() ? 'coach.permsPath' : 'feat.micWebPath')}</p>
           )}
         </div>
       )}

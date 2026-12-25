@@ -21,6 +21,10 @@ import { useSearchParams } from 'next/navigation';
 import dynamic from 'next/dynamic';
 import { FloatingBackButton, useScrolledPast } from './HifzShared';
 import { useT } from '../lib/i18n';
+import { useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { loadSettings } from '../progress';
+import { readReaderSavedPos } from '../lib/reader-position';
 
 const DailyTool = dynamic(() => import('./practice/DailyTool'), { ssr: false });
 const TalqinTool = dynamic(() => import('./practice/TalqinTool'), { ssr: false });
@@ -34,6 +38,57 @@ const SnapshotList = dynamic(() => import('./practice/SnapshotList'), { ssr: fal
 const MilestonesTool = dynamic(() => import('./practice/MilestonesTool'), { ssr: false });
 const AudioTool = dynamic(() => import('./practice/AudioTool'), { ssr: false });
 const VoiceTool = dynamic(() => import('./practice/VoiceTool'), { ssr: false });
+/* Features-directory deep links: Studio subtools + Tafsir modes open
+ * directly (lazy chunks; the directory itself loads neither). */
+const StudioSheet = dynamic(() => import('./RecitationStudio').then((m) => m.StudioSheet), { ssr: false });
+const TafsirCompare = dynamic(() => import('./TafsirCompare'), { ssr: false });
+
+const STUDIO_TABS = ['lessons', 'review', 'revision', 'similar', 'settings', 'hint', 'planner', 'recall'] as const;
+
+function StudioTool({ tab, mode }: { tab: string; mode: string | null }) {
+  const router = useRouter();
+  const [open, setOpen] = useState(true);
+  const [currentKey] = useState(() => readReaderSavedPos(847)?.ayah ?? '1:1');
+  useEffect(() => {
+    if (mode === 'pronunciation' || mode === 'follow' || mode === 'memory') {
+      void import('./RecitationStudio').then((m) => m.saveStudioPrefs({ mode }));
+    }
+  }, [mode]);
+  if (!open) return null;
+  const initialTab = (STUDIO_TABS as readonly string[]).includes(tab)
+    ? (tab as (typeof STUDIO_TABS)[number]) : 'settings';
+  return (
+    <StudioSheet
+      currentKey={currentKey}
+      initialTab={initialTab}
+      onClose={() => { setOpen(false); router.push('/features'); }}
+    />
+  );
+}
+
+function TafsirTool({ mode }: { mode: string | null }) {
+  const router = useRouter();
+  const [open, setOpen] = useState(true);
+  const [verseKey, setVerseKey] = useState(() => readReaderSavedPos(847)?.ayah ?? '1:1');
+  const [tafsirId] = useState(() => {
+    try {
+      const stored = Number(localStorage.getItem('ili_hifz_tafsir_v1') ?? '');
+      if (stored > 0) return stored;
+    } catch { /* fall through */ }
+    return loadSettings().tafsirId ?? 169;
+  });
+  if (!open) return null;
+  return (
+    <TafsirCompare
+      key={verseKey}
+      verseKey={verseKey}
+      initialTafsirId={tafsirId}
+      initialMode={mode === 'compare' || mode === 'saved' ? mode : 'read'}
+      onVerseChange={setVerseKey}
+      onClose={() => { setOpen(false); router.push('/features'); }}
+    />
+  );
+}
 
 const TOOLS = [
   ['daily', 'practice.tool.daily'],
@@ -49,6 +104,8 @@ const TOOLS = [
   ['audio', 'practice.tool.audio'],
   ['voice', 'practice.tool.voice'],
   ['leagues', 'practice.tool.leagues'],
+  ['studio', 'studio.coach'],
+  ['tafsir', 'common.tafsir'],
 ] as const;
 type Tool = (typeof TOOLS)[number][0];
 
@@ -130,6 +187,8 @@ export default function PracticeClient() {
         {tool === 'milestones' && <MilestonesTool />}
         {tool === 'audio' && <AudioTool />}
         {tool === 'voice' && <VoiceTool />}
+        {tool === 'studio' && <StudioTool tab={params.get('tab') ?? 'settings'} mode={params.get('mode')} />}
+        {tool === 'tafsir' && <TafsirTool mode={params.get('mode')} />}
         {tool === 'leagues' && (
           <SnapshotList
             title={t('practice.leagueTitle')}

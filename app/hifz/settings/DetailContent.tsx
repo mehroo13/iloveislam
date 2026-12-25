@@ -5,6 +5,7 @@
 // presentation moved.
 'use client';
 import { restoreVerified, discardPendingSaves } from '../lib/verified-restore';
+import { isCapacitorApp } from '../lib/mic-state';
 import { BACKUP_MAX_FILE_BYTES } from '../lib/backup-vault';
 
 import { useEffect, useRef, useState } from 'react';
@@ -256,7 +257,7 @@ export function MicHelpDetail() {
     <div className="dash-card p-5 sm:p-6">
       {/* Logical `ps-*` (not `pl-*`) so the list indent mirrors in RTL. */}
       <ul className="list-disc space-y-1 ps-5 text-sm leading-relaxed" style={{ color: 'var(--reader-muted)' }}>
-        <li>{t('rb.set.micPerm')}</li>
+        <li>{t(isCapacitorApp() ? 'rb.set.micPerm' : 'feat.micWebPerm')}</li>
         <li>{t('rb.set.micQuiet')}</li>
         <li>{t('rb.set.micMadd')}</li>
         <li>{t('rb.set.micOffline')}</li>

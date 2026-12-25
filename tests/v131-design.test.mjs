@@ -79,7 +79,7 @@ test('skin contrast AA (ink/muted/accent on page/card/wash)', () => {
 });
 
 test('entry points: dashboard launch, settings vault/planner/display/studio', () => {
-  assert.match(read('app/hifz/components/ReaderDashboard.tsx'), /<PlannerLaunch \/>/);
+  assert.ok(!read('app/hifz/components/ReaderDashboard.tsx').includes('<PlannerLaunch')); // Features v2: planner in directory
   const settings = read('app/hifz/components/SettingsScreens.tsx');
   assert.match(settings, /settings-vault-link/);
   assert.match(settings, /<PlannerLaunch \/>/);

@@ -3035,3 +3035,11 @@ html[dir="rtl"] :is(.s151buttons,.s151word) :is(select,small){unicode-bidi:isola
 .ili-lessons progress{width:100%;accent-color:#187454;height:9px}
 .ili-lessons :focus-visible{outline:3px solid #429e88;outline-offset:2px}
 .ili-lessons output:empty{display:none}
+
+/* Features directory grid — container-based so the narrow dashboard
+   panel gets 1–2 columns while the full /features page gets 3–4. */
+.feat-dir { container-type: inline-size; }
+.feat-grid { display: grid; grid-template-columns: 1fr; gap: 0.625rem; }
+@container (min-width: 380px) { .feat-grid { grid-template-columns: repeat(2, 1fr); } }
+@container (min-width: 900px) { .feat-grid { grid-template-columns: repeat(3, 1fr); } }
+@container (min-width: 1200px) { .feat-grid { grid-template-columns: repeat(4, 1fr); } }

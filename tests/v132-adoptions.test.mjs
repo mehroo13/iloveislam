@@ -46,7 +46,7 @@ test('studio on dashboard home', () => {
   const dash = read('app/hifz/components/ReaderDashboard.tsx');
   assert.match(dash, /dashboard-studio-home/);
   assert.match(dash, /<StudioButton \/>/);
-  assert.match(dash, /<PlannerLaunch \/>/);
+  assert.ok(!dash.includes('<PlannerLaunch')); // Features v2
 });
 
 test('tafsir: whole save/remove, compare picker, separate bookmark/note, library', () => {

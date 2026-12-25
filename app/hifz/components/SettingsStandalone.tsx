@@ -9,7 +9,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import ReaderSettings from './ReaderSettings';
+import ReaderSettings, { type SettingsScreenId } from './ReaderSettings';
 import { loadSettings, saveSettings, type HifzSettings } from '../progress';
 import { editionFromSettings, linesPerPageForEdition, scriptForEdition } from '../lib/mushaf-edition';
 import { readPageFlow, writePageFlow, type PageFlow } from '../lib/page-flow';
@@ -17,8 +17,23 @@ import type { ReaderLayoutMode } from '../lib/layout-mode';
 import { readReaderSavedPos, writeReaderSavedPos } from '../lib/reader-position';
 import { getScriptPref } from '../lib/script';
 
+const SCREENS: SettingsScreenId[] = [
+  'recitation', 'listening', 'reciters', 'hiddenVerses', 'marking',
+  'language', 'theme', 'reminders', 'mistakeFeedback', 'sessionStartStop',
+  'droppedConnection', 'testingMode', 'translations', 'tafsir',
+  'mushafLayout', 'mushafType', 'dataUsage', 'credits', 'aiPersonalisation',
+  // 'deleteAudio' deliberately not deep-linkable from Features.
+];
+
 export default function SettingsStandalone() {
   const [settings, setSettings] = useState<HifzSettings | null>(null);
+  const [initialScreen, setInitialScreen] = useState<SettingsScreenId | null>(null);
+  useEffect(() => {
+    try {
+      const q = new URLSearchParams(window.location.search).get('screen');
+      if (q && (SCREENS as string[]).includes(q)) setInitialScreen(q as SettingsScreenId);
+    } catch { /* main settings screen */ }
+  }, []);
   const [pageFlow, setPageFlow] = useState<PageFlow>('continuous');
   const [layoutMode, setLayoutMode] = useState<ReaderLayoutMode>('text');
   useEffect(() => {
@@ -39,6 +54,7 @@ export default function SettingsStandalone() {
     <div className="fixed inset-0" style={{ backgroundColor: 'var(--reader-bg)' }}>
       <ReaderSettings
         open
+        initialScreen={initialScreen}
         onClose={() => window.location.assign('/?dashboard=1')}
         onTestYourself={() => window.location.assign('/hifz/test')}
         hideVerses={settings.hideVerses ?? false}

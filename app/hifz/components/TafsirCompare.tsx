@@ -52,7 +52,7 @@ import {
   readOfflineText,
 } from '../lib/tafsir-idb';
 import { readDownloadOver } from '../lib/download-network';
-import { getSurahById } from '../surahs';
+import { ALL_SURAHS, getSurahById } from '../surahs';
 import { useT } from '../lib/i18n';
 import { useTafsirOfflineSave } from './tafsir-offline-hook';
 import { useModalBackHandler } from './HifzShared';
@@ -95,11 +95,14 @@ export default function TafsirCompare({
   initialMode = 'read',
   onClose,
   onSelectTafsir,
+  onVerseChange,
 }: {
   verseKey: string;
   initialTafsirId: number;
   initialMode?: Mode;
   onClose: () => void;
+  /** Features-directory entry: surah/ayah selector + prev/next. */
+  onVerseChange?: (verseKey: string) => void;
   /** Persist source A as the reader's chosen tafsir. */
   onSelectTafsir?: (id: number) => void;
 }) {
@@ -657,6 +660,31 @@ export default function TafsirCompare({
               A+
             </button>
           </div>
+          {onVerseChange && parsed && surah && (
+            <div className="mt-2 flex items-center gap-2">
+              <button type="button" className="ili-tafsir-btn shrink-0" aria-label={t('reader.prevPage')}
+                onClick={() => {
+                  if (parsed.ayah > 1) onVerseChange(`${parsed.surah}:${parsed.ayah - 1}`);
+                  else if (parsed.surah > 1) { const prev = getSurahById(parsed.surah - 1); if (prev) onVerseChange(`${prev.id}:${prev.ayahCount}`); }
+                }}>‹</button>
+              <select aria-label={t('common.surah')} value={parsed.surah}
+                className="ili-tafsir-btn min-w-0 flex-1"
+                onChange={(e) => onVerseChange(`${e.target.value}:1`)}>
+                {ALL_SURAHS.map((x) => <option key={x.id} value={x.id}>{x.id}. {x.name}</option>)}
+              </select>
+              <input aria-label={t('common.ayahCap')} type="number" min={1} max={surah.ayahCount}
+                value={parsed.ayah} className="ili-tafsir-btn w-20 shrink-0"
+                onChange={(e) => {
+                  const n = Math.min(surah.ayahCount, Math.max(1, Number(e.target.value) || 1));
+                  onVerseChange(`${parsed.surah}:${n}`);
+                }} />
+              <button type="button" className="ili-tafsir-btn shrink-0" aria-label={t('common.next')}
+                onClick={() => {
+                  if (parsed.ayah < surah.ayahCount) onVerseChange(`${parsed.surah}:${parsed.ayah + 1}`);
+                  else if (parsed.surah < 114) onVerseChange(`${parsed.surah + 1}:1`);
+                }}>›</button>
+            </div>
+          )}
           <div className="mt-2 flex gap-2">
             {sourceSelect('A')}
             {mode === 'compare' && sourceSelect('B')}

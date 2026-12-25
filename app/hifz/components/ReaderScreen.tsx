@@ -509,6 +509,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
   /* One modal open at a time (Phase 1): opening any modal closes
    * all others. */
   const [openModal, setOpenModal] = useState<ReaderModal | null>(null);
+  const [dashboardTab, setDashboardTab] = useState<string | null>(null);
   /* v1.11 immersive reading: page only, tap to bring controls back. */
   const { immersive, setImmersive, hint: immersiveHint, tapHandlers: immersiveTap } = useImmersive();
   /* v1.12: modal overlays mount on first open, then stay mounted
@@ -724,11 +725,13 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       }
       const q = new URLSearchParams(window.location.search);
       if (q.get('dashboard') === '1') {
+        setDashboardTab(q.get('tab'));
         setOpenModal('dashboard');
         if ('serviceWorker' in navigator && !navigator.serviceWorker.controller) {
           window.sessionStorage.setItem(DASHBOARD_INTENT_KEY, '1');
         }
         q.delete('dashboard');
+        q.delete('tab');
         const rest = q.toString();
         window.history.replaceState(null, '', rest ? `/?${rest}` : '/');
       }
@@ -751,6 +754,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
     const prev = prevModalRef.current;
     prevModalRef.current = openModal;
     if (prev === 'dashboard' && openModal !== 'dashboard') {
+      setDashboardTab(null);
       try {
         window.sessionStorage.removeItem(DASHBOARD_INTENT_KEY);
       } catch {
@@ -8562,6 +8566,7 @@ export default function ReaderScreen({ initial }: { initial: ReaderPageData }) {
       {modalMounted('dashboard') && (
       <ReaderDashboard
         open={openModal === 'dashboard'}
+        initialTab={dashboardTab}
         onClose={() => setOpenModal(null)}
         onOpenSettings={() => {
           // Dashboard → Settings always starts at main (no seed).

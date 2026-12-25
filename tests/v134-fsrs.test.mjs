@@ -183,7 +183,10 @@ test('surfaces: settings section, dashboard entry, rating UI, backup keys', () =
   assert.match(studio, /data-testid="revision-undo"/);
   assert.match(studio, /initialTab="revision"/);
   const dash = read('app/hifz/components/ReaderDashboard.tsx');
-  assert.match(dash, /<PlannerLaunch \/>\s*<RevisionLaunch \/>/); // planner/recall stay distinct
+  // 2026-12-25 Features v2: planner/recall moved to the Features
+  // directory; dashboard keeps the one recommended-revision launch.
+  assert.ok(!dash.includes('<PlannerLaunch'), 'planner launch moved to Features');
+  assert.match(dash, /<RevisionLaunch \/>/);
   const progress = read('app/hifz/progress.ts');
   assert.match(progress, /'ili_fsrs_v1', 'ili_learning_profile_v1'/);
   const pwa = read('app/components/PWAProvider.tsx');
