@@ -127,6 +127,28 @@ export default async function SurahPage({
         initialPage={initialPage}
       />
 
+      {/* SEO (2026-12-25, GSC referring-page fix): SurahClient paginates
+          25 ayahs per page and the server always renders page 1 (it
+          never reads ?page=), so the served HTML only linked ayahs
+          1–25. Ayahs 26+ had no crawlable referring page — GSC
+          reported e.g. 33:33 indexed with "no referring page
+          detected", and most of the 2,375 discovered-not-indexed URLs
+          are ayahs past page 1. This server-rendered nav links every
+          ayah of the surah, following the hub's sr-only surah nav
+          precedent (app/hifz/page.tsx): plain <a> links, no client
+          JS, no prefetch storm, no visible change. */}
+      <nav aria-label={`All ${surah.ayahCount} ayahs of Surah ${surah.name}`} className="sr-only">
+        <ul>
+          {Array.from({ length: surah.ayahCount }, (_, i) => i + 1).map((ayah) => (
+            <li key={ayah}>
+              <a href={`/hifz/${surah.slug}/${surah.id}-${ayah}`}>
+                Surah {surah.name} Ayah {ayah} ({surah.id}:{ayah})
+              </a>
+            </li>
+          ))}
+        </ul>
+      </nav>
+
       <VirtuesBlock slug={surah.slug} />
 
       {/* Memorization plans */}

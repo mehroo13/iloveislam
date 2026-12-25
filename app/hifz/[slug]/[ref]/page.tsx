@@ -6,6 +6,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ALL_SURAHS, getSurahBySlug } from '../../surahs';
+import { JUZ_PAGES } from '../../juz';
 import { ayahJsonLd, fetchVerseByKey, fetchVerseWords, WEB_SSR, SITE_URL, type WordInfo } from '../../lib/fetch';
 import { cleanTranslationText, cleanIndopak, KHATTAB_TRANSLATION_ID, type Verse } from '../../../quran/lib';
 import AyahClient from '../../components/AyahClient';
@@ -49,7 +50,23 @@ export async function generateMetadata({
   }
   const key = `${surah.id}:${parsed.ayah}`;
   const title = `Surah ${surah.name} Ayah ${parsed.ayah} (${key}) | I Love Islam`;
-  const description = `Read Surah ${surah.name} verse ${parsed.ayah} with Indo-Pak Arabic, Dr. Mustafa Khattab, The Clear Quran translation, word-by-word, audio and tafsir.`;
+  // Unique description (2026-12-25): lead with the ayah's own Khattab
+  // translation so each of the 6,236 ayah pages describes itself,
+  // instead of one template sentence with only the numbers swapped
+  // (33:33: 208 impressions, position 13.7, no clicks). Website only:
+  // the fetch is the same indefinitely-cached one the page itself
+  // makes, so it adds no upstream or ISR cost; the packaged app's
+  // static export must not fetch 6,236 verses at build time, so it
+  // keeps the template description. Any failure falls back to it too.
+  let description = `Read Surah ${surah.name} verse ${parsed.ayah} with Indo-Pak Arabic, Dr. Mustafa Khattab, The Clear Quran translation, word-by-word, audio and tafsir.`;
+  if (WEB_SSR) {
+    const verse = await fetchVerseByKey(key, KHATTAB_TRANSLATION_ID);
+    const text = cleanTranslationText(verse?.translations?.[0]?.text ?? '').trim();
+    if (text) {
+      const snippet = text.length > 110 ? `${text.slice(0, 107).trimEnd()}…` : text;
+      description = `Surah ${surah.name} ${key}: “${snippet}” — Arabic, Khattab translation, word-by-word, audio and tafsir.`;
+    }
+  }
   return {
     title,
     description,
@@ -118,6 +135,19 @@ export default async function AyahPage({
   const nextKey = parsed.ayah < surah.ayahCount ? `${surah.id}:${parsed.ayah + 1}` : null;
   const prevLink = prevKey;
   const nextLink = nextKey;
+  // The juz this ayah actually sits in (surah.juz is only the juz the
+  // surah starts in — spanning surahs cross into later juz), from the
+  // same segment table the juz pages render.
+  const ayahJuz = JUZ_PAGES.find((j) =>
+    j.segments.some(
+      (seg) => seg.surahId === surah.id && parsed.ayah >= seg.fromAyah && parsed.ayah <= seg.toAyah,
+    ),
+  )?.n;
+  // Prev/next chain across surah boundaries (2026-12-25): AyahClient's
+  // prev/next stop at ayah 1 / the last ayah, breaking the crawl chain
+  // between surahs. These server-rendered links close the loop.
+  const prevSurah = surah.id > 1 ? ALL_SURAHS[surah.id - 2] : null;
+  const nextSurah = surah.id < 114 ? ALL_SURAHS[surah.id] : null;
 
   return (
     <main className="mx-auto max-w-3xl safe-page-pt-6 safe-pb-16 safe-px-5 px-5">
@@ -187,6 +217,36 @@ export default async function AyahPage({
             <li>
               <Link href="/hifz/ayat-al-kursi" className="font-semibold text-[#15803D] hover:underline">
                 <T k="kursi.title"/>
+              </Link>
+            </li>
+          )}
+          {ayahJuz !== undefined && (
+            <li>
+              <Link
+                href={ayahJuz === 30 ? '/hifz/juz-amma' : `/hifz/juz/${ayahJuz}`}
+                className="font-semibold text-[#15803D] hover:underline"
+              >
+                {ayahJuz === 30 ? <T k="surah.juzAmmaOverview" /> : <T k="surah.juzOverview" n={ayahJuz} />}
+              </Link>
+            </li>
+          )}
+          {parsed.ayah === 1 && prevSurah && (
+            <li>
+              <Link
+                href={`/hifz/${prevSurah.slug}/${prevSurah.id}-${prevSurah.ayahCount}`}
+                className="font-semibold text-[#15803D] hover:underline"
+              >
+                ← <bdi>{prevSurah.name}</bdi> {prevSurah.id}:{prevSurah.ayahCount}
+              </Link>
+            </li>
+          )}
+          {parsed.ayah === surah.ayahCount && nextSurah && (
+            <li>
+              <Link
+                href={`/hifz/${nextSurah.slug}/${nextSurah.id}-1`}
+                className="font-semibold text-[#15803D] hover:underline"
+              >
+                <bdi>{nextSurah.name}</bdi> {nextSurah.id}:1 →
               </Link>
             </li>
           )}

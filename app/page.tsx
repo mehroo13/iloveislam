@@ -11,7 +11,7 @@ import { fetchReaderPage } from './hifz/lib/reader-page';
 export const metadata: Metadata = {
   title: 'Read the Quran — Mushaf Reader | I Love Islam',
   description:
-    'Read the Quran in your chosen Mushaf edition with tajweed colours — Al-Fatihah to An-Nas, page by page.',
+    'Read the Quran in your chosen Mushaf edition with tajweed colours, page by page — free, no sign-up, with an AI recitation coach that checks your recitation word by word.',
   alternates: { canonical: 'https://www.iloveislam.life/' },
   openGraph: {
     title: 'Read the Quran — Mushaf Reader | I Love Islam',
@@ -35,7 +35,7 @@ export const metadata: Metadata = {
     card: 'summary_large_image',
     title: 'Read the Quran — Mushaf Reader | I Love Islam',
     description:
-      'Read the Quran in your chosen Mushaf edition with tajweed colours — Al-Fatihah to An-Nas, page by page.',
+      'Read the Quran in your chosen Mushaf edition with tajweed colours, page by page — free, no sign-up, with an AI recitation coach that checks your recitation word by word.',
     images: ['/optimized/og-image.webp'],
   },
 };

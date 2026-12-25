@@ -103,13 +103,13 @@ export default function QuranRecitationCheckerGuide() {
               description: DESCRIPTION,
               faqs: FAQS,
               datePublished: '2026-11-28',
-              dateModified: '2026-11-30',
+              dateModified: '2026-12-25',
             }),
           ),
         }}
       />
       <GuideBreadcrumb current="Quran Recitation Checker" />
-      <GuideByline published="28 November 2026" updated="30 November 2026" />
+      <GuideByline published="28 November 2026" updated="25 December 2026" />
       <div className="space-y-4">
         <div className={card}>
           <p className="text-sm leading-relaxed text-[#6B7280]">
@@ -118,6 +118,17 @@ export default function QuranRecitationCheckerGuide() {
             in your browser. You recite aloud, and it shows you
             straight away which words were right and which were skipped or wrong — so you can
             fix mistakes at once instead of practising them into habit.
+          </p>
+          <p className="mt-4">
+            <Link
+              href="/hifz/recite"
+              className="inline-block rounded-full bg-[#102E26] px-5 py-3 text-sm font-bold text-white hover:opacity-90"
+            >
+              Open the recitation checker
+            </Link>
+          </p>
+          <p className="mt-2 text-sm leading-relaxed text-[#6B7280]">
+            Free, in your browser, no sign-up. Pick any passage and recite aloud.
           </p>
         </div>
 
