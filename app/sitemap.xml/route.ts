@@ -57,6 +57,7 @@ export async function GET() {
 
     // Hifz hub
     { loc: '/hifz', lastmod: LASTMOD.hub, changefreq: 'weekly', priority: '0.9' },
+    { loc: '/features', lastmod: '2026-12-25', changefreq: 'monthly', priority: '0.8' },
     { loc: '/hifz/juz-amma', lastmod: LASTMOD.juz, changefreq: 'monthly', priority: '0.8' },
     { loc: '/hifz/plans', lastmod: LASTMOD.plans, changefreq: 'monthly', priority: '0.7' },
     { loc: '/hifz/ayat-al-kursi', lastmod: LASTMOD.ayatAlKursi, changefreq: 'monthly', priority: '0.8' },

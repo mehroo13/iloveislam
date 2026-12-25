@@ -52,7 +52,7 @@ import { formatDate, formatNumber, formatPercent, formatTime, tPlural, useT, use
 import { useExactScrollRestore } from '../lib/use-exact-scroll-restore';
 import { nextTabIndex } from '../lib/dashboard-tabs';
 import { isRtlLocale } from '../lib/i18n';
-import { FeatureChip, OutlineIcon, PromoCard, useModalBackHandler } from './HifzShared';
+import { FeatureChip, OutlineIcon, useModalBackHandler } from './HifzShared';
 import Link from 'next/link';
 import { loadMistakes, loadProgress, loadSettings, localDateString, surahStrength } from '../progress';
 import { ALL_SURAHS } from '../surahs';
@@ -94,8 +94,8 @@ import {
  * reader bundle does not carry the SSM queue/page-range code until
  * the Dashboard tab actually renders the card. */
 const SsmDashboardCard = dynamic(() => import('./SsmDashboardCard'), { ssr: false });
+const FeaturesDirectory = dynamic(() => import('./FeaturesDirectory'), { ssr: false });
 const PlannerLaunch = dynamic(() => import('./RecitationStudio').then((m) => m.PlannerLaunch), { ssr: false });
-const StudioButton = dynamic(() => import('./RecitationStudio').then((m) => m.StudioButton), { ssr: false });
 const RevisionLaunch = dynamic(() => import('./RecitationStudio').then((m) => m.RevisionLaunch), { ssr: false });
 
 const INK = 'var(--reader-ink)';
@@ -522,42 +522,6 @@ function GoalModal({
 // v1.6 FIX 4: feature labels are i18n keys, not hardcoded English —
 // `nav.*` / `mistakes.title` / `rb.dash.tabGoals` are reused where the
 // wording matches exactly; the rest are `dash.feat.*` keys.
-type DashGroup = 'read' | 'memorize' | 'revise' | 'test' | 'progress';
-const DASHBOARD_FEATURES: { key: string; href: string; icon: string; tone: string; group: DashGroup }[] = [
-  { key: 'dash.feat.daily', href: '/hifz/practice?tool=daily', icon: 'calendar', tone: 'emerald', group: 'revise' },
-  { key: 'dash.feat.recite', href: '/hifz/recite', icon: 'mic', tone: 'emerald', group: 'memorize' },
-  { key: 'dash.feat.test', href: '/hifz/test', icon: 'pencil', tone: 'violet', group: 'test' },
-  { key: 'dash.feat.progress', href: '/hifz/my-progress', icon: 'chart', tone: 'teal', group: 'progress' },
-  { key: 'mistakes.title', href: '/hifz/mistakes', icon: 'alert', tone: 'rose', group: 'revise' },
-  { key: 'nav.search', href: '/hifz/search', icon: 'search', tone: 'sapphire', group: 'read' },
-  { key: 'nav.memorize', href: '/hifz/memorize', icon: 'book', tone: 'teal', group: 'memorize' },
-  { key: 'rb.dash.tabGoals', href: '/hifz/goals', icon: 'target', tone: 'gold', group: 'progress' },
-  { key: 'dash.feat.plans', href: '/hifz/plans', icon: 'calendar', tone: 'sapphire', group: 'progress' },
-  { key: 'dash.feat.challenges', href: '/hifz/challenges', icon: 'trophy', tone: 'rose', group: 'progress' },
-  { key: 'dash.feat.bookmarks', href: '/hifz/bookmarks', icon: 'bookmark', tone: 'violet', group: 'read' },
-  { key: 'dash.feat.juzAmma', href: '/hifz/juz-amma', icon: 'book', tone: 'turquoise', group: 'memorize' },
-  { key: 'dash.feat.talqin', href: '/hifz/practice?tool=talqin', icon: 'mic', tone: 'emerald', group: 'memorize' },
-  { key: 'dash.feat.weak', href: '/hifz/practice?tool=weak', icon: 'alert', tone: 'rose', group: 'revise' },
-  { key: 'dash.feat.map', href: '/hifz/practice?tool=map', icon: 'chart', tone: 'teal', group: 'revise' },
-  { key: 'dash.feat.mutashabihat', href: '/hifz/practice?tool=mutashabihat', icon: 'book', tone: 'violet', group: 'revise' },
-  { key: 'dash.feat.reminders', href: '/hifz/practice?tool=reminders', icon: 'calendar', tone: 'gold', group: 'revise' },
-  { key: 'dash.feat.ramadan', href: '/hifz/practice?tool=ramadan', icon: 'calendar', tone: 'emerald', group: 'read' },
-  { key: 'dash.feat.meanings', href: '/hifz/practice?tool=meanings', icon: 'search', tone: 'sapphire', group: 'read' },
-  { key: 'dash.feat.family', href: '/hifz/practice?tool=family', icon: 'trophy', tone: 'teal', group: 'progress' },
-  { key: 'dash.feat.milestones', href: '/hifz/practice?tool=milestones', icon: 'trophy', tone: 'gold', group: 'progress' },
-  { key: 'dash.feat.audio', href: '/hifz/practice?tool=audio', icon: 'book', tone: 'turquoise', group: 'read' },
-  { key: 'dash.feat.voice', href: '/hifz/practice?tool=voice', icon: 'mic', tone: 'sapphire', group: 'read' },
-  { key: 'dash.feat.leagues', href: '/hifz/practice?tool=leagues', icon: 'trophy', tone: 'rose', group: 'progress' },
-  { key: 'dash.feat.settings', href: '/hifz/settings', icon: 'gear', tone: 'emerald', group: 'progress' },
-];
-const DASH_GROUPS: { id: DashGroup; key: string }[] = [
-  { id: 'read', key: 'dash.groupRead' },
-  { id: 'memorize', key: 'dash.groupMemorize' },
-  { id: 'revise', key: 'dash.groupRevise' },
-  { id: 'test', key: 'dash.groupTest' },
-  { id: 'progress', key: 'dash.groupProgress' },
-];
-
 function DashboardTab({
   displayName,
   goals,
@@ -602,6 +566,9 @@ function DashboardTab({
       <h1 className="mt-4 text-[22px] font-bold leading-[1.2] tracking-[-0.02em]" style={{ color: INK }}>
         {displayName ? t('dash.salamName').replace('{name}', displayName) : t('rb.dash.salam')}
       </h1>
+      <p className="mt-1 text-[13px]" style={{ color: MUTED }}>
+        {formatDate(new Date(), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }, locale)}
+      </p>
 
       {/* Resume reading — actual last position + edition; closing the
           overlay returns to the reader underneath at that exact spot
@@ -637,10 +604,34 @@ function DashboardTab({
         </span>
       </button>
 
+
+      {/* Quick actions — exactly four, plus the door to everything. */}
+      <section className="mt-4" aria-label={t('feat.quickActions')}>
+        <div className="grid grid-cols-4 gap-2">
+          {([
+            { key: 'feat.quickRead', icon: 'book', tone: 'emerald', href: '/hifz/mushaf' },
+            { key: 'feat.quickRecite', icon: 'mic', tone: 'teal', href: '/hifz/recite' },
+            { key: 'feat.quickMemorise', icon: 'target', tone: 'gold', href: '/hifz/memorize' },
+            { key: 'feat.quickRevise', icon: 'calendar', tone: 'violet', href: '/hifz/practice?tool=reminders' },
+          ] as const).map((a) => (
+            <Link key={a.href} href={a.href} prefetch={false} onClick={onFeatureTap}
+              className="dash-card dash-press flex min-h-[76px] flex-col items-center justify-center gap-1.5 px-1 py-3 text-center"
+              style={{ borderRadius: 18 }}>
+              <FeatureChip icon={a.icon} tone={a.tone} />
+              <span className="text-[12px] font-semibold leading-tight" style={{ color: INK }}>{t(a.key)}</span>
+            </Link>
+          ))}
+        </div>
+        <button type="button" onClick={() => onGoToTab('Features')}
+          className="dash-press mt-2.5 flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl text-[14.5px] font-bold text-white"
+          style={{ backgroundImage: 'var(--cta-grad)' }}>
+          <OutlineIcon name="grid" className="h-5 w-5" />
+          {t('feat.explore')}
+        </button>
+      </section>
+
       <PlannerLaunch />
       <RevisionLaunch />
-      <div className="mt-3" data-testid="dashboard-studio-home"><StudioButton /></div>
-      <div className="mt-2"><StudioButton initialTab="lessons" label={t('lesson.title')+' ›'}/></div>
 
       {/* Today's Hifz — Sabaq/Sabqi/Manzil (today's revision+practice). */}
       <SsmDashboardCard onFeatureTap={onFeatureTap} />
@@ -721,59 +712,7 @@ function DashboardTab({
         </section>
       )}
 
-      <section className="mt-6">
-        <h2 className="dash-h2">{t('rb.dash.highlights')}</h2>
-        <div className="mt-3">
-          <PromoCard
-            eyebrow={t('rb.dash.testingModeLabel')}
-            title={t('rb.dash.newFeature')}
-            body={t('rb.dash.testRandom')}
-            ctaLabel={t('rb.dash.testYourselfNow')}
-            onClick={onTestYourself}
-          />
-        </div>
-      </section>
 
-      {/* Every feature, grouped — nothing removed, no oversized hero. */}
-      <section className="mt-7" aria-label={t('dash.discoverFeatures')}>
-        <h2 className="dash-h2">{t('dash.discoverFeatures')}</h2>
-        <p className="mt-1 text-[13px] leading-relaxed" style={{ color: MUTED }}>{t('rb.dash.memBetter')}</p>
-        {DASH_GROUPS.map((g) => (
-          <div key={g.id} className="mt-5">
-            <h3 className="dash-eyebrow">{t(g.key)}</h3>
-            <div className="dash-card mt-2 overflow-hidden" style={{ borderRadius: 20 }}>
-              {g.id === 'read' && (
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="dash-row flex min-h-[58px] w-full items-center justify-between gap-3 px-4 py-2.5 text-left"
-                >
-                  <span className="flex min-w-0 items-center gap-3.5" style={{ color: INK }}>
-                    <FeatureChip icon="mosque" tone="emerald" />
-                    <span className="text-[15px] font-medium leading-snug tracking-[-0.01em]">{t('dash.feat.mushaf')}</span>
-                  </span>
-                  <OutlineIcon name="chevron" className="h-[18px] w-[18px] shrink-0 text-muted opacity-70" />
-                </button>
-              )}
-              {DASHBOARD_FEATURES.filter((f) => f.group === g.id).map((f, i, arr) => (
-                <Link
-                  key={f.href}
-                  href={f.href}
-                  prefetch={false}
-                  onClick={onFeatureTap}
-                  className={`dash-row flex min-h-[58px] items-center justify-between gap-3 px-4 py-2.5 ${i === arr.length - 1 ? 'dash-row-last' : ''}`}
-                >
-                  <span className="flex min-w-0 items-center gap-3.5" style={{ color: INK }}>
-                    <FeatureChip icon={f.icon} tone={f.tone} />
-                    <span className="text-[15px] font-medium leading-snug tracking-[-0.01em]">{t(f.key)}</span>
-                  </span>
-                  <OutlineIcon name="chevron" className="h-[18px] w-[18px] shrink-0 text-muted opacity-70" />
-                </Link>
-              ))}
-            </div>
-          </div>
-        ))}
-      </section>
     </>
   );
 }
@@ -1873,6 +1812,7 @@ function CommunityTab() {
 
 const TABS: { id: string; key: string }[] = [
   { id: 'Dashboard', key: 'rb.dash.tabDashboard' },
+  { id: 'Features', key: 'feat.tab' },
   { id: 'Goals', key: 'rb.dash.tabGoals' },
   { id: 'Memorization', key: 'rb.dash.tabMemorization' },
   { id: 'Activity', key: 'rb.dash.tabActivity' },
@@ -2212,8 +2152,9 @@ export default function ReaderDashboard({
               aria-controls={`dash-panel-${tb.id}`}
               tabIndex={tab === tb.id ? 0 : -1}
               onClick={() => selectTab(tb.id)}
-              className="dash-tab flex min-h-[48px] shrink-0 items-center whitespace-nowrap px-0.5"
+              className="dash-tab flex min-h-[48px] shrink-0 items-center gap-1.5 whitespace-nowrap px-0.5"
             >
+              {tb.id === 'Features' && <OutlineIcon name="grid" className="h-[18px] w-[18px]" />}
               {t(tb.key)}
             </button>
           ))}
@@ -2244,6 +2185,11 @@ export default function ReaderDashboard({
             onClose={onClose}
             onFeatureTap={saveDashboardScrollNow}
           />
+          </div>
+        )}
+        {tab === 'Features' && (
+          <div className="dash-tabpanel pb-6" role="tabpanel" id="dash-panel-Features" aria-labelledby="dash-tab-Features">
+            <FeaturesDirectory headingLevel={2} onNavigate={saveDashboardScrollNow} />
           </div>
         )}
         {tab === 'Goals' && (
