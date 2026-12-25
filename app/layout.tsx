@@ -30,32 +30,16 @@ export const metadata: Metadata = {
   title: SITE_TITLE,
   description: SITE_DESCRIPTION,
   metadataBase: new URL('https://www.iloveislam.life'),
-  keywords: [
-    'memorise quran',
-    'hifz',
-    'quran memorisation',
-    'AI recitation coach',
-    'quran mistake detection',
-    'surah al-mulk',
-    'juz amma',
-    'ayat al-kursi',
-    'quran test mode',
-    'voice search quran',
-  ],
   authors: [{ name: 'I Love Islam', url: 'https://www.iloveislam.life' }],
   robots: { index: true, follow: true },
   alternates: {
     canonical: 'https://www.iloveislam.life',
-    // Hreflang (SEO audit 2026-11-30, finding T10): the 13 UI locales
-    // (en, ar, ur, fr, id, ms, ru, hi, tr, es, de, ha, pt — see SUPPORTED_LOCALES in
-    // app/hifz/lib/i18n.ts) are client-side only: one URL per page, no
-    // locale-specific URLs exist, so inventing per-locale hreflang
-    // URLs would be false. The only honest alternates are the page
-    // itself (en, the content language) and x-default.
-    languages: {
-      en: 'https://www.iloveislam.life',
-      'x-default': 'https://www.iloveislam.life',
-    },
+    // No hreflang (SEO 2026-12-25): the 13 UI locales (see
+    // SUPPORTED_LOCALES in app/hifz/lib/i18n.ts) are client-side only —
+    // one URL per page, no locale-specific URLs and no translated
+    // guide/surah content — so per-locale hreflang would be false, and
+    // en/x-default pointing at the canonical itself adds nothing.
+    // Add hreflang only when real translated URLs exist.
   },
   openGraph: {
     title: SITE_TITLE,
@@ -98,7 +82,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             sets lang/dir from the saved UI language — it never touches
             translate, so this attribute stays put. */}
         <meta name="google" content="notranslate" />
-        <link rel="preload" href="/optimized/og-image.webp" as="image" />
+        {/* No og-image preload (SEO/perf 2026-12-25): it is the social
+            card image, never rendered on the page, yet the preload
+            fetched it on every route. */}
         {/* Preload the two Arabic text fonts (2026-11-29 WebKit
             follow-up, item e): Scheherazade New renders the
             Indo-Pak text, Amiri the Madani (Uthmani) text — both
@@ -150,9 +136,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <link rel="preload" href="/fonts/sura-names.woff2?v=20261220" as="font" type="font/woff2" crossOrigin="anonymous" />
         <meta name="mobile-web-app-capable" content="yes" />
 
-        {/* Hreflang alternates are emitted by metadata.alternates.languages
-            above (en + x-default only — see the comment there). No
-            hardcoded duplicates here. */}
+        {/* No hreflang links: single-language URLs (see metadata above). */}
 
         {/* Google AdSense site verification + ad code (2026-12-20):
             meta tag and script must be in the served HTML head so

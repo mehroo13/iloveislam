@@ -18,22 +18,19 @@ import { SurahProgressBar } from '../components/ProgressWidget';
 import { Breadcrumb, BackToReader} from '../components/HifzShared';
 import ResumeWriter from '../components/ResumeWriter';
 import MushafDeepLink from '../components/MushafDeepLink';
-import { SITE_URL } from '../lib/fetch';
+import { SITE_URL, ogTwitter } from '../lib/fetch';
 import { T, TLink, SurahMeta } from '../components/LocalizedText';
 
 export const metadata: Metadata = {
   title: 'Juz Amma (Juz 30) — Memorise the Short Surahs | I Love Islam',
   description:
-    'Memorise Juz Amma — all 37 short surahs (78–114) with the recitation coach, word-by-word and a 90-day plan..',
+    'Memorise Juz Amma — all 37 short surahs (78–114) with the recitation coach, word-by-word feedback and a 90-day plan.',
   alternates: { canonical: `${SITE_URL}/hifz/juz-amma` },
-  openGraph: {
-    title: 'Juz Amma (Juz 30) — Memorise the Short Surahs | I Love Islam',
-    description:
-      'Memorise Juz Amma — all 37 short surahs with the recitation coach and a 90-day plan..',
-    url: `${SITE_URL}/hifz/juz-amma`,
-    siteName: 'I Love Islam',
-    type: 'website',
-  },
+  ...ogTwitter(
+    'Juz Amma (Juz 30) — Memorise the Short Surahs | I Love Islam',
+    'Memorise Juz Amma — all 37 short surahs (78–114) with the recitation coach, word-by-word feedback and a 90-day plan.',
+    `${SITE_URL}/hifz/juz-amma`,
+  ),
 };
 
 export default function JuzAmmaPage() {

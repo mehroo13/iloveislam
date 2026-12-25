@@ -3,7 +3,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { AYAT_AL_KURSI, getSurahBySlug } from '../surahs';
-import { fetchVerseByKey, fetchVerseWords, fetchTafsir, ayahJsonLd, SITE_URL } from '../lib/fetch';
+import { fetchVerseByKey, fetchVerseWords, fetchTafsir, ayahJsonLd, ogTwitter, SITE_URL } from '../lib/fetch';
 import { KHATTAB_TRANSLATION_ID } from '../../quran/lib';
 import { getVirtue } from '../virtues';
 import AyahClient from '../components/AyahClient';
@@ -20,14 +20,11 @@ export const metadata: Metadata = {
   description:
     'Memorise Ayat al-Kursi (2:255), the greatest verse in the Book of Allah — Arabic, translation, word-by-word, audio and tafsir, with the recitation coach.',
   alternates: { canonical: `${SITE_URL}/hifz/ayat-al-kursi` },
-  openGraph: {
-    title: 'Ayat al-Kursi (2:255) — Memorise | I Love Islam',
-    description:
-      'Memorise Ayat al-Kursi (2:255), the greatest verse in the Book of Allah — Arabic, translation, word-by-word, audio and tafsir.',
-    url: `${SITE_URL}/hifz/ayat-al-kursi`,
-    siteName: 'I Love Islam',
-    type: 'article',
-  },
+  ...ogTwitter(
+    'Ayat al-Kursi (2:255) — Memorise | I Love Islam',
+    'Memorise Ayat al-Kursi (2:255), the greatest verse in the Book of Allah — Arabic, translation, word-by-word, audio and tafsir.',
+    `${SITE_URL}/hifz/ayat-al-kursi`,
+  ),
 };
 
 export default async function AyatAlKursiPage() {
@@ -58,6 +55,8 @@ export default async function AyatAlKursiPage() {
                 key: KEY,
                 description,
                 arabicText: cleanIndopak(verse.text_indopak),
+                pageUrl: `${SITE_URL}/hifz/ayat-al-kursi`,
+                pageName: 'Ayat al-Kursi (2:255) — Memorise | I Love Islam',
               }),
             ),
           }}

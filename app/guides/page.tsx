@@ -5,7 +5,7 @@ import { T, GuideLabel } from '../hifz/components/LocalizedText';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import TrustShell from '../components/TrustShell';
-import { SITE_URL } from '../hifz/lib/fetch';
+import { SITE_URL, ogTwitter } from '../hifz/lib/fetch';
 import { GUIDES, jsonLdHtml } from './guide-shared';
 
 const TITLE = 'Quran Guides — Learn & Memorise the Quran';
@@ -16,21 +16,7 @@ export const metadata: Metadata = {
   title: `${TITLE} | I Love Islam`,
   description: DESCRIPTION,
   alternates: { canonical: `${SITE_URL}/guides` },
-  openGraph: {
-    title: `${TITLE} | I Love Islam`,
-    description: DESCRIPTION,
-    url: `${SITE_URL}/guides`,
-    siteName: 'I Love Islam',
-    type: 'website',
-    images: [
-      {
-        url: '/optimized/og-image.webp',
-        width: 1200,
-        height: 630,
-        alt: 'I Love Islam — Memorise the Quran with an AI Recitation Coach',
-      },
-    ],
-  },
+  ...ogTwitter(`${TITLE} | I Love Islam`, DESCRIPTION, `${SITE_URL}/guides`),
 };
 
 export default function GuidesIndex() {

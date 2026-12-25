@@ -6,12 +6,20 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ALL_SURAHS, getSurahBySlug } from '../../surahs';
-import { ayahJsonLd, SITE_URL } from '../../lib/fetch';
-import { cleanTranslationText, cleanIndopak, type Verse } from '../../../quran/lib';
+import { ayahJsonLd, fetchVerseByKey, fetchVerseWords, WEB_SSR, SITE_URL, type WordInfo } from '../../lib/fetch';
+import { cleanTranslationText, cleanIndopak, KHATTAB_TRANSLATION_ID, type Verse } from '../../../quran/lib';
 import AyahClient from '../../components/AyahClient';
 import { Breadcrumb, BackToReader } from '../../components/HifzShared';
 
 export async function generateStaticParams() {
+  // Website (WEB_SSR): generate NOTHING at build time — each ayah
+  // page renders on first request with the real verse + word-by-word
+  // and is ISR-cached from then on (dynamicParams defaults to true).
+  // Prerendering 6,236 shells gave crawlers empty pages and a 1.1 GB
+  // build; prerendering 6,236 full pages would hammer the upstream
+  // API at every deploy. Packaged app / static export: every ayah
+  // shell is prerendered as before, so the bundle is unchanged.
+  if (WEB_SSR) return [];
   const params: { slug: string; ref: string }[] = [];
   for (const s of ALL_SURAHS) {
     for (let ayah = 1; ayah <= s.ayahCount; ayah++) {
@@ -36,8 +44,8 @@ export async function generateMetadata({
   const { slug, ref } = await params;
   const parsed = parseRef(ref);
   const surah = getSurahBySlug(slug);
-  if (!parsed || !surah || parsed.surahId !== surah.id) {
-    return { title: 'Ayah not found | I Love Islam' };
+  if (!parsed || !surah || parsed.surahId !== surah.id || parsed.ayah < 1 || parsed.ayah > surah.ayahCount) {
+    return { title: 'Ayah not found | I Love Islam', robots: { index: false, follow: false } };
   }
   const key = `${surah.id}:${parsed.ayah}`;
   const title = `Surah ${surah.name} Ayah ${parsed.ayah} (${key}) | I Love Islam`;
@@ -83,15 +91,27 @@ export default async function AyahPage({
   if (parsed.ayah < 1 || parsed.ayah > surah.ayahCount) notFound();
 
   const key = `${surah.id}:${parsed.ayah}`;
-  // CAPACITOR (packaged app, static export): this page is prerendered as
-  // a SHELL — no verse/words/tafsir fetched at build time. That data is
-  // ~160KB per ayah page x 6,236 pages and would not fit in the 150MB
-  // Play AAB. AyahClient fetches the verse + words on mount (shell
-  // effect there); the tafsir loads on demand via TafsirBlock; similar
-  // verses fall back to their client fetch (initialPartners null).
-  // The placeholder keeps the render null-safe (AyahClient guards every
-  // verse field with ?. / ?? '').
-  const verse: Verse = { verse_key: key, verse_number: parsed.ayah, text_indopak: '', text_uthmani: '' };
+  // Website (WEB_SSR, SEO 2026-12-25): fetch the verse (Khattab, the
+  // default translation the metadata names) + word-by-word server-side
+  // so the served HTML carries the real Arabic, translation and word
+  // meanings; the fetch is cached for the deployment lifetime and the
+  // rendered page is ISR-cached. Tafsir stays lazy (TafsirBlock loads
+  // it only when the reader opens Tafsir mode) and similar verses stay
+  // client-fetched on open — neither is bulk-loaded into 6,236 pages.
+  // Packaged app / static export: prerendered as a SHELL (that data is
+  // ~160KB per ayah page x 6,236 and would not fit the Play AAB);
+  // AyahClient fetches on mount. An upstream failure degrades to the
+  // same shell + client fetch, never to wrong text.
+  let verse: Verse = { verse_key: key, verse_number: parsed.ayah, text_indopak: '', text_uthmani: '' };
+  let words: WordInfo[] = [];
+  if (WEB_SSR) {
+    const [fetchedVerse, fetchedWords] = await Promise.all([
+      fetchVerseByKey(key, KHATTAB_TRANSLATION_ID),
+      fetchVerseWords(key),
+    ]);
+    if (fetchedVerse?.text_indopak) verse = fetchedVerse;
+    words = fetchedWords;
+  }
 
   const description = `Read Surah ${surah.name} verse ${parsed.ayah} with Indo-Pak Arabic, Dr. Mustafa Khattab, The Clear Quran translation, word-by-word, audio and tafsir.`;
   const prevKey = parsed.ayah > 1 ? `${surah.id}:${parsed.ayah - 1}` : null;
@@ -147,7 +167,7 @@ export default async function AyahPage({
           surah={surah}
           ayah={parsed.ayah}
           initialVerse={verse}
-          initialWords={[]}
+          initialWords={words}
           initialTafsir={''}
           initialPartners={null}
           prevKey={prevLink}

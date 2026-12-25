@@ -3,14 +3,19 @@
 import type { Metadata } from 'next';
 import ChallengesClient from '../components/ChallengesClient';
 import { Breadcrumb, BackToReader } from '../components/HifzShared';
-import { SITE_URL } from '../lib/fetch';
+import { SITE_URL, ogTwitter } from '../lib/fetch';
 import PageHeader from '../components/PageHeader';
 
 export const metadata: Metadata = {
   title: 'Group Challenges — Memorise Together | I Love Islam',
   description:
-    'Start a memorisation challenge with family or friends — share a code, track group progress. Share a code with family or friends.',
+    'Start a memorisation challenge with family or friends: share a code, recite to the coach, and track group progress together. Free, no sign-up.',
   alternates: { canonical: `${SITE_URL}/hifz/challenges` },
+  ...ogTwitter(
+    'Group Challenges — Memorise Together | I Love Islam',
+    'Start a memorisation challenge with family or friends: share a code, recite to the coach, and track group progress together. Free, no sign-up.',
+    `${SITE_URL}/hifz/challenges`,
+  ),
 };
 
 export default function ChallengesPage() {

@@ -10,7 +10,7 @@ import { getSurahById } from '../../surahs';
 import { Breadcrumb, BackToReader } from '../../components/HifzShared';
 import ResumeWriter from '../../components/ResumeWriter';
 import MushafDeepLink from '../../components/MushafDeepLink';
-import { SITE_URL } from '../../lib/fetch';
+import { SITE_URL, ogTwitter, breadcrumbJsonLd } from '../../lib/fetch';
 import { T, TNamed, JuzMeta, SegmentRange, JuzRunsFrom } from '../../components/LocalizedText';
 
 export async function generateStaticParams() {
@@ -25,7 +25,7 @@ export async function generateMetadata({
   const { n } = await params;
   const juz = getJuz(Number(n));
   if (!juz || n === '30') {
-    return { title: 'Juz not found | I Love Islam' };
+    return { title: 'Juz not found | I Love Islam', robots: { index: false, follow: false } };
   }
   const first = juz.segments[0];
   const last = juz.segments[juz.segments.length - 1];
@@ -41,13 +41,7 @@ export async function generateMetadata({
     title,
     description,
     alternates: { canonical: `${SITE_URL}/hifz/juz/${juz.n}` },
-    openGraph: {
-      title,
-      description,
-      url: `${SITE_URL}/hifz/juz/${juz.n}`,
-      siteName: 'I Love Islam',
-      type: 'article',
-    },
+    ...ogTwitter(title, description, `${SITE_URL}/hifz/juz/${juz.n}`),
   };
 }
 
@@ -69,6 +63,26 @@ export default async function JuzPage({ params }: { params: Promise<{ n: string 
           left off — record its first page + first ayah, or reopening
           returns to the old reader spot, not this Juz. */}
       <ResumeWriter juz={juz.n} ayah={`${first.surahId}:${first.fromAyah}`} />
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{
+          __html: JSON.stringify([
+            {
+              '@context': 'https://schema.org',
+              '@type': 'WebPage',
+              '@id': `${SITE_URL}/hifz/juz/${juz.n}`,
+              url: `${SITE_URL}/hifz/juz/${juz.n}`,
+              name: `Juz ${juz.n} — ${juz.name} | I Love Islam`,
+              inLanguage: 'en',
+            },
+            breadcrumbJsonLd([
+              { name: 'Home', url: SITE_URL },
+              { name: 'Hifz', url: `${SITE_URL}/hifz` },
+              { name: `Juz ${juz.n}`, url: `${SITE_URL}/hifz/juz/${juz.n}` },
+            ]),
+          ]),
+        }}
+      />
       <Breadcrumb
         items={[
           { label: 'Home', href: '/' },

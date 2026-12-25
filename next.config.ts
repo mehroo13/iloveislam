@@ -50,7 +50,15 @@ const nextConfig: NextConfig = {
       'will',
       'zakat',
     ];
-    const rules: { source: string; destination: string; permanent: boolean }[] = [];
+    const rules: { source: string; destination: string; permanent: boolean }[] = [
+      // Retired voice-search page (SEO 2026-12-25): the route renders
+      // null and client-redirects, inheriting the homepage title/
+      // canonical with index,follow — an indexable empty duplicate of
+      // home. A permanent server redirect is the honest signal. The
+      // page component stays for the Capacitor bundle (redirects()
+      // does not run in the static export).
+      { source: '/hifz/voice-search', destination: '/hifz/search', permanent: true },
+    ];
     for (const route of retired) {
       rules.push({ source: `/${route}`, destination: '/hifz', permanent: true });
       rules.push({ source: `/${route}/:path*`, destination: '/hifz', permanent: true });

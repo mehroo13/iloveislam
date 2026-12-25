@@ -1,10 +1,13 @@
 # robots.txt for iloveislam.life
+# Rendering resources (/_next/static, /fonts, images, JS/CSS) are
+# deliberately NOT disallowed: crawlers must be able to render pages.
 User-agent: *
 Allow: /
 
-# Disallow API and internal routes
+# Disallow API and internal routes (no indexable content there)
 Disallow: /api/
 Disallow: /admin/
+Disallow: /auth/
 
 # Sitemap
 Sitemap: https://www.iloveislam.life/sitemap.xml
@@ -12,25 +15,43 @@ Sitemap: https://www.iloveislam.life/sitemap.xml
 # Machine-readable index for AI assistants
 # llms.txt: https://www.iloveislam.life/llms.txt
 
-# Crawl-delay (optional, for polite crawling)
-Crawl-delay: 1
-
 # AI crawlers by purpose — added 2026-11-30. Owner has NOT decided the training policy; ai-train deliberately left unset. Do not add ai-train=yes/no without his decision.
+# NOTE: a specific user-agent group does NOT inherit the * group's
+# rules, so the /api/ etc. disallows are repeated in every group
+# (2026-12-25: they were missing, leaving /api/ open to AI crawlers).
 User-agent: GPTBot
 Content-Signal: search=yes, ai-input=yes
 Allow: /
+Disallow: /api/
+Disallow: /admin/
+Disallow: /auth/
 User-agent: OAI-SearchBot
 Content-Signal: search=yes, ai-input=yes
 Allow: /
+Disallow: /api/
+Disallow: /admin/
+Disallow: /auth/
 User-agent: ClaudeBot
 Content-Signal: search=yes, ai-input=yes
 Allow: /
+Disallow: /api/
+Disallow: /admin/
+Disallow: /auth/
 User-agent: Claude-SearchBot
 Content-Signal: search=yes, ai-input=yes
 Allow: /
+Disallow: /api/
+Disallow: /admin/
+Disallow: /auth/
 User-agent: PerplexityBot
 Content-Signal: search=yes, ai-input=yes
 Allow: /
+Disallow: /api/
+Disallow: /admin/
+Disallow: /auth/
 User-agent: Google-Extended
 Content-Signal: search=yes, ai-input=yes
 Allow: /
+Disallow: /api/
+Disallow: /admin/
+Disallow: /auth/

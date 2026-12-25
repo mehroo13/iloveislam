@@ -4,10 +4,6 @@ export const metadata: Metadata = {
   title: 'About Us — I Love Islam | AI Quran Memorization App',
   description:
     'Learn about I Love Islam — an AI recitation coach that helps you memorise the whole Quran: all 114 surahs and 30 juz, with hifz plans, Mushaf reading, Test Mode and Voice Search. Private by design.',
-  keywords: [
-    'about i love islam', 'quran memorisation app', 'hifz app', 'AI recitation coach',
-    'mushaf app', 'quran test mode',
-  ],
   openGraph: {
     title: 'About I Love Islam — AI Quran Memorization App',
     description: 'An AI recitation coach to help you memorise the Quran — the whole Quran, with plans, Mushaf reading and tests. ',
@@ -29,28 +25,15 @@ export const metadata: Metadata = {
   },
 };
 
+// Breadcrumb only here — the AboutPage node itself lives in
+// app/about/page.tsx (SEO 2026-12-25: both files declared an
+// AboutPage for the same URL, so the page carried two).
 const jsonLd = {
   '@context': 'https://schema.org',
-  '@graph': [
-    {
-      '@type': 'AboutPage',
-      name: 'About I Love Islam',
-      description: 'Learn about I Love Islam — an AI recitation coach for memorising the Quran.',
-      url: 'https://www.iloveislam.life/about',
-      mainEntity: {
-        '@type': 'Organization',
-        name: 'I Love Islam',
-        url: 'https://www.iloveislam.life',
-        description: 'AI Quran memorisation app — recite aloud and get word-by-word feedback, with hifz plans, Mushaf reading, Test Mode and Voice Search.',
-      },
-    },
-    {
-      '@type': 'BreadcrumbList',
-      itemListElement: [
-        { '@type': 'ListItem', position: 1, name: 'Home', item: 'https://www.iloveislam.life' },
-        { '@type': 'ListItem', position: 2, name: 'About', item: 'https://www.iloveislam.life/about' },
-      ],
-    },
+  '@type': 'BreadcrumbList',
+  itemListElement: [
+    { '@type': 'ListItem', position: 1, name: 'Home', item: 'https://www.iloveislam.life' },
+    { '@type': 'ListItem', position: 2, name: 'About', item: 'https://www.iloveislam.life/about' },
   ],
 };
 

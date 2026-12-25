@@ -13,6 +13,48 @@ import { validateTafsirResponse } from './tafsir';
 
 export const SITE_URL = 'https://www.iloveislam.life';
 
+/** Website SSR gate (SEO, 2026-12-25): on Vercel the surah/ayah pages
+ *  server-render the real Arabic + translation (surahs prerendered,
+ *  ayahs generated on demand and ISR-cached — prerendering all 6,236
+ *  ayah pages at build time would mean ~12k upstream requests and a
+ *  1.1 GB build output). Everywhere else — the Capacitor static
+ *  export above all — the pages stay prerendered shells that fetch
+ *  on mount, exactly as before, so the packaged app and its AAB size
+ *  are untouched. VERCEL=1 is set by Vercel in every build/runtime;
+ *  ILI_WEB_SSR=1 forces the website behaviour for local verification. */
+export const WEB_SSR =
+  process.env.VERCEL === '1' || process.env.ILI_WEB_SSR === '1';
+
+/** Open Graph + Twitter card for one indexable page (SEO 2026-12-25).
+ *  Pages that set only title/description/canonical inherit the root
+ *  layout's og:url/og:title — i.e. they share as the homepage. Every
+ *  indexable page must carry its own, so they all build it here. */
+export function ogTwitter(title: string, description: string, url: string) {
+  return {
+    openGraph: {
+      title,
+      description,
+      url,
+      siteName: 'I Love Islam',
+      type: 'website' as const,
+      images: [
+        {
+          url: '/optimized/og-image.webp',
+          width: 1200,
+          height: 630,
+          alt: title,
+        },
+      ],
+    },
+    twitter: {
+      card: 'summary_large_image' as const,
+      title,
+      description,
+      images: ['/optimized/og-image.webp'],
+    },
+  };
+}
+
 /** Licence credits — shown in Settings -> Credits (v1.22: moved
  *  off every reading page at Mehran's request; kept, not deleted).
  *  The default
@@ -372,7 +414,7 @@ export function breadcrumbJsonLd(items: { name: string; url: string }[]) {
  *  Organization via {"@id": "#organization"} instead of re-declaring
  *  a second, anonymous Organization node. */
 export const JSON_LD_DATE_PUBLISHED = '2026-11-21';
-export const JSON_LD_DATE_MODIFIED = '2026-11-30';
+export const JSON_LD_DATE_MODIFIED = '2026-12-25';
 export const JSON_LD_IMAGE = `${SITE_URL}/optimized/og-image.webp`;
 const ORG_REF = { '@id': '#organization' };
 
@@ -442,9 +484,17 @@ export function ayahJsonLd(opts: {
   key: string;
   description: string;
   arabicText: string;
+  /** Canonical URL of the page carrying this JSON-LD, when it is not
+   *  the ayah page itself (Ayat al-Kursi landing). The Article/WebPage/
+   *  breadcrumb must describe the page they sit on, not another URL. */
+  pageUrl?: string;
+  pageName?: string;
 }) {
   const { surah, ayah, key, description, arabicText } = opts;
-  const pageUrl = `${SITE_URL}/hifz/${surah.slug}/${surah.id}-${ayah}`;
+  const ayahUrl = `${SITE_URL}/hifz/${surah.slug}/${surah.id}-${ayah}`;
+  const pageUrl = opts.pageUrl ?? ayahUrl;
+  const pageName =
+    opts.pageName ?? `Surah ${surah.name} Ayah ${ayah} (${key}) | I Love Islam`;
   return [
     {
       '@context': 'https://schema.org',
@@ -469,28 +519,32 @@ export function ayahJsonLd(opts: {
       '@type': 'WebPage',
       '@id': pageUrl,
       url: pageUrl,
-      name: `Surah ${surah.name} Ayah ${ayah} (${key}) | I Love Islam`,
+      name: pageName,
       description,
       inLanguage: ['ar', 'en'],
     },
-    {
-      '@context': 'https://schema.org',
-      '@type': 'Quotation',
-      text: arabicText,
-      // Audit S9: the quotation is the Quran text as served on this
-      // site, so isBasedOn points at this site's own ayah page (the
-      // Quran as a Book), not off-site to quran.com.
-      isBasedOn: { '@type': 'Book', name: 'The Holy Quran', url: pageUrl },
-      inLanguage: 'ar',
-    },
+    // Quotation only when the Arabic text was actually fetched — an
+    // empty-text Quotation node (shell prerender / upstream failure)
+    // is invalid structured data claiming a quote that is not there.
+    ...(arabicText
+      ? [
+          {
+            '@context': 'https://schema.org',
+            '@type': 'Quotation',
+            text: arabicText,
+            // Audit S9: the quotation is the Quran text as served on
+            // this site, so isBasedOn points at this site's own ayah
+            // page (the Quran as a Book), not off-site to quran.com.
+            isBasedOn: { '@type': 'Book', name: 'The Holy Quran', url: ayahUrl },
+            inLanguage: 'ar',
+          },
+        ]
+      : []),
     breadcrumbJsonLd([
       { name: 'Home', url: SITE_URL },
       { name: 'Hifz', url: `${SITE_URL}/hifz` },
       { name: `Surah ${surah.name}`, url: `${SITE_URL}/hifz/${surah.slug}` },
-      {
-        name: `Ayah ${ayah}`,
-        url: `${SITE_URL}/hifz/${surah.slug}/${surah.id}-${ayah}`,
-      },
+      { name: `Ayah ${ayah}`, url: pageUrl },
     ]),
   ];
 }

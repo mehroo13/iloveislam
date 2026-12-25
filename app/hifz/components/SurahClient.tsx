@@ -95,9 +95,8 @@ export default function SurahClient({
   surah: HifzSurah;
   initialVerses: Verse[];
   initialAyah?: number;
-  // 2026-12-03 (SEO audit NEW-1): the server page reads ?page= and
-  // passes it in, so the first paint already shows the requested page
-  // of ayahs. Defaults to 1 (no ?page=, or page 1).
+  // First paint page; ?page= deep links are applied on mount below
+  // (the server route stays static and canonicalises ?page= away).
   initialPage?: number;
 }) {
   const [verses, setVerses] = useState<Verse[]>(initialVerses);
@@ -110,7 +109,10 @@ export default function SurahClient({
   const studyGenRef = useRef(0);
   const studyAbortRef = useRef<AbortController | null>(null);
   const [viewMode, setViewMode] = useState<ViewMode>('translation');
-  const [translationId, setTranslationId] = useState(20);
+  // Default translation is Khattab (DEFAULT_TRANSLATION_ID) and the
+  // website SSR verses are Khattab — starting at Saheeh (20) mislabelled
+  // the SSR text and forced a redundant refetch for default users.
+  const [translationId, setTranslationId] = useState(KHATTAB_TRANSLATION_ID);
   const [reciterId, setReciterId] = useState(7);
   const [tafsirId, setTafsirId] = useState(TAFSIR_ID);
   const translationGroups = useMemo(() => groupByLanguage(TRANSLATIONS), []);
@@ -121,10 +123,8 @@ export default function SurahClient({
     Math.max(0, Math.min(initialAyah - 1, Math.max(0, initialVerses.length - 1))),
   );
 
-  /* ?mode=recite / ?mode=listen / ?mode=memorise / ?ayah=N are read
-   * client-side. (?page= is the exception: the server page reads it
-   * since 2026-12-03, audit NEW-1, so the served HTML holds the
-   * requested page of ayahs.) */
+  /* ?mode=recite / ?mode=listen / ?mode=memorise / ?ayah=N / ?page=N
+   * are all read client-side; the server page stays static. */
   useEffect(() => {
     try {
       const q = new URLSearchParams(window.location.search);
@@ -845,11 +845,10 @@ export default function SurahClient({
    * Prev / page numbers / Next are real <a href="?page=N"> links (same
    * styling as the old buttons) so a crawler sees every page of ayahs;
    * clicks are intercepted for instant in-place pagination (no full
-   * reload). ?page= is read server-side (the page passes initialPage)
-   * since 2026-12-03 (audit NEW-1) so the served HTML already holds
-   * the requested page; the mount effect below re-reads it as a
-   * backstop, and a popstate listener keeps the shown page in sync
-   * with browser Back/Forward across ?page= URLs. */
+   * reload). ?page= canonicalises to the base surah URL (the ayah
+   * pages are the canonical per-ayah URLs); the mount effect reads
+   * ?page= so deep links land on their page, and a popstate listener
+   * keeps the shown page in sync with Back/Forward. */
   const goToPage = useCallback(
     (n: number) => {
       const target = Math.min(Math.max(1, n), totalPages);

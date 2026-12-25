@@ -10,7 +10,7 @@
 import type { Metadata } from 'next';
 import PlansListClient from '../components/PlansListClient';
 import { Breadcrumb, BackToReader} from '../components/HifzShared';
-import { SITE_URL } from '../lib/fetch';
+import { SITE_URL, ogTwitter } from '../lib/fetch';
 import PageHeader from '../components/PageHeader';
 
 export const metadata: Metadata = {
@@ -18,6 +18,11 @@ export const metadata: Metadata = {
   description:
     'Memorization plans for every surah: 7-day plans, 30-day plans and the Juz Amma 90-day plan, each paired with the recitation coach.',
   alternates: { canonical: `${SITE_URL}/hifz/plans` },
+  ...ogTwitter(
+    'Hifz Plans — 7-Day, 30-Day & 90-Day | I Love Islam',
+    'Memorization plans for every surah: 7-day plans, 30-day plans and the Juz Amma 90-day plan, each paired with the recitation coach.',
+    `${SITE_URL}/hifz/plans`,
+  ),
 };
 
 export default function PlansPage() {

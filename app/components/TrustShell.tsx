@@ -13,6 +13,8 @@ import type { ReactNode } from 'react';
 const FOOTER_LINKS = [
   { href: '/', labelKey: 'nav.home' },
   { href: '/hifz', labelKey: 'trust.hifzHub' },
+  { href: '/features', labelKey: 'feat.tab' },
+  { href: '/guides', labelKey: 'deep.guides' },
   { href: '/about', labelKey: 'trust.about' },
   { href: '/contact', labelKey: 'trust.contact' },
   { href: '/privacy', labelKey: 'set.privacy' },

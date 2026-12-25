@@ -176,6 +176,14 @@ export function GuideCta() {
         <Link href="/hifz/plans" className="font-bold text-[#111827] hover:underline">
           <T k="page.plans.title"/>
         </Link>
+        {' · '}
+        <Link href="/hifz/mushaf" className="font-bold text-[#111827] hover:underline">
+          Mushaf Reader
+        </Link>
+        {' · '}
+        <Link href="/features" className="font-bold text-[#111827] hover:underline">
+          <T k="feat.tab"/>
+        </Link>
       </p>
     </div>
   );

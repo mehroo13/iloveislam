@@ -9,22 +9,19 @@ import ProgressWidget from './components/ProgressWidget';
 import SurahList from './components/SurahList';
 import HubClient, { HubMoreLinks } from './components/HubClient';
 import { Breadcrumb} from './components/HifzShared';
-import { SITE_URL } from './lib/fetch';
+import { SITE_URL, ogTwitter } from './lib/fetch';
 import { ALL_SURAHS } from './surahs';
 
 export const metadata: Metadata = {
   title: 'Memorise the Quran — Hifz Hub | I Love Islam',
   description:
-    'Recite Quran aloud and get instant word-by-word feedback. Memorise the whole Quran — all 114 surahs and all 30 juz — with 7-day and 30-day hifz plans..',
+    'Recite Quran aloud and get instant word-by-word feedback. Memorise the whole Quran — all 114 surahs and all 30 juz — with 7-day and 30-day hifz plans.',
   alternates: { canonical: `${SITE_URL}/hifz` },
-  openGraph: {
-    title: 'Memorise the Quran — Hifz Hub | I Love Islam',
-    description:
-      'Recite Quran aloud and get instant word-by-word feedback. Memorise with 7-day and 30-day hifz plans..',
-    url: `${SITE_URL}/hifz`,
-    siteName: 'I Love Islam',
-    type: 'website',
-  },
+  ...ogTwitter(
+    'Memorise the Quran — Hifz Hub | I Love Islam',
+    'Recite Quran aloud and get instant word-by-word feedback. Memorise the whole Quran — all 114 surahs and all 30 juz — with 7-day and 30-day hifz plans.',
+    `${SITE_URL}/hifz`,
+  ),
 };
 
 export default function HifzHubPage() {
