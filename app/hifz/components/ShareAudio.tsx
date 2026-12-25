@@ -177,7 +177,7 @@ export function ShareAudioButtons({
           type="button"
           disabled
           title={noRecordingReason ?? t('share.noRecording')}
-          className="rounded-full bg-[#E5E7EB] px-4 py-2 text-sm font-semibold text-[#5b6b62] disabled:cursor-not-allowed focus:outline-none"
+          className="rounded-full bg-[#E5E7EB] px-4 py-2 text-sm font-semibold text-[#5b6b62] disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D]"
         >
           {t('share.shareTeacher')}
         </button>

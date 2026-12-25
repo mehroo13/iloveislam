@@ -90,7 +90,7 @@ export default function Contact() {
                   <input
                     type="text"
                     required
-                    id="support-name" value={form.name}
+                    id="support-name" autoComplete="name" value={form.name}
                     onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
                     placeholder="Ahmed / Fatima..."
                     className={INPUT}
@@ -101,7 +101,7 @@ export default function Contact() {
                   <input
                     type="email" dir="ltr"
                     required
-                    id="support-email" value={form.email}
+                    id="support-email" autoComplete="email" value={form.email}
                     onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
                     placeholder="your@email.com"
                     className={INPUT}

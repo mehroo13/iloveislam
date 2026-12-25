@@ -15,7 +15,18 @@ const LINK_FAILED_URL = '/hifz/settings/account?auth=link_expired';
 
 /** Only relative in-app paths may be used as a post-login destination. */
 function safeNext(raw: string | null): string {
-  if (!raw || !raw.startsWith('/') || raw.startsWith('//')) return DEFAULT_NEXT;
+  // Reject protocol-relative AND backslash forms: new URL('/\evil.com',
+  // origin) resolves off-site (browsers treat \ as / in special URLs),
+  // so '/\host' must never pass as an in-app path. Control chars too.
+  if (
+    !raw ||
+    !raw.startsWith('/') ||
+    raw.startsWith('//') ||
+    raw.includes('\\') ||
+    /[\u0000-\u001f\u007f]/.test(raw)
+  ) {
+    return DEFAULT_NEXT;
+  }
   return raw;
 }
 

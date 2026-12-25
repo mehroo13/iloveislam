@@ -225,7 +225,7 @@ export default function BookSettings({
                   choose(ed.id);
                 }
               }}
-              className="w-[82%] shrink-0 cursor-pointer snap-center focus:outline-none sm:w-[340px]"
+              className="w-[82%] shrink-0 cursor-pointer snap-center rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D] sm:w-[340px]"
             >
               <h3 className="pb-2 text-center text-base font-bold text-[#111827]">{ed.name}</h3>
               <div

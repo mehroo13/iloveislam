@@ -622,7 +622,7 @@ export default function ChallengesClient() {
           {boardState === 'unavailable' ? (
             <div className="mt-4 rounded-xl bg-[#E4FFF2] px-4 py-3 text-sm leading-relaxed text-[#102E26]">
               <p>{t('dash.boardUnavailable')}</p>
-              <button type="button" onClick={() => { setBoardState('loading'); setBoardRetry((n) => n + 1); }} className="mt-2 min-h-[44px] rounded-full bg-[#0b6b4f] px-4 font-bold text-white">{t('dash.retry')}</button>
+              <button type="button" onClick={() => { setBoardState('loading'); setBoardRetry((n) => n + 1); }} className="mt-2 min-h-[44px] rounded-full bg-[#0b6b4f] px-4 font-bold text-white">{t('common.retry')}</button>
             </div>
           ) : globalRows.length === 0 ? (
             <p className="mt-4 rounded-xl bg-[#E4FFF2] px-4 py-3 text-sm leading-relaxed text-[#102E26]">

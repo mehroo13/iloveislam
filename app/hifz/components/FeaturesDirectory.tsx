@@ -100,6 +100,7 @@ export default function FeaturesDirectory({
   }, [results]);
 
   const Heading = headingLevel === 1 ? 'h1' : 'h2';
+  const CategoryHeading = headingLevel === 1 ? 'h2' : 'h3';
 
   return (
     <div ref={rootRef} className="feat-dir">
@@ -212,7 +213,7 @@ export default function FeaturesDirectory({
       ) : (
         FEATURE_CATEGORIES.filter((c) => byCategory.has(c.id)).map((cat) => (
           <section key={cat.id} className="mt-6" aria-label={t(cat.key)}>
-            <h3 className="dash-eyebrow">{t(cat.key)}</h3>
+            <CategoryHeading className="dash-eyebrow">{t(cat.key)}</CategoryHeading>
             <div className="feat-grid mt-2">
               {(byCategory.get(cat.id) ?? []).map((entry) => (
                 <Link

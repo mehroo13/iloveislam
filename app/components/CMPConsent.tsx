@@ -92,7 +92,7 @@ export default function CMPConsent() {
     if (typeof window === 'undefined') return;
     // Never load AdSense on reader/recitation routes: Auto-ads anchor
     // overlays broke the Mushaf reader on iPhone (2026-12-20).
-    if (/^\/$|^\/hifz\/mushaf|^\/hifz\/recite|^\/hifz\/test|^\/hifz\/voice-search/.test(window.location.pathname)) return;
+    if (/^\/$|^\/hifz\/mushaf|^\/hifz\/recite|^\/hifz\/test|^\/hifz\/voice-search|^\/hifz\/practice|^\/hifz\/memorize|^\/hifz\/diagnostics/.test(window.location.pathname)) return;
     if ((window as any).adsbygoogleLoaded || document.querySelector('script[src*="adsbygoogle.js"]')) return;
     const s = document.createElement('script');
     s.src = `https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${ADS_CLIENT}`;
