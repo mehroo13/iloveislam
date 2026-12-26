@@ -36,7 +36,6 @@ import {V150} from '../lib/study150';
 import { bundledRecitations } from '../data/bundled-recitations';
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { flushSync } from 'react-dom';
 import { useRouter } from 'next/navigation';
 import dynamic from 'next/dynamic';
 import {
@@ -105,7 +104,6 @@ import { splitWords, splitSpokenWords, type RefWord } from '../lib/alignment';
 import { tokenIndexOfSpoken } from '../lib/word-numbering';
 import { contiguousPassage, ensureEntryContext } from '../lib/mic-page-crossing';
 import { deepLinkMicAnchor, editionSwitchIntent, jumpTargetStillIntent, noLockRescueSurah } from '../lib/mic-start';
-import { chromiumSyncCompensation, prependInsertDecision, upwardPrependAllowed } from '../lib/scroll-prepend';
 import { readerColumnOffset, readerColumnWidth } from '../lib/mushaf-column';
 import { hasGrade, reviewGreens } from '../lib/reader-review';
 import { MIN_READER_SESSION_MS, saveReaderSession, surahName } from '../lib/reader-sessions';
@@ -1317,18 +1315,6 @@ export default function ReaderScreen({
    * a second range change before the compensation runs would
    * overwrite it (see extend). */
   const pendingPrependRef = useRef<number | null>(null);
-  /* v6.2 wobble fix: a fetched upward page whose INSERTION is held
-   * until the scroll settles (WebKit deferred compensation would
-   * otherwise push the reading text down then snap back). The
-   * token invalidates the hold poll whenever prepend state is
-   * cleared (jump / edition switch / cancel), so a stale timer
-   * can never insert into a reset list. */
-  const prependHoldTokenRef = useRef(0);
-  /* Last upward gesture at the top of the loaded range (wheel up,
-   * swipe down, scroll-up key): at scrollTop 0 it produces no
-   * scroll event, so check() reads this stamp instead (B1). */
-  const gestureUpAtRef = useRef(0);
-  const prependHoldTimerRef = useRef<number | null>(null);
   /* Anchor for the prepend compensation (2026-11-29 jump-back fix):
    * the topmost ayah at the moment the prepend was armed, with its
    * document offset. The compensation measures how far THAT element
@@ -1427,11 +1413,6 @@ export default function ReaderScreen({
    * change) — a baseline from the old list would corrupt the
    * next compensation. */
   const clearPrependState = () => {
-    prependHoldTokenRef.current += 1;
-    if (prependHoldTimerRef.current !== null) {
-      window.clearTimeout(prependHoldTimerRef.current);
-      prependHoldTimerRef.current = null;
-    }
     stopPrependSampler();
     if (compensationTimerRef.current !== null) {
       window.clearTimeout(compensationTimerRef.current);
@@ -1531,6 +1512,11 @@ export default function ReaderScreen({
    * scroll check must not cascade-load pages while data is still
    * arriving). */
   const textExtendingRef = useRef(false);
+  /* Latest scroll check(), re-run after a downward append lands so
+   * preloading chains until the buffer is full instead of waiting
+   * for another swipe (stuck-loading guard, 2026-12-26; scroll
+   * behaviour itself is the restored pre-V6 code). */
+  const scrollCheckRef = useRef<(() => void) | null>(null);
   /* Last deliberate scroll (user) — the follow-the-word scroll
    * during a mic take must not fight one. Programmatic scrolls
    * (follow-the-word) set programmaticScrollRef instead. */
@@ -7139,94 +7125,66 @@ export default function ReaderScreen({
         textExtendingRef.current = true;
         textRangeRef.current = { start: range.start, end: target };
         setTextRange(textRangeRef.current);
+        /* Retry a failed append: the range already includes this
+         * page, so swallowing the failure left a permanent hole. */
         fetchPage(target)
+          .catch(() => new Promise((r) => setTimeout(r, 600)).then(() => fetchPage(target)))
           .catch(() => {})
           .finally(() => {
             textExtendingRef.current = false;
+            requestAnimationFrame(() => scrollCheckRef.current?.());
           });
       } else if (target === range.start - 1 && target >= 1) {
         textExtendingRef.current = true;
         pendingPrependRef.current = mainEl.scrollHeight;
+        /* Capture scrollTop at arm time (2026-11-29 WebKit
+         * follow-up): the compensation subtracts movement the
+         * browser already applied (see the compensation effect). */
+        prependScrollTopAtArmRef.current = mainEl.scrollTop;
+        /* Prepend sampler baseline (2026-11-29 first-touch fix):
+         * the sampler keeps a ≤ 1-frame-old live scrollTop while
+         * the prepend is pending, so the compensation effect can
+         * tell browser-applied movement apart from the user's own
+         * scrolling (scroll events cannot — iOS defers them during
+         * momentum). */
         prependSampledScrollTopRef.current = mainEl.scrollTop;
         prependBrowserAppliedRef.current = null;
         prependLastMoveAtRef.current = Date.now();
         startPrependSampler();
-        const thresholdPx = Math.max(1000, mainEl.clientHeight * 2);
-        const token = ++prependHoldTokenRef.current;
-        /* v6.2 wobble fix: fetch at the two-viewport preload
-         * threshold (fast bidirectional loading preserved), but
-         * INSERT only when prependInsertDecision allows — on
-         * WebKit that is once the scroll settles, so the
-         * compensation write lands in the same quiet window and
-         * the reading text never visibly shifts. The anchor and
-         * baselines are captured at insertion, not at arm. */
-        const tryInsert = () => {
-          if (token !== prependHoldTokenRef.current) return;
-          const rangeNow = textRangeRef.current;
-          if (!rangeNow || rangeNow.start - 1 !== target) {
-            clearPrependState();
-            textExtendingRef.current = false;
-            return;
-          }
-          const decision = prependInsertDecision({
-            settled: isCompensationSettled(),
-            scrollTop: mainEl.scrollTop,
-            thresholdPx,
-            syncCompensation: chromiumSyncCompensation(navigator.userAgent),
-          });
-          if (decision === 'cancel') {
-            clearPrependState();
-            textExtendingRef.current = false;
-            return;
-          }
-          if (decision === 'hold') {
-            prependHoldTimerRef.current = window.setTimeout(tryInsert, 80);
-            return;
-          }
-          pendingPrependRef.current = mainEl.scrollHeight;
-          prependScrollTopAtArmRef.current = mainEl.scrollTop;
-          prependSampledScrollTopRef.current = mainEl.scrollTop;
-          prependBrowserAppliedRef.current = null;
-          const anchorEl = topmostAyahIn(mainEl, visibleAnchors());
-          prependAnchorRef.current =
-            anchorEl && typeof anchorEl.dataset.verseKey === 'string'
-              ? {
-                  key: anchorEl.dataset.verseKey,
-                  top:
-                    anchorEl.getBoundingClientRect().top -
-                    mainEl.getBoundingClientRect().top +
-                    mainEl.scrollTop,
-                }
-              : null;
-          textRangeRef.current = { start: target, end: rangeNow.end };
-          /* Insert + compensation in ONE synchronous commit: a
-           * deferred React render can paint the inserted page
-           * before the compensation layout effect runs (measured
-           * 615.9px displacement / layout-shift on prepend, B3).
-           * flushSync forces the render and its layout effects —
-           * including the compensation scroll — before paint. */
-          flushSync(() => setTextRange(textRangeRef.current));
-          textExtendingRef.current = false;
-        };
+        /* Capture the compensation anchor (2026-11-29): the topmost
+         * ayah now, with its document offset. The compensation
+         * measures how far this element moved, so only height
+         * added above the viewport is compensated for. */
+        const anchorEl = topmostAyahIn(mainEl, visibleAnchors());
+        prependAnchorRef.current =
+          anchorEl && typeof anchorEl.dataset.verseKey === 'string'
+            ? {
+                key: anchorEl.dataset.verseKey,
+                top:
+                  anchorEl.getBoundingClientRect().top -
+                  mainEl.getBoundingClientRect().top +
+                  mainEl.scrollTop,
+              }
+            : null;
+        textRangeRef.current = { start: target, end: range.end };
+        setTextRange(textRangeRef.current);
         fetchPage(target)
-          .then(() => {
-            tryInsert();
-          })
           .catch(() => {
             /* The prepended page never arrived: release the
              * compensation baseline, or the guard above would block
              * every further extension for the rest of the session
              * (the ref is otherwise only cleared when a prepend
              * actually lands). */
-            if (token === prependHoldTokenRef.current) {
-              clearPrependState();
-              textExtendingRef.current = false;
-            }
+            clearPrependState();
+          })
+          .finally(() => {
+            textExtendingRef.current = false;
           });
       }
     };
     const check = () => {
       scheduled = false;
+      scrollCheckRef.current = check;
       const range = textRangeRef.current;
       if (!range) return;
       const topmost = topmostAyahIn(mainEl, visibleAnchors());
@@ -7274,15 +7232,17 @@ export default function ReaderScreen({
        * mount window (visible+3) is always inside the range and
        * upcoming pages render before they enter view. Still one
        * page per extend, re-checked on each range change. */
-      const upwardThreshold = Math.max(1000, mainEl.clientHeight * 2);
-      const atRangeTop = mainEl.scrollTop <= 0 && range.start > 1;
+      /* Pre-V6 scroll behaviour restored 2026-12-26 on Mehran's
+       * instruction: downward preload two viewports, upward
+       * preload only within 400px of the range top, immediate
+       * insertion on fetch. The V6 symmetric preload + held
+       * insertion caused stuck/wobbling scrolling on his phone. */
       if (
-        !atRangeTop &&
         mainEl.scrollHeight - mainEl.scrollTop - mainEl.clientHeight <
-        upwardThreshold
+        Math.max(1000, mainEl.clientHeight * 2)
       ) {
         if (!restoringRef.current) extend(range.end + 1);
-      } else if (mainEl.scrollTop < upwardThreshold) { // v6: symmetric upward preload (was 400px, caused repeated swipes); B1: exactly 0 included
+      } else if (mainEl.scrollTop > 0 && mainEl.scrollTop < 400) {
         /* No upward extend from exactly 0: a programmatic scroll
          * to the top (layout switch, jump, restore) fires check()
          * while the list is still in flux, and the prepend then
@@ -7328,20 +7288,11 @@ export default function ReaderScreen({
         const stationary =
           prevTop !== null && Math.abs(mainEl.scrollTop - prevTop) <= 4;
         const quiet = Date.now() - lastUserScrollRef.current > 500;
-        const mayPrepend = upwardPrependAllowed({
-          scrollTop: mainEl.scrollTop,
-          thresholdPx: upwardThreshold,
-          rangeStart: range.start,
-          restoring: restoringRef.current,
-          atLanding,
-          scrollingDown,
-          scrollingUp,
-          stationary,
-          quiet,
-          prevTopNull: prevTop === null,
-          gestureUpRecent: Date.now() - gestureUpAtRef.current < 1000,
-        });
-        if (mayPrepend) extend(range.start - 1);
+        const mayPrepend =
+          !scrollingDown &&
+          (scrollingUp || (stationary && quiet) || prevTop === null);
+        if (!restoringRef.current && !atLanding && mayPrepend)
+          extend(range.start - 1);
       }
       const prevCheckTop = lastCheckScrollTopRef.current;
       if (prevCheckTop !== null && Math.abs(mainEl.scrollTop - prevCheckTop) > 24) {
@@ -7428,43 +7379,7 @@ export default function ReaderScreen({
     const onPointerUp = () => {
       pointerDownRef.current = false;
     };
-    /* B1 dead-end: at scrollTop 0 an upward gesture moves nothing
-     * and fires no scroll event, so check() would never run and
-     * the previous page could never load. Stamp the gesture and
-     * run check() directly (wheel up, swipe down, scroll-up key). */
-    const scheduleCheck = () => {
-      if (scheduled) return;
-      scheduled = true;
-      rafId = requestAnimationFrame(check);
-    };
-    const onWheelUp = (e: WheelEvent) => {
-      if (e.deltaY < 0 && mainEl.scrollTop <= 0) {
-        gestureUpAtRef.current = Date.now();
-        scheduleCheck();
-      }
-    };
-    let touchStartY: number | null = null;
-    const onTouchStartY = (e: TouchEvent) => {
-      touchStartY = e.touches[0]?.clientY ?? null;
-    };
-    const onTouchMoveDown = (e: TouchEvent) => {
-      const y = e.touches[0]?.clientY;
-      if (y !== undefined && touchStartY !== null && y - touchStartY > 12 && mainEl.scrollTop <= 0) {
-        gestureUpAtRef.current = Date.now();
-        scheduleCheck();
-      }
-    };
-    const onKeyUp = (e: KeyboardEvent) => {
-      if (['ArrowUp', 'PageUp', 'Home'].includes(e.key) && mainEl.scrollTop <= 0) {
-        gestureUpAtRef.current = Date.now();
-        scheduleCheck();
-      }
-    };
     mainEl.addEventListener('scroll', onScroll, { passive: true });
-    mainEl.addEventListener('wheel', onWheelUp, { passive: true });
-    mainEl.addEventListener('touchstart', onTouchStartY, { passive: true });
-    mainEl.addEventListener('touchmove', onTouchMoveDown, { passive: true });
-    document.addEventListener('keydown', onKeyUp);
     mainEl.addEventListener('wheel', markUserScroll, { passive: true });
     mainEl.addEventListener('touchstart', onTouchStart, { passive: true });
     mainEl.addEventListener('touchmove', markUserScroll, { passive: true });
@@ -7478,10 +7393,6 @@ export default function ReaderScreen({
     return () => {
       observer?.disconnect();
       mainEl.removeEventListener('scroll', onScroll);
-      mainEl.removeEventListener('wheel', onWheelUp);
-      mainEl.removeEventListener('touchstart', onTouchStartY);
-      mainEl.removeEventListener('touchmove', onTouchMoveDown);
-      document.removeEventListener('keydown', onKeyUp);
       mainEl.removeEventListener('wheel', markUserScroll);
       mainEl.removeEventListener('touchstart', onTouchStart);
       mainEl.removeEventListener('touchmove', markUserScroll);
@@ -7612,25 +7523,6 @@ export default function ReaderScreen({
      * appending below) re-runs this effect with the same delta —
      * the watcher already owns the write, so do not re-arm it. */
     if (pendingCompensationRef.current) return;
-    // Chromium applies scrollTo synchronously in a layout effect. Waiting
-    // for touchend here lets an entire newly prepended page flash into
-    // view. Read back now so normal finger movement in the next frame
-    // cannot be mistaken for a failed write and apply the delta twice.
-    // Keep the deferred path on WebKit, which can drop mid-touch writes.
-    if (chromiumSyncCompensation(navigator.userAgent)) {
-      const start = mainEl.scrollTop;
-      const goal = Math.min(start + delta, mainEl.scrollHeight - mainEl.clientHeight);
-      mainEl.scrollTo({ top: goal, behavior: 'instant' });
-      const actual = mainEl.scrollTop;
-      const remaining = goal - actual;
-      if (remaining <= 1) {
-        clearPrependState();
-        return;
-      }
-      pendingCompensationRef.current = { delta: remaining, waitsLeft: 30, writesLeft: 3 };
-      scheduleCompensationAttempt();
-      return;
-    }
     pendingCompensationRef.current = { delta, waitsLeft: 30, writesLeft: 3 };
     if (isCompensationSettled()) attemptCompensationWrite();
     else scheduleCompensationAttempt();

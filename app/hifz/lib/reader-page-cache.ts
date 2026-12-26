@@ -137,6 +137,19 @@ async function constructOfflinePage(
  *  ask for the same page in the same tick). */
 const local147 = new Map<string, ReaderPageData>();
 const inFlight = new Map<string, Promise<ReaderPageData>>();
+/** fetch with a hard timeout: a hung connection must never wedge
+ *  the reader's one-at-a-time range extension forever (the
+ *  in-flight coalescing map would otherwise hand every later
+ *  caller the same never-settling promise). */
+async function fetchWithTimeout(url: string, ms: number): Promise<Response> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  try {
+    return await fetch(url, { signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export function fetchReaderPageCached(
   page: number,
@@ -164,23 +177,26 @@ async function fetchReaderPageUncoalesced(
     if (local) {local147.set(url,local);if(local147.size>4)local147.delete(local147.keys().next().value!);return local;}
   }
   const cache = await openPageCache();
-  // v6: cache-first for validated hits (Quran page data is immutable);
-  // background revalidate refreshes corrections without blocking scroll.
-  if (cache) {
-    const hit = await cachedPage(cache, page, edition);
-    if (hit) {
-      void fetch(url).then(async (res) => {
-        if (!res.ok) return;
-        const data = (await res.json()) as ReaderPageData;
-        if (validateReaderPage(data, page).ok) {
-          await cache.put(url, new Response(JSON.stringify(data), { headers: { 'content-type': 'application/json' } })).catch(() => {});
-        }
-      }).catch(() => {});
-      return hit;
-    }
-  }
+  /* Pre-V6 loading restored 2026-12-26: network-first, cached
+   * copy only as offline/failure fallback. The V6 cache-first +
+   * background-revalidate change is removed; only a bounded
+   * timeout + one retry remain so a hung connection cannot wedge
+   * page loading forever. */
   try {
-    const res = await fetch(url);
+    /* Bounded wait + one retry (2026-12-26): a hung or dropped
+     * connection previously left this promise unsettled forever,
+     * wedging the reader's one-at-a-time extension — pages simply
+     * stopped loading in both directions until reload. */
+    let res: Response;
+    try {
+      res = await fetchWithTimeout(url, 12000);
+      if (res.status >= 500) throw new Error(`reader page ${page}: ${res.status}`);
+    } catch (firstErr) {
+      await new Promise((r) => setTimeout(r, 500));
+      res = await fetchWithTimeout(url, 12000).catch(() => {
+        throw firstErr;
+      });
+    }
     if (!res.ok) throw new Error(`reader page ${page}: ${res.status}`);
     const data = (await res.json()) as ReaderPageData;
     // v1.24 gated integrity: a structurally invalid payload is
@@ -202,7 +218,7 @@ async function fetchReaderPageUncoalesced(
     }
     if (cache) {
       try {
-        void cache.put(
+        await cache.put(
           url,
           new Response(JSON.stringify(trimReaderPageData(data)), {
             headers: { 'Content-Type': 'application/json' },
