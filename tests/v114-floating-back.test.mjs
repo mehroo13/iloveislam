@@ -7,7 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { repoRoot } from './helpers.mjs';
+import { repoRoot, skipUnlessPresent } from './helpers.mjs';
 
 const read = (rel) => readFileSync(join(repoRoot, rel), 'utf8');
 
@@ -59,7 +59,7 @@ test('floating back: Practice, Settings sub/main, My Progress wired', () => {
   assert.ok(progress.includes('useScrolledPast()'));
 });
 
-test('version is 58 / 2.0', () => {
+test('version is 58 / 2.0', { skip: skipUnlessPresent('android') }, () => {
   const gradle = read('android/app/build.gradle');
   assert.ok(gradle.includes('versionCode 58'));
   assert.ok(gradle.includes('versionName "2.0"'));

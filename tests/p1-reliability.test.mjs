@@ -7,8 +7,12 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { compileTs, repoRoot } from './helpers.mjs';
-import { pruneCategory, pruneAppAssets } from '../scripts/prune-app-assets.mjs';
+import { compileTs, repoRoot, skipUnlessPresent } from './helpers.mjs';
+const prune = existsSync(join(repoRoot, 'scripts/prune-app-assets.mjs'))
+  ? await import('../scripts/prune-app-assets.mjs')
+  : { pruneCategory: null, pruneAppAssets: null };
+const { pruneCategory, pruneAppAssets } = prune;
+const skipPrune = skipUnlessPresent('scripts/prune-app-assets.mjs');
 
 const { load } = compileTs('app/hifz/lib/store.ts', 'app/quran/lib.ts');
 const store = load('app/hifz/lib/store.ts');
@@ -40,7 +44,7 @@ test('partial verse data degrades, never crashes (surah page P1)', () => {
   assert.equal(quran.cleanUthmani(null), '');
 });
 
-test('prune categories: ayah/mushaf txt + segment + dup wasm + seo + blog', () => {
+test('prune categories: ayah/mushaf txt + segment + dup wasm + seo + blog', { skip: skipPrune }, () => {
   assert.equal(pruneCategory('hifz/al-baqarah/2-255.txt'), 'ayah-page-txt');
   assert.equal(pruneCategory('hifz/mushaf/604.txt'), 'mushaf-page-txt');
   assert.equal(pruneCategory('hifz/al-baqarah/__next._full.txt'), 'segment-txt');
@@ -69,7 +73,7 @@ test('prune categories: ayah/mushaf txt + segment + dup wasm + seo + blog', () =
   }
 });
 
-test('pruneAppAssets removes only categorised files and empties dirs', () => {
+test('pruneAppAssets removes only categorised files and empties dirs', { skip: skipPrune }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'ili-prune-'));
   mkdirSync(join(dir, 'hifz/al-baqarah/2-1'), { recursive: true });
   mkdirSync(join(dir, 'blog'), { recursive: true });

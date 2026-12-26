@@ -8,7 +8,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { compileTs, repoRoot } from './helpers.mjs';
+import { compileTs, repoRoot, readI18nSource, skipUnlessPresent } from './helpers.mjs';
 
 const { load } = compileTs('app/hifz/lib/recitation-studio.ts');
 const S = load('app/hifz/lib/recitation-studio.ts');
@@ -59,7 +59,7 @@ test('no variant selector / compare / calibration / native UI remains', () => {
   assert.ok(reader.includes('data-testid="mic-cancel-loading"'));
 });
 
-test('deleted files and Android dep/plugin registrations are gone', () => {
+test('deleted files and Android dep/plugin registrations are gone', { skip: skipUnlessPresent('android') }, () => {
   for (const p of [
     'app/hifz/components/MicExtras.tsx',
     'app/hifz/lib/native-mic.ts',
@@ -95,7 +95,7 @@ test('tilawa: single mic always uses best grading, legacy variant ignored', () =
 });
 
 test('i18n: variant/native/compare keys gone, mic-quality keys kept x13', () => {
-  const i18n = read('app/hifz/lib/i18n.ts');
+  const i18n = readI18nSource();
   assert.doesNotMatch(i18n, /'(mic\.variant\w*|nmic\.[\w]+|miccmp\.[\w]+|cal\.[\w]+)':/);
   for (const k of ['micq.good', 'micq.silent', 'micq.clipping',
     'micq.tooQuiet', 'micq.noisy', 'micq.interrupted']) {

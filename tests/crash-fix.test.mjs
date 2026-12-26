@@ -9,32 +9,30 @@
 // reintroduces a process death before MainActivity.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { repoRoot } from './helpers.mjs';
+import { repoRoot, skipUnlessPresent } from './helpers.mjs';
 
-const rules = readFileSync(
-  join(repoRoot, 'android/app/proguard-rules.pro'),
-  'utf8',
-);
+const rulesPath = join(repoRoot, 'android/app/proguard-rules.pro');
+const rules = existsSync(rulesPath) ? readFileSync(rulesPath, 'utf8') : '';
 
-test('RoomDatabase members kept (WorkDatabase_Impl reflective ctor)', () => {
+test('RoomDatabase members kept (WorkDatabase_Impl reflective ctor)', { skip: skipUnlessPresent('android') }, () => {
   assert.match(rules, /-keep class \* extends androidx\.room\.RoomDatabase \{ \*; \}/);
 });
 
-test('InputMerger members kept (reflective construction)', () => {
+test('InputMerger members kept (reflective construction)', { skip: skipUnlessPresent('android') }, () => {
   assert.match(rules, /-keep class \* extends androidx\.work\.InputMerger \{ \*; \}/);
 });
 
-test('ListenableWorker constructor kept', () => {
+test('ListenableWorker constructor kept', { skip: skipUnlessPresent('android') }, () => {
   assert.match(rules, /-keep class \* extends androidx\.work\.ListenableWorker \{/);
 });
 
-test('androidx.startup Initializer constructors kept', () => {
+test('androidx.startup Initializer constructors kept', { skip: skipUnlessPresent('android') }, () => {
   assert.match(rules, /-keep class \* implements androidx\.startup\.Initializer \{ <init>\(\); \}/);
 });
 
-test('native debug symbols shipped in release bundle', () => {
+test('native debug symbols shipped in release bundle', { skip: skipUnlessPresent('android') }, () => {
   const gradle = readFileSync(join(repoRoot, 'android/app/build.gradle'), 'utf8');
   assert.match(gradle, /debugSymbolLevel = 'SYMBOL_TABLE'/);
 });

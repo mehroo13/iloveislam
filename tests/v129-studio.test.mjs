@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { compileTs, repoRoot } from './helpers.mjs';
+import { compileTs, repoRoot, readI18nSource } from './helpers.mjs';
 
 const compiled = compileTs('app/hifz/lib/recitation-studio.ts');
 const S = compiled.load('app/hifz/lib/recitation-studio.ts');
@@ -145,6 +145,6 @@ test('source guards: no worker chunk hack, 30min cap, batching, studio wired', (
   assert.ok(tilawa.includes("coachMode === 'pronunciation'"));
   const studio = readFileSync(join(repoRoot, 'app/hifz/components/RecitationStudio.tsx'), 'utf8');
   assert.ok(studio.includes('studio.coach'));
-  const i18n = readFileSync(join(repoRoot, 'app/hifz/lib/i18n.ts'), 'utf8');
+  const i18n = readI18nSource();
   assert.equal((i18n.match(/'studio\.coach':/g) ?? []).length, 13);
 });

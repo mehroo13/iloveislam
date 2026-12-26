@@ -4989,7 +4989,13 @@ export function createSession(tilawa: Tilawa, opts: StartSessionOptions): Recita
         // the continuing take now. Detach the mic handle so a later
         // stop()/dispose() on this segment cannot close the context
         // out from under the new segment.
-        if(continuous)await continuous.detach();
+        // Identity detach (V6.1): the restart already attached the
+        // new segment to the same pipe; detaching THIS segment's
+        // mic handle must not clear the new segment's sink.
+        if(continuous){
+          const own=(mic as unknown as {detach?:()=>Promise<void>}|null)?.detach;
+          if(own)await own.call(mic);else await continuous.detach();
+        }
         mic = null;
         // session.end() drains the listener and decides open
         // mistakes; pushes after it reject (SessionEndedError).
@@ -5497,8 +5503,18 @@ export function mergeSessionResults(segments: SessionResult[]): SessionResult {
     firstLock: first.firstLock ?? last.firstLock,
     latency: first.latency ?? last.latency,
     reanalysis: mergedReanalysis,
-    coachMode: last.coachMode,
-    followOnly: segments.every((s) => s.followOnly),
+    // Mode toggled mid-take (V6.1): segments can carry different
+    // modes (the reader re-reads prefs per segment). Conservative
+    // merge — pronunciation notes must never be hidden behind a
+    // later memory segment (the review sheet gates on coachMode),
+    // and ANY follow segment makes the take followOnly (its
+    // mistakes were dropped, so it must not count as mastery).
+    coachMode: segments.some((s) => s.coachMode === 'pronunciation')
+      ? 'pronunciation'
+      : segments.some((s) => s.coachMode === 'follow')
+        ? 'follow'
+        : last.coachMode,
+    followOnly: segments.some((s) => s.followOnly),
     pronunciationNotes: segments.flatMap((s) => s.pronunciationNotes ?? []),
     lagMs: segments.flatMap((s) => s.lagMs ?? []),
     repeats: segments.reduce((n, s) => n + (s.repeats ?? 0), 0),

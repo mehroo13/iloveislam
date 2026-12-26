@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { compileTs, repoRoot } from './helpers.mjs';
+import { compileTs, repoRoot, readI18nSource } from './helpers.mjs';
 
 const read = (p) => readFileSync(join(repoRoot, p), 'utf8');
 
@@ -143,7 +143,7 @@ test('A9 leaderboard Retry + A10 history batching', () => {
 });
 
 test('REJECT items stay rejected: no polish/deep dictionaries, no continue card dup', () => {
-  const i18n = read('app/hifz/lib/i18n.ts');
+  const i18n = readI18nSource();
   assert.ok(!i18n.includes('UI_POLISH') && !i18n.includes('UI_DEEP'));
   assert.ok(!read('app/hifz/components/ReaderDashboard.tsx').includes('readReaderSavedPos()'));
 });

@@ -6,6 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { readI18nSource } from './helpers.mjs';
 
 const read = (p) => readFileSync(p, 'utf8');
 
@@ -19,7 +20,7 @@ test('auth callback rejects backslash open-redirect forms', () => {
 
 test('leaderboard retry button uses an existing i18n key', () => {
   const src = read('app/hifz/components/ChallengesClient.tsx');
-  const i18n = read('app/hifz/lib/i18n.ts');
+  const i18n = readI18nSource();
   assert.ok(!src.includes("t('dash.retry')"), 'dash.retry is not a dictionary key');
   assert.ok(src.includes("t('common.retry')"));
   assert.equal((i18n.match(/'common\.retry':/g) || []).length, 13, 'common.retry in all 13 locales');

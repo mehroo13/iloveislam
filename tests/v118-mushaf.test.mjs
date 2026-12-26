@@ -8,7 +8,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { compileTs, repoRoot } from './helpers.mjs';
+import { compileTs, repoRoot, skipUnlessPresent } from './helpers.mjs';
 
 const { load } = compileTs(
   'app/hifz/lib/qpc-glyphs.ts',
@@ -467,7 +467,7 @@ test('packs screen: download-over radio, prompt, all editions, plain copy', () =
     'pack total includes page data');
 });
 
-test('native metered plugin + explicit manifest permission + version 1.18/20', () => {
+test('native metered plugin + explicit manifest permission + version 1.18/20', { skip: skipUnlessPresent('android') }, () => {
   const plugin = read('android/app/src/main/java/life/iloveislam/app/NetworkMeteringPlugin.java');
   assert.ok(plugin.includes('NET_CAPABILITY_NOT_METERED'));
   assert.ok(plugin.includes('isActiveNetworkMetered'));

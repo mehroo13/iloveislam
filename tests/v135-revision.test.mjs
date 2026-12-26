@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { compileTs, repoRoot } from './helpers.mjs';
+import { compileTs, repoRoot, readI18nSource } from './helpers.mjs';
 
 const c = compileTs('app/hifz/lib/fsrs.ts');
 const F = c.load('app/hifz/lib/fsrs.ts');
@@ -62,7 +62,7 @@ test('studio: no Correct xN, pluralised counters, header, showing', () => {
 });
 
 test('plural keys exist x13 with ar/ru few/many forms', () => {
-  const i18n = read('app/hifz/lib/i18n.ts');
+  const i18n = readI18nSource();
   for (const base of ['learn.reviewedCount', 'learn.lapsesCount', 'learn.cleanStreak']) {
     for (const suffix of ['one', 'other', 'few', 'many']) {
       assert.equal(

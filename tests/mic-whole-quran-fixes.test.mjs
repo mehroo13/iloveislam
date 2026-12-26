@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
-import { repoRoot } from './helpers.mjs';
+import { repoRoot, skipUnlessPresent } from './helpers.mjs';
 
 // Compile the real adapter (tilawa.ts has a type-only
 // @tilawa/core/web import tsc cannot resolve under Node; JS still
@@ -270,7 +270,7 @@ test('P4 head-cert v2: every gate required, credit bounded to head ayah', () => 
 });
 
 /* Wiring: tilawa + harness carry the gates (no UI/settings touched) */
-test('wiring: pending gate, span-live, provisional, v2, harness detail+controls', () => {
+test('wiring: pending gate, span-live, provisional, v2, harness detail+controls', { skip: skipUnlessPresent('tools/mic-whole-quran.mjs') }, () => {
   const tilawa = readFileSync(join(repoRoot, 'app/hifz/lib/tilawa.ts'), 'utf8');
   const harness = readFileSync(join(repoRoot, 'tools/mic-whole-quran.mjs'), 'utf8');
   for (const needle of [

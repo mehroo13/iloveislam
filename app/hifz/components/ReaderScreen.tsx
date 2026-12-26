@@ -145,7 +145,7 @@ import TafsirCompare from './TafsirCompare';
    local copy). Importing it from AyahClient pulled that whole
    652-line component into the home bundle for one string (v1.12). */
 const TAFSIR_KEY = 'ili_hifz_tafsir_v1';
-import { isFullModelCached, readEngineTierChoice } from '../lib/engine-tier';
+import { isFullModelCached, isModelCached, readEngineTierChoice } from '../lib/engine-tier';
 import { pageFocus148 } from '../lib/focus148';
 import { idleWarmDecision, scheduleIdleWarm } from '../lib/engine-idle-warm';
 import {
@@ -3794,9 +3794,13 @@ export default function ReaderScreen({
           const inApp =
             typeof (window as unknown as { Capacitor?: unknown }).Capacitor !== 'undefined' ||
             window.location.origin === 'https://localhost';
+          // V6.1: website model downloads only on a mic request —
+          // idle warm loads from cache (or bundled app assets) only.
+          const modelCached = inApp ? false : await isModelCached();
           const decision = idleWarmDecision({
             tier,
             fullModelCached: tier === 'full' ? await isFullModelCached() : false,
+            modelCached,
             assetsLocal: inApp,
             saveData: Boolean(
               (navigator as { connection?: { saveData?: boolean } }).connection?.saveData,

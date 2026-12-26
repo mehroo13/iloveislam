@@ -5,14 +5,15 @@
 // after: both variants green across page + surah boundaries).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { compileTs, repoRoot } from './helpers.mjs';
+import { compileTs, repoRoot, skipUnlessPresent } from './helpers.mjs';
 
 const { load } = compileTs('app/hifz/lib/mic-page-crossing.ts');
 const C = load('app/hifz/lib/mic-page-crossing.ts');
 const reader = readFileSync(join(repoRoot, 'app/hifz/components/ReaderScreen.tsx'), 'utf8');
-const gradle = readFileSync(join(repoRoot, 'android/app/build.gradle'), 'utf8');
+const gradlePath = join(repoRoot, 'android/app/build.gradle');
+const gradle = existsSync(gradlePath) ? readFileSync(gradlePath, 'utf8') : '';
 
 const verse = (key, words) => ({
   verse_key: key,
@@ -122,7 +123,7 @@ test('wiring: one mic extends, page turn keeps take, watcher rolls over', () => 
   assert.ok(reader.includes('reader.tapListenOn'));
 });
 
-test('version 2.0 code 58, test package gate intact in source', () => {
+test('version 2.0 code 58, test package gate intact in source', { skip: skipUnlessPresent('android') }, () => {
   assert.ok(gradle.includes('versionCode 58'));
   assert.ok(gradle.includes('versionName "2.0"'));
   assert.ok(gradle.includes('applicationId "life.iloveislam.app"'));

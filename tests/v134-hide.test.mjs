@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { repoRoot } from './helpers.mjs';
+import { repoRoot, readI18nSource } from './helpers.mjs';
 
 const read = (p) => readFileSync(join(repoRoot, p), 'utf8');
 const page = read('app/hifz/components/MushafFixedPage.tsx');
@@ -37,7 +37,7 @@ test('reveal-as-recite and hide options unchanged', () => {
 });
 
 test('tap-reveal hint labelled in all 13 languages', () => {
-  const i18n = read('app/hifz/lib/i18n.ts');
+  const i18n = readI18nSource();
   assert.equal((i18n.match(/'studio\.tapRevealAyah':/g) ?? []).length, 13);
   assert.match(read('app/hifz/components/RecitationStudio.tsx'), /t\('studio\.tapRevealAyah'\)/);
 });

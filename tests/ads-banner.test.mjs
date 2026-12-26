@@ -17,7 +17,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { compileTs, repoRoot } from './helpers.mjs';
+import { compileTs, repoRoot, skipUnlessPresent } from './helpers.mjs';
 
 const { load } = compileTs('app/hifz/lib/ads-config.ts');
 const {
@@ -126,7 +126,7 @@ test('guard: banner-only — no interstitial/rewarded/app-open APIs', () => {
   }
 });
 
-test('guard: manifest App ID meta-data + mic permissions intact', () => {
+test('guard: manifest App ID meta-data + mic permissions intact', { skip: skipUnlessPresent('android') }, () => {
   const manifest = readFileSync(
     join(repoRoot, 'android/app/src/main/AndroidManifest.xml'), 'utf8',
   );

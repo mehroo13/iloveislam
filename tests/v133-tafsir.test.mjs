@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { compileTs, repoRoot } from './helpers.mjs';
+import { compileTs, repoRoot, readI18nSource } from './helpers.mjs';
 
 const read = (p) => readFileSync(join(repoRoot, p), 'utf8');
 const tick = () => new Promise((r) => setImmediate(r));
@@ -22,7 +22,7 @@ test('aria: reader.tafsirFor interpolates {key} everywhere, never {ref}', () => 
     }
   }
   // All 13 locales carry exactly {key} for this label.
-  const i18n = read('app/hifz/lib/i18n.ts');
+  const i18n = readI18nSource();
   const labels = [...i18n.matchAll(/'reader\.tafsirFor': '([^']*)'/g)].map((m) => m[1]);
   assert.equal(labels.length, 13);
   for (const label of labels) {

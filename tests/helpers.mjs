@@ -5,7 +5,7 @@
 // tools/test-kashida.mjs) into a temp dir and requires the result.
 // Nothing here touches the DOM, the network, or a device.
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -29,7 +29,7 @@ export function compileTs(...relPaths) {
       '--rootDir', repoRoot,
       '--module', 'commonjs',
       '--target', 'es2020',
-      '--lib', 'es2020,dom',
+      '--lib', 'esnext,dom,dom.iterable',
       '--esModuleInterop',
       '--allowJs',
       '--types', 'next,node',
@@ -52,4 +52,32 @@ export function compileTs(...relPaths) {
       rmSync(outDir, { recursive: true, force: true });
     },
   };
+}
+
+/**
+ * Full i18n source: English inline in lib/i18n.ts plus the 12 lazily
+ * loaded dictionaries in lib/i18n-dicts/ (V6.1 split). Tests that
+ * count a key across all 13 locales read this, not i18n.ts alone.
+ */
+export function readI18nSource() {
+  const parts = [readFileSync(join(repoRoot, 'app/hifz/lib/i18n.ts'), 'utf8')];
+  const dir = join(repoRoot, 'app/hifz/lib/i18n-dicts');
+  for (const f of readdirSync(dir).sort()) {
+    if (f.endsWith('.ts')) parts.push(readFileSync(join(dir, f), 'utf8'));
+  }
+  return parts.join('\n');
+}
+
+/**
+ * Skip reason for tests that guard files outside the website repo
+ * (the android/ tree, AAB/prune scripts, mic harness, AI docs live
+ * in the app checkout). Returns false when the path exists, so the
+ * test runs normally there; in this website-only checkout it is
+ * reported as skipped with the reason, never silently dropped.
+ * Usage: test('name', { skip: skipUnlessPresent('android') }, fn)
+ */
+export function skipUnlessPresent(relPath) {
+  return existsSync(join(repoRoot, relPath))
+    ? false
+    : `${relPath} not present in this website-only checkout (guarded in the app repo)`;
 }

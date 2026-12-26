@@ -8,7 +8,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { compileTs, repoRoot } from './helpers.mjs';
+import { compileTs, repoRoot, readI18nSource } from './helpers.mjs';
 
 const compiled = compileTs(
   'app/hifz/lib/search-jump.ts',
@@ -197,7 +197,7 @@ test('index is fast: 2000 mixed parses, no pathological scan', () => {
 
 test('wiring: offline note in all 13 languages, no new dependency, local page jump', () => {
   const read = (p) => readFileSync(join(repoRoot, p), 'utf8');
-  const i18n = read('app/hifz/lib/i18n.ts');
+  const i18n = readI18nSource();
   assert.equal((i18n.match(/'search\.offlineWords':/g) ?? []).length, 13);
   const ui = read('app/hifz/components/UnifiedSearch.tsx');
   assert.match(ui, /t\('search\.offlineWords'\)/);

@@ -30,7 +30,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { compileTs, repoRoot } from './helpers.mjs';
+import { compileTs, repoRoot, readI18nSource } from './helpers.mjs';
 
 const pkg = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8'));
 const src = readFileSync(join(repoRoot, 'app/hifz/lib/tilawa.ts'), 'utf8');
@@ -148,7 +148,7 @@ test('Settings offers single v6 model download, no tier picker', () => {
 });
 
 test('model-choice copy exists and stale 68 MB-default copy is gone', () => {
-  const i18n = read('app/hifz/lib/i18n.ts');
+  const i18n = readI18nSource();
   // all 13 locales translated (v1.24).
   for (const key of ['set.modelLite', 'set.modelFull', 'set.modelFullFailed']) {
     assert.equal(i18n.split(`'${key}':`).length - 1, 13, `${key} in 13 locales`);

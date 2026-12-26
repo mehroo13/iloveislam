@@ -40,6 +40,11 @@ export interface IdleWarmDecisionInput {
   tier: 'lite' | 'full';
   /** Full model already in the Cache API (only relevant for full). */
   fullModelCached: boolean;
+  /** Whole v6 asset set (model+verifier+reference) already cached.
+   * V6.1: on the website the model downloads ONLY on a mic request
+   * (41.7 MB first mic download) — an idle warm may load it from
+   * cache, never fetch it. In-app bundled assets need no cache. */
+  modelCached?: boolean;
   /** Asset base is the bundled in-app copy (no network cost). */
   assetsLocal: boolean;
   saveData: boolean;
@@ -49,7 +54,7 @@ export interface IdleWarmDecisionInput {
 
 export type IdleWarmDecision =
   | { warm: true }
-  | { warm: false; reason: 'unsupported' | 'already' | 'full-not-cached' | 'save-data' };
+  | { warm: false; reason: 'unsupported' | 'already' | 'full-not-cached' | 'save-data' | 'model-not-cached' };
 
 export function idleWarmDecision(input: IdleWarmDecisionInput): IdleWarmDecision {
   if (!input.supported) return { warm: false, reason: 'unsupported' };
@@ -58,6 +63,12 @@ export function idleWarmDecision(input: IdleWarmDecisionInput): IdleWarmDecision
     return { warm: false, reason: 'full-not-cached' };
   }
   if (input.saveData && !input.assetsLocal) return { warm: false, reason: 'save-data' };
+  // V6.1 website rule: no model download before a mic request.
+  // Remote assets warm only when the full set is already cached
+  // (zero network); bundled in-app assets always may warm.
+  if (!input.assetsLocal && !input.modelCached && !input.fullModelCached) {
+    return { warm: false, reason: 'model-not-cached' };
+  }
   return { warm: true };
 }
 

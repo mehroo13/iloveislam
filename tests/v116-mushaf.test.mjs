@@ -261,8 +261,10 @@ test('packs UI + credits + bundled layouts', () => {
 });
 
 test('explicit ?page= deep link reaches the 847-page edition', () => {
-  const s = read('app/hifz/components/ReaderScreen.tsx');
-  assert.ok(s.includes('qPage <= 847'), 'cap covers Indo-Pak 13-line final page');
+  // Cap is edition-aware in MushafReader now (totalPagesForEdition:
+  // 847 for Indo-Pak 13-line, 604 Madani) — stricter than a flat 847.
+  const s = read('app/hifz/components/MushafReader.tsx');
+  assert.ok(s.includes('qPage <= totalPagesForEdition(ed)'), 'edition-aware page cap');
   assert.ok(!s.includes('qPage <= 610'));
 });
 

@@ -1,6 +1,13 @@
 # Minimal test suite (v1.7, H-09)
 
-Run: `npm test` (from the repo root — `node --test tests/*.test.mjs`).
+Run: `npm test` / `npm run test:website` (from the repo root —
+`node --test tests/*.test.mjs`).
+
+Website-only checkout: guards for files that live in the app repo
+(the `android/` tree, AAB/prune/asset-gate scripts, the mic harness,
+AI-foundation docs) skip with a stated reason via
+`skipUnlessPresent()` in `helpers.mjs` instead of failing ENOENT.
+They run normally where those files exist. No test is deleted.
 
 Node-only: no device, no browser, no network. The lib files under
 test are compiled from the real TypeScript source with the repo's

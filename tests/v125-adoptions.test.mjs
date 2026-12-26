@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { compileTs, repoRoot } from './helpers.mjs';
+import { compileTs, repoRoot, readI18nSource } from './helpers.mjs';
 
 const read = (p) => readFileSync(join(repoRoot, p), 'utf8');
 
@@ -173,7 +173,7 @@ test('dashboard Al-Fatihah challenge is 7 ayahs, derived from canonical count', 
   const s = read('app/hifz/components/ReaderDashboard.tsx');
   assert.ok(!s.includes('targetAyahs: 10'), 'no 10-ayah Fatihah target');
   assert.ok(s.includes('ALL_SURAHS[0].ayahCount'));
-  const i18n = read('app/hifz/lib/i18n.ts');
+  const i18n = readI18nSource();
   for (const line of i18n.split('\n').filter((l) => l.includes('dash.createGroupNote'))) {
     assert.ok(!line.includes('10'), line);
   }

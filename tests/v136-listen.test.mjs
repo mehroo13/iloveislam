@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { repoRoot } from './helpers.mjs';
+import { repoRoot, readI18nSource } from './helpers.mjs';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -59,7 +59,7 @@ test('reader: no tap-to-recite anywhere; tap handlers never start mic', () => {
 });
 
 test('i18n: tapListen keys x13, tapRecite keys gone', () => {
-  const i18n = read('app/hifz/lib/i18n.ts');
+  const i18n = readI18nSource();
   for (const k of ['reader.tapListen', 'reader.tapListenOn', 'reader.tapListenOff', 'reader.tapListenHint']) {
     assert.equal((i18n.match(new RegExp(`'${k.replace('.', '\\.')}':`, 'g')) ?? []).length, 13, k);
   }

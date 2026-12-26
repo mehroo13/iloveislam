@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { compileTs, repoRoot } from './helpers.mjs';
+import { compileTs, repoRoot, readI18nSource } from './helpers.mjs';
 
 const c = compileTs(
   'next-env.d.ts',
@@ -116,7 +116,7 @@ test('restore replace: absent keys cleared, empty backup clears all', () => {
 });
 
 test('backup copy keys exist x13 (confirm, password warning, errors)', () => {
-  const i18n = read('app/hifz/lib/i18n.ts');
+  const i18n = readI18nSource();
   for (const k of [
     'backup.replaceConfirm', 'backup.passwordWarning', 'backup.errTooLarge',
     'backup.errMalformed', 'backup.errWrongPassword', 'backup.errNotBackup',

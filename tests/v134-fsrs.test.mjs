@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { compileTs, repoRoot } from './helpers.mjs';
+import { compileTs, repoRoot, readI18nSource } from './helpers.mjs';
 
 const c = compileTs('app/hifz/lib/fsrs.ts');
 const F = c.load('app/hifz/lib/fsrs.ts');
@@ -194,7 +194,7 @@ test('surfaces: settings section, dashboard entry, rating UI, backup keys', () =
 });
 
 test('all learn strings in 13 languages; mic paths untouched by fsrs', () => {
-  const i18n = read('app/hifz/lib/i18n.ts');
+  const i18n = readI18nSource();
   for (const k of ['learn.title', 'learn.personalisation', 'learn.schedulerFsrs',
     'learn.schedulerLegacy', 'learn.reminders', 'learn.quietHours',
     'learn.continueRevision', 'learn.rateAgain', 'learn.rateEasy', 'learn.undo',

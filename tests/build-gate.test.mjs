@@ -22,8 +22,15 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, openSync, closeSync, ftruncateSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { repoRoot } from './helpers.mjs';
-import { checkAabSize, AAB_SIZE_LIMIT_BYTES } from '../scripts/check-aab-size.mjs';
+import { repoRoot, skipUnlessPresent } from './helpers.mjs';
+// AAB/prune/asset-gate scripts live in the app checkout; in this
+// website-only repo their tests skip with a stated reason.
+const aabGate = existsSync(join(repoRoot, 'scripts/check-aab-size.mjs'))
+  ? await import('../scripts/check-aab-size.mjs')
+  : { checkAabSize: null, AAB_SIZE_LIMIT_BYTES: null };
+const { checkAabSize, AAB_SIZE_LIMIT_BYTES } = aabGate;
+const skipAab = skipUnlessPresent('scripts/check-aab-size.mjs');
+const skipAssetGate = skipUnlessPresent('scripts/check-tilawa-assets.mjs');
 
 const node = process.execPath;
 
@@ -39,11 +46,11 @@ function sparseFile(dir, name, size) {
   return path;
 }
 
-test('AAB size guard: limit constant is 149 MB (v1.9 AdMob raise)', () => {
+test('AAB size guard: limit constant is 149 MB (v1.9 AdMob raise)', { skip: skipAab }, () => {
   assert.equal(AAB_SIZE_LIMIT_BYTES, 149_000_000);
 });
 
-test('AAB size guard: under / at / over the limit, and missing file', () => {
+test('AAB size guard: under / at / over the limit, and missing file', { skip: skipAab }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'ili-aab-'));
   try {
     const under = sparseFile(dir, 'under.aab', 141_057_314);
@@ -68,7 +75,7 @@ test('AAB size guard: under / at / over the limit, and missing file', () => {
   }
 });
 
-test('AAB size guard CLI: exit codes 0 / 1', () => {
+test('AAB size guard CLI: exit codes 0 / 1', { skip: skipAab }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'ili-aab-cli-'));
   try {
     const under = sparseFile(dir, 'under.aab', 100_000_000);
@@ -86,7 +93,7 @@ test('AAB size guard CLI: exit codes 0 / 1', () => {
   }
 });
 
-test('AAB size guard passes on the real built AAB', (t) => {
+test('AAB size guard passes on the real built AAB', { skip: skipAab }, (t) => {
   const aab = join(repoRoot, 'android/app/build/outputs/bundle/release/app-release.aab');
   if (!existsSync(aab)) {
     t.skip('no built AAB in this checkout');
@@ -101,7 +108,7 @@ test('AAB size guard passes on the real built AAB', (t) => {
   assert.ok(r.size > 0 && r.size <= AAB_SIZE_LIMIT_BYTES, `AAB size ${r.size}`);
 });
 
-test('B-1 asset gate (pre-build) passes on this repo', () => {
+test('B-1 asset gate (pre-build) passes on this repo', { skip: skipAssetGate }, () => {
   const r = spawnSync(node, [join(repoRoot, 'scripts/check-tilawa-assets.mjs')], { encoding: 'utf8' });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /GATE PASS/);
@@ -124,7 +131,7 @@ function outHasPolicyLiterals() {
   return haystack.includes('https://localhost') && haystack.includes('tilawa/v2');
 }
 
-test('B-1 asset gate (--out) verdict matches the actual built output', () => {
+test('B-1 asset gate (--out) verdict matches the actual built output', { skip: skipAssetGate }, () => {
   const literalsPresent = outHasPolicyLiterals();
   const r = spawnSync(node, [join(repoRoot, 'scripts/check-tilawa-assets.mjs'), '--out'], { encoding: 'utf8' });
   if (literalsPresent) {

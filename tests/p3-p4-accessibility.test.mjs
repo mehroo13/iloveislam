@@ -7,7 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { repoRoot } from './helpers.mjs';
+import { repoRoot, skipUnlessPresent } from './helpers.mjs';
 
 const read = (p) => readFileSync(join(repoRoot, p), 'utf8');
 
@@ -29,7 +29,7 @@ test('practice ink/muted use theme variables, not hardcoded hex', () => {
   assert.match(css, /\[data-theme="dark"\] \{[^}]*--t-muted: #AAC4B4;/s);
 });
 
-test('AndroidManifest: allowBackup=false, mic permissions kept', () => {
+test('AndroidManifest: allowBackup=false, mic permissions kept', { skip: skipUnlessPresent('android') }, () => {
   const manifest = read('android/app/src/main/AndroidManifest.xml');
   assert.match(manifest, /android:allowBackup="false"/);
   assert.doesNotMatch(manifest, /android:allowBackup="true"/);

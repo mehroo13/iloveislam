@@ -13,7 +13,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { repoRoot } from './helpers.mjs';
+import { repoRoot, readI18nSource } from './helpers.mjs';
 
 const read = (rel) => readFileSync(join(repoRoot, rel), 'utf8');
 const readJson = (rel) => JSON.parse(read(rel));
@@ -67,7 +67,7 @@ test('13/16 are real Indo-Pak formats in Settings and previews; 9 stays removed'
   const settings = read('app/hifz/components/SettingsScreens.tsx');
   assert.ok(settings.includes('settings-lines-${n}'), 'lines option in Settings');
   assert.ok(settings.includes('set.linesNote'), 'honest Madani note via i18n key');
-  assert.ok(read('app/hifz/lib/i18n.ts').includes('Madani is printed in 15 lines only'), 'Madani note copy in dictionary');
+  assert.ok(readI18nSource().includes('Madani is printed in 15 lines only'), 'Madani note copy in dictionary');
   const client = read('app/hifz/settings/page.tsx');
   assert.ok(client.includes('SettingsStandalone'), 'route Settings is the unified surface (lines option inside it)');
   const edition = read('app/hifz/lib/mushaf-edition.ts');

@@ -116,16 +116,34 @@ export function writeEngineAutoChoice(fullReady: boolean): void {
  * quota, SecurityError) reports false: the honest "not downloaded"
  * state, and choosing Full then goes through the normal loader.
  */
-export async function isFullModelCached(): Promise<boolean> {
+/** Every v6 asset a load needs, with exact registry bytes. An idle
+ * warm may proceed only when ALL are cached — checking the model
+ * alone would still download verifier+reference (~16 MB). */
+export const MODEL_CACHE_ASSETS: ReadonlyArray<{ key: string; bytes: number }> = [
+  { key: 'tilawa-v6-lite-int8@2/model.onnx', bytes: 25730001 },
+  { key: 'tilawa-v6-verifier-int8@2/verifier.onnx', bytes: 13692713 },
+  { key: 'reference/ref-v6-45.json', bytes: 2274422 },
+];
+
+export async function isModelCached(): Promise<boolean> {
   try {
     if (typeof caches === 'undefined') return false;
     const cache = await caches.open(TILAWA_CACHE_NAME);
-    const res = await cache.match(`https://tilawa.models/${FULL_MODEL_CACHE_KEY}`);
-    if (!res) return false;
-    const len = res.headers.get('content-length');
-    if (len !== null && Number(len) !== FULL_MODEL_BYTES) return false;
+    for (const asset of MODEL_CACHE_ASSETS) {
+      const res = await cache.match(`https://tilawa.models/${asset.key}`);
+      if (!res) return false;
+      const len = res.headers.get('content-length');
+      // Per-asset bytes (V6.1: the old check compared the model
+      // entry against the 41.7 MB SET total, so a present model
+      // with a content-length header always read "not cached").
+      if (len !== null && Number(len) !== asset.bytes) return false;
+    }
     return true;
   } catch {
     return false;
   }
+}
+
+export async function isFullModelCached(): Promise<boolean> {
+  return isModelCached();
 }

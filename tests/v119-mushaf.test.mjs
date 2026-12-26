@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
-import { compileTs, repoRoot } from './helpers.mjs';
+import { compileTs, repoRoot, readI18nSource } from './helpers.mjs';
 
 const { load } = compileTs(
   'app/hifz/lib/kashida.ts',
@@ -184,7 +184,7 @@ test('six editions: correct name, script, lines, pages', () => {
     assert.equal(ed.totalPages, pages, id);
     assert.ok(!ed.name.includes('Naskh'), `${id} not mislabelled Naskh`);
   }
-  const i18n = read('app/hifz/lib/i18n.ts');
+  const i18n = readI18nSource();
   assert.ok(i18n.includes("'rb.mushafType.lines13': '13 Lines'"));
   assert.ok(i18n.includes("'rb.mushafType.lines16': '16 Lines'"));
   assert.ok(i18n.includes('QPC V2'), '1421 description names QPC V2');

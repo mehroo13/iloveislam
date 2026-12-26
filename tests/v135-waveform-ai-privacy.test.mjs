@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { repoRoot } from './helpers.mjs';
+import { repoRoot, readI18nSource } from './helpers.mjs';
 
 const read = (p) => readFileSync(join(repoRoot, p), 'utf8');
 
@@ -46,7 +46,7 @@ test('AI settings explanations + entry subtitle is current scheduler only', () =
   const reader = read('app/hifz/components/ReaderSettings.tsx');
   assert.match(reader, /dynamicSub: 'scheduler'/);
   assert.match(reader, /t\(currentSchedulerLabelKey\(\)\)/);
-  const i18n = read('app/hifz/lib/i18n.ts');
+  const i18n = readI18nSource();
   assert.match(i18n, /Fixed steps: 1, 3, 7, 14, 30, then 60 days\./);
   assert.match(i18n, /profile is kept/);
 });
@@ -70,7 +70,7 @@ test('privacy: settings row to /privacy, page scope/inventory/ads/date', () => {
 });
 
 test('mic worker keys x13 with exact English', () => {
-  const i18n = read('app/hifz/lib/i18n.ts');
+  const i18n = readI18nSource();
   const exact = {
     'reader.tapListen': 'Tap to listen',
     'reader.tapListenOn': 'Listening: ON',

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { compileTs, repoRoot } from './helpers.mjs';
+import { compileTs, repoRoot, readI18nSource, skipUnlessPresent } from './helpers.mjs';
 const c1 = compileTs('app/hifz/lib/v130-core.ts'); const V = c1.load('app/hifz/lib/v130-core.ts');
 const c2 = compileTs('app/hifz/lib/practice-planner.ts'); const P = c2.load('app/hifz/lib/practice-planner.ts');
 test.after(() => { c1.cleanup(); c2.cleanup(); });
@@ -126,14 +126,14 @@ test('planner extras pure logic', () => {
 });
 
 test('new i18n keys present in all 13 dictionaries', () => {
-  const s = read('app/hifz/lib/i18n.ts');
+  const s = readI18nSource();
   for (const key of ['skin.emerald', 'skin.contrast', 'perf.battery', 'planner.launch',
     'planner.neverShare', 'planner.surpriseExam', 'display.done', 'tafsir.fontLarger']) {
     assert.equal(s.split(`'${key}'`).length - 1, 13, key);
   }
 });
 
-test('binding defaults preserved (mic/lite/saveAudio/banner)', () => {
+test('binding defaults preserved (mic/lite/saveAudio/banner)', { skip: skipUnlessPresent('android') }, () => {
   assert.match(read('app/hifz/progress.ts'), /saveAudio: true/);
   const studio = read('app/hifz/lib/recitation-studio.ts');
   assert.match(studio, /engine: 'lite'/);

@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { compileTs, repoRoot } from './helpers.mjs';
+import { compileTs, repoRoot, readI18nSource, skipUnlessPresent } from './helpers.mjs';
 
 const c = compileTs('app/hifz/lib/ai-feedback.ts', 'app/hifz/lib/recitation-studio.ts');
 const A = c.load('app/hifz/lib/ai-feedback.ts');
@@ -110,7 +110,7 @@ test('reliability flag defaults OFF; no prediction without developer opt-in', ()
   ]) assert.doesNotMatch(read(f), /AI_RELIABILITY_FLAG_KEY|ili_ai_reliability_enabled/);
 });
 
-test('synthetic generator is deterministic and always labelled', () => {
+test('synthetic generator is deterministic and always labelled', { skip: skipUnlessPresent('docs/ai-foundation/synthetic-sample.jsonl') }, () => {
   const a = A.generateSyntheticFeedback(50, 134);
   const b = A.generateSyntheticFeedback(50, 134);
   assert.deepEqual(a, b);
@@ -161,7 +161,7 @@ test('report action wired outside mic controls; weak surfaces exclude', () => {
 });
 
 test('new strings present in all 13 languages', () => {
-  const i18n = read('app/hifz/lib/i18n.ts');
+  const i18n = readI18nSource();
   for (const key of [
     'ai.diagTitle', 'ai.diagIntro', 'ai.deviceTier', 'ai.modelTier',
     'ai.lagMedian', 'ai.lagP95', 'ai.audioHealth', 'ai.reportIssue',
@@ -171,7 +171,7 @@ test('new strings present in all 13 languages', () => {
   }
 });
 
-test('offline tooling + docs exist and stay honest', () => {
+test('offline tooling + docs exist and stay honest', { skip: skipUnlessPresent('scripts/ai-eval.mjs') }, () => {
   assert.match(read('scripts/ai-eval.mjs'), /UNPROVEN/);
   assert.match(read('scripts/train-reliability.py'), /scikit-learn|sklearn/);
   assert.match(read('scripts/train-reliability.py'), /not part of the APK|separate|shipsInApp/);

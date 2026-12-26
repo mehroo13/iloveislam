@@ -77,7 +77,7 @@ import MicBannerPill, { IconChevronDown } from './MicBannerPill';
 import { useModalFocus } from './SharedSheets';
 import SileroVadIndicator, { useSileroVadTake } from './SileroVadIndicator';
 import TakeReplay, { regionsForWords } from './TakeReplay';
-import { readEngineTierChoice } from '../lib/engine-tier';
+import { isModelCached, readEngineTierChoice } from '../lib/engine-tier';
 import {
   engineSupport,
   engineWarmupState,
@@ -766,7 +766,17 @@ export default function RecitationCoach({
     const kick = () => {
       if (started) return;
       started = true;
-      void loadEngineNowRef.current();
+      // V6.1: website model downloads only on a mic request. This
+      // mount/idle/pointer pre-warm may load bundled (in-app) or
+      // already-cached assets only — never fetch 41.7 MB. A mic tap
+      // (beginTake) loads unconditionally as before.
+      void (async () => {
+        const inApp =
+          typeof (window as unknown as { Capacitor?: unknown }).Capacitor !== 'undefined' ||
+          window.location.origin === 'https://localhost';
+        if (!inApp && !(await isModelCached())) return;
+        void loadEngineNowRef.current();
+      })();
     };
     window.addEventListener('pointerdown', kick, { once: true });
     let idleId: number | undefined;

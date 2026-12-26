@@ -8,17 +8,20 @@ import { join } from 'node:path';
 import { repoRoot } from './helpers.mjs';
 
 const LOCALES = ['en','ar','ur','fr','id','ms','ru','hi','tr','es','de','ha','pt'];
+// V6.1 split: English inline in i18n.ts, other locales lazily loaded
+// from i18n-dicts/<locale>.ts. Parity assertions below are unchanged.
 const src = readFileSync(join(repoRoot, 'app/hifz/lib/i18n.ts'), 'utf8');
 
 function parseDicts() {
   const dicts = {};
-  const starts = [];
-  for (const m of src.matchAll(/^const (en|ar|ur|fr|id|ms|ru|hi|tr|es|de|ha|pt): Dict = \{/gm)) {
-    starts.push([m[1], m.index]);
+  const chunks = {};
+  const enAt = src.indexOf('const en: Dict = {');
+  chunks.en = src.slice(enAt, src.indexOf('const loadedDicts'));
+  for (const loc of LOCALES.slice(1)) {
+    chunks[loc] = readFileSync(join(repoRoot, `app/hifz/lib/i18n-dicts/${loc}.ts`), 'utf8');
   }
-  starts.forEach(([loc, st], i) => {
-    const end = i + 1 < starts.length ? starts[i + 1][1] : src.indexOf('const STRINGS');
-    const chunk = src.slice(st, end);
+  for (const loc of LOCALES) {
+    const chunk = chunks[loc];
     const dict = {};
     // entries: 'key': 'value', possibly spanning lines / double-quoted
     const re = /^ {2}(?:'([^']+)'|"([^"]+)"):\s*(?:'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)")/gm;
@@ -28,7 +31,7 @@ function parseDicts() {
       dict[key] = raw.replace(/\\'/g, "'").replace(/\\"/g, '"').replace(/\\\\/g, '\\');
     }
     dicts[loc] = dict;
-  });
+  }
   return dicts;
 }
 const dicts = parseDicts();
@@ -159,7 +162,7 @@ test('no install-from-browser instructions in app UI source', () => {
       const p = join(dir, name);
       if (/(guides|about|contact|privacy|terms)/.test(p)) continue;
       if (statSync(p).isDirectory()) walk(p);
-      else if (/\.(ts|tsx)$/.test(name) && !p.endsWith('i18n.ts')) {
+      else if (/\.(ts|tsx)$/.test(name) && !p.endsWith('i18n.ts') && !p.includes('i18n-dicts')) {
         const s = readFileSync(p, 'utf8');
         if (/Add to Home Screen|InstallAppScreen|installAppRow/.test(s)) bad.push(p);
       }

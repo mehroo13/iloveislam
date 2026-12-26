@@ -120,17 +120,18 @@ test('dashboard: 5 tabs, resume first, grouped tools, no feature lost', () => {
     assert.ok(s.includes(`id: '${tab}'`), tab);
   }
   const tab = s.slice(s.indexOf('function DashboardTab'), s.indexOf('/* Goals tab'));
-  const order = ['dash.resumeReading', 'SsmDashboardCard', 'StreakCard', 'dash.memorizationCompletion', 'dash.todaysGoals', 'dash.discoverFeatures'];
+  // 25 Dec redesign: the grouped feature list moved out of the
+  // dashboard into the Features tab / one registry
+  // (features-registry.test.mjs guards count/search/destinations).
+  // The dashboard priority order itself is unchanged.
+  const order = ['dash.resumeReading', 'SsmDashboardCard', 'StreakCard', 'dash.memorizationCompletion', 'dash.todaysGoals'];
   const idx = order.map((k) => tab.indexOf(k));
   assert.ok(idx.every((v, i) => v >= 0 && (i === 0 || v > idx[i - 1])), `priority order ${idx}`);
-  for (const g of ['groupRead', 'groupMemorize', 'groupRevise', 'groupTest', 'groupProgress']) {
-    assert.ok(s.includes(g), g);
+  const registry = read('app/hifz/lib/features-registry.ts');
+  for (const c of ['reading', 'recitation', 'memorisation', 'revision', 'study', 'progress']) {
+    assert.ok(registry.includes(`'${c}'`), `registry category ${c}`);
   }
-  // All 25 pre-existing feature hrefs still present exactly once.
-  const hrefs = [...s.matchAll(/href: '(\/hifz[^']+)'/g)].map((m) => m[1]);
-  assert.equal(hrefs.length, 25);
-  assert.equal(new Set(hrefs).size, 25);
-  assert.ok(s.includes("t('dash.feat.mushaf')"));
+  assert.ok(registry.includes("'mushaf'"), 'mushaf feature in registry');
   // Real data only: no invented streak/progress literals in the tab.
   assert.ok(!/memorisedTotal = \d|streak\.count = \d/.test(tab));
 });

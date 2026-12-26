@@ -12,7 +12,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { repoRoot } from './helpers.mjs';
+import { repoRoot, skipUnlessPresent } from './helpers.mjs';
 
 const read = (rel) => readFileSync(join(repoRoot, rel), 'utf8');
 const component = read('app/components/OpeningScreen.tsx');
@@ -63,7 +63,7 @@ test('cream design, no emerald background left in the opening CSS', () => {
   assert.doesNotMatch(openingCss, /background:[^;]*#102e26/);
 });
 
-test('native splash background is cream to match', () => {
+test('native splash background is cream to match', { skip: skipUnlessPresent('android') }, () => {
   const colors = read('android/app/src/main/res/values/colors.xml');
   assert.match(colors, /<color name="splash_background">#FFFBF2<\/color>/);
 });

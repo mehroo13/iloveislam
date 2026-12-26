@@ -59,7 +59,17 @@ export function capturePipe(ctx:AudioContext, release:()=>void) {
       else if(waiting+data.length<=ctx.sampleRate*15){pending.push(data);waiting+=data.length}
       else lost();
     },
-    detach(){sink=null;flush();return drained},
+    // Identity detach: a segment restart attaches the NEW session
+    // before the old segment ends (no audio gap), so detaching the
+    // old segment must never clear the new segment's sink/flush.
+    // The old code nulled the shared sink unconditionally — after
+    // every restart the live feed accumulated in `pending` (15 s)
+    // and then faulted, starving the new segment (V6.1 probe:
+    // new session received 0 blocks after old detach).
+    detach(own?:(data:Block)=>void){
+      if(!own||sink===own){sink=null;flush();}
+      return drained;
+    },
     attach(session:Sink,level:(db:number)=>void,opening:Block|null,truncated:boolean) {
       if(truncated)lost();
       attached=true;
@@ -90,7 +100,9 @@ export function capturePipe(ctx:AudioContext, release:()=>void) {
         level(10*Math.log10(energy/data.length+1e-12));
         deliver(convert?convert(data):data);
       };
-      flush=()=>{if(convert)deliver(convert(null));flush=()=>{}};
+      let flushed=false;
+      const ownFlush=()=>{if(flushed)return;flushed=true;if(convert)deliver(convert(null));};
+      flush=ownFlush;
       sink=send;
       if(opening) {
         // Same ordered stream through startup. Don't discard a short first block.
@@ -100,9 +112,18 @@ export function capturePipe(ctx:AudioContext, release:()=>void) {
       for(const data of pending)send(data);
       pending=[];waiting=0;
       let end: Promise<any[]>|undefined;
-      return {sampleRate:rate,speaking:true,stop(){
+      return {sampleRate:rate,speaking:true,
+      // Detach ONLY this attach (segment restart): flush this
+      // attach's converter tail to its own session; if a newer
+      // attach already owns the sink, leave it feeding.
+      detach(){
+        if(sink===send)sink=null;
+        ownFlush();
+        return drained;
+      },
+      stop(){
         if(!end){
-          flush();cleanup();release();
+          ownFlush();cleanup();release();
           console.log('[tilawa] continuous-capture-ms:',Math.round(1000*total/rate));
           end=drained.then(()=>session.end()).catch(()=>{fault=true;return []});
         }

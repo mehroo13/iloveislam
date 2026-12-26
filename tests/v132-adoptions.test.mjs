@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { compileTs, repoRoot } from './helpers.mjs';
+import { compileTs, repoRoot, readI18nSource } from './helpers.mjs';
 const c = compileTs('app/hifz/lib/recitation-studio.ts');
 const S = c.load('app/hifz/lib/recitation-studio.ts');
 test.after(() => c.cleanup());
@@ -35,18 +35,25 @@ test('settings unified: one surface, duplicate deleted', () => {
   assert.match(read('app/hifz/components/SettingsStandalone.tsx'), /<ReaderSettings/);
   assert.match(read('app/hifz/components/ReaderSettings.tsx'), /data-testid="settings-unified"/);
   assert.match(read('app/hifz/components/ReaderDashboard.tsx'), /onOpenSettings/);
-  assert.match(read('app/hifz/components/ReaderDashboard.tsx'), /href: '\/hifz\/settings'/);
+  // 25 Dec redesign: settings opens from the dashboard gear
+  // (onOpenSettings) and the account row links to the account
+  // settings page; there is no grouped href list in the dashboard.
+  assert.match(read('app/hifz/components/ReaderDashboard.tsx'), /href="\/hifz\/settings\/account"/);
   const screens = read('app/hifz/components/SettingsScreens.tsx');
   assert.match(screens, /settings-vault-link/);
   assert.match(screens, /<PlannerLaunch \/>/);
   assert.match(screens, /<StudioButton \/>/);
 });
 
-test('studio on dashboard home', () => {
+test('studio reachable: Features registry + settings, not dashboard home', () => {
+  // 25 Dec redesign removed the studio card from the dashboard home;
+  // Studio is a first-class Features-registry destination and keeps
+  // its Settings entry. Guard reachability, not the old placement.
   const dash = read('app/hifz/components/ReaderDashboard.tsx');
-  assert.match(dash, /dashboard-studio-home/);
-  assert.match(dash, /<StudioButton \/>/);
   assert.ok(!dash.includes('<PlannerLaunch')); // Features v2
+  const registry = read('app/hifz/lib/features-registry.ts');
+  assert.match(registry, /f\('studio', 'studio\.coach'/);
+  assert.match(read('app/hifz/components/SettingsScreens.tsx'), /<StudioButton \/>/);
 });
 
 test('tafsir: whole save/remove, compare picker, separate bookmark/note, library', () => {
@@ -93,7 +100,7 @@ test('result finalisation plan: skip tail, window bounded span, full otherwise',
 });
 
 test('new i18n keys x13; defaults preserved', () => {
-  const i18n = read('app/hifz/lib/i18n.ts');
+  const i18n = readI18nSource();
   for (const k of ['studio.alternate', 'studio.tafsirWhole', 'studio.vaultMismatch', 'studio.vaultPaste']) {
     assert.equal(i18n.split(`'${k}'`).length - 1, 13, k);
   }

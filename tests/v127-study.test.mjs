@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { compileTs, repoRoot } from './helpers.mjs';
+import { compileTs, repoRoot, readI18nSource } from './helpers.mjs';
 
 const read = (p) => readFileSync(join(repoRoot, p), 'utf8');
 
@@ -89,7 +89,7 @@ test('study UI: status machine, retry keys, play disabled on reciter mismatch', 
   assert.ok(ayah.includes('loadedReciterId !== reciterId'));
   assert.ok(ayah.includes("t('reader.translationFailed')") && ayah.includes("t('surah.reloadError')"));
   // Keys exist in all 13 dictionaries.
-  const i18n = read('app/hifz/lib/i18n.ts');
+  const i18n = readI18nSource();
   for (const key of ['reader.translationFailed', 'surah.reloadError', 'search.error']) {
     assert.equal(i18n.split(`'${key}'`).length - 1, 13, key);
   }

@@ -4,10 +4,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
+import { readI18nSource } from './helpers.mjs';
 
 const reg = readFileSync('app/hifz/lib/features-registry.ts', 'utf8');
 const dir = readFileSync('app/hifz/components/FeaturesDirectory.tsx', 'utf8');
-const i18n = readFileSync('app/hifz/lib/i18n.ts', 'utf8');
+const i18n = readI18nSource();
 const dash = readFileSync('app/hifz/components/ReaderDashboard.tsx', 'utf8');
 
 const entries = [...reg.matchAll(/\b([fa])\('([^']+)',\s*'([^']+)',\s*'([^']+)',\s*'([^']+)',\s*'([^']+)',\s*(?:'([^']+)'|(?:studio|settings|dashTab)\('([^']+)'(?:,\s*'([^']+)')?\))/g)]

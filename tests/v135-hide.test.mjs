@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { repoRoot } from './helpers.mjs';
+import { repoRoot, readI18nSource } from './helpers.mjs';
 
 const read = (p) => readFileSync(join(repoRoot, p), 'utf8');
 const page = read('app/hifz/components/MushafFixedPage.tsx');
@@ -56,7 +56,7 @@ test('reader alt views: 3 sites toggle, peek only on reveal', () => {
 });
 
 test('hint copy says tap again to hide, in all 13 languages', () => {
-  const i18n = read('app/hifz/lib/i18n.ts');
+  const i18n = readI18nSource();
   assert.equal((i18n.match(/'studio\.tapRevealAyah':/g) ?? []).length, 13);
   assert.match(i18n, /Tap a hidden ayah to reveal the whole ayah\. Tap it again to hide it\./);
   assert.equal((i18n.match(/'reader\.hideToggleAria':/g) ?? []).length, 13);
