@@ -67,7 +67,8 @@ test('planJustification: overfull compresses within bounds, never negative spaci
   assert.ok(dense.fill <= 0.99, `dense fill ${dense.fill}`);
   const extreme = kashida.planJustification(748 * 1.3, 748, 12, 41);
   assert.equal(extreme.scaleX, kashida.MIN_LINE_SCALE_X, 'scale floor is hard');
-  assert.ok(extreme.fill > 1, 'extreme data anomaly spills visibly, never clipped by us');
+  assert.ok(extreme.fontScale < 1, 'denser than scale floor shrinks line font');
+  assert.ok(extreme.fill <= 0.99, `extreme line fits column, never clipped: ${extreme.fill}`);
 });
 
 test('planJustification: glyph lines get only a small correction', () => {

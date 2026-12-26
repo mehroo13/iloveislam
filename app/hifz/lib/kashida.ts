@@ -84,6 +84,11 @@ export interface JustifyPlan {
   wordSpacingPx: number;
   /** Whole-line horizontal scale (1 = none). */
   scaleX: number;
+  /** Per-line font shrink for lines too dense for the scale floor
+   *  (1 = none). Without it an overfull line spilled past the frame
+   *  padding and its edge words were clipped (Mehran, 2026-12-26,
+   *  IndoPak pp.585/589/597: fill up to 1.096, word at -21px). */
+  fontScale: number;
   /** Resulting fill of the column, 0..~1.1. */
   fill: number;
 }
@@ -106,19 +111,23 @@ export function planJustification(
   opts?: { shortCandidate?: boolean; glyph?: boolean },
 ): JustifyPlan {
   if (!(naturalW > 0) || !(columnW > 0) || !(fontSize > 0)) {
-    return { align: 'start', wordSpacingPx: 0, scaleX: 1, fill: 0 };
+    return { align: 'start', wordSpacingPx: 0, scaleX: 1, fontScale: 1, fill: 0 };
   }
   const naturalFill = naturalW / columnW;
   if (opts?.shortCandidate && naturalFill < CENTRE_MAX_FILL) {
-    return { align: 'center', wordSpacingPx: 0, scaleX: 1, fill: naturalFill };
+    return { align: 'center', wordSpacingPx: 0, scaleX: 1, fontScale: 1, fill: naturalFill };
   }
   const target = columnW * JUSTIFY_TARGET_FILL;
   const maxWs = (opts?.glyph ? GLYPH_MAX_WORD_SPACING_EM : MAX_WORD_SPACING_EM) * fontSize;
   const minScale = opts?.glyph ? GLYPH_MIN_LINE_SCALE_X : MIN_LINE_SCALE_X;
   const maxScale = opts?.glyph ? GLYPH_MAX_LINE_SCALE_X : MAX_LINE_SCALE_X;
   if (naturalW >= target) {
-    const scaleX = Math.max(minScale, target / naturalW);
-    return { align: 'start', wordSpacingPx: 0, scaleX, fill: (scaleX * naturalW) / columnW };
+    const needed = target / naturalW;
+    const scaleX = Math.max(minScale, needed);
+    // Denser than the scale floor: shrink this line's font for the
+    // remainder so it always fits the column — never spill/clip.
+    const fontScale = needed < minScale ? Math.max(0.7, needed / minScale) : 1;
+    return { align: 'start', wordSpacingPx: 0, scaleX, fontScale, fill: (scaleX * fontScale * naturalW) / columnW };
   }
   const shortfall = target - naturalW;
   let wordSpacingPx = gaps > 0 ? Math.min(maxWs, (shortfall * 0.55) / gaps) : 0;
@@ -136,6 +145,7 @@ export function planJustification(
     align: 'start',
     wordSpacingPx,
     scaleX,
+    fontScale: 1,
     fill: (scaleX * (naturalW + gaps * wordSpacingPx)) / columnW,
   };
 }
@@ -261,7 +271,7 @@ export function fillMushafFrame(root: HTMLElement): void {
     line.style.textAlignLast = plan.align;
     line.style.wordSpacing = plan.wordSpacingPx > 0.05 ? `${plan.wordSpacingPx.toFixed(2)}px` : '';
     line.style.letterSpacing = '';
-    line.style.fontSize = `${j.fontSize}px`;
+    line.style.fontSize = plan.fontScale && plan.fontScale !== 1 ? `${(j.fontSize * plan.fontScale).toFixed(2)}px` : `${j.fontSize}px`;
     if (Math.abs(plan.scaleX - 1) > 0.0005 && plan.align === 'start') {
       line.style.transformOrigin = 'right center';
       line.style.transform = `scaleX(${plan.scaleX.toFixed(4)})`;
@@ -271,5 +281,29 @@ export function fillMushafFrame(root: HTMLElement): void {
     }
     line.dataset.justifyFill = plan.fill.toFixed(3);
     line.dataset.justifyKey = j.cacheKey;
+  }
+  // Post-apply verification (2026-12-26 clipping fix): the clone
+  // measurement can under-read on some engines (iOS Safari), which
+  // let justified lines overflow the frame and clip edge words even
+  // when the plan said they fit. Measure the REAL rendered line:
+  // scrollWidth is the untransformed content width, so effective
+  // width = scrollWidth * scaleX. Any line still wider than its
+  // column shrinks its font by exactly the overflow ratio. Batched
+  // reads, then writes; idempotent (a fitted line reads <= column).
+  try {
+    const fixes: { line: HTMLElement; fontPx: number }[] = [];
+    for (const j of jobs) {
+      const plan = j.plan;
+      if (!plan || plan.align !== 'start') continue;
+      const sw = j.line.scrollWidth;
+      if (!(sw > j.columnW)) continue;
+      const effective = sw * plan.scaleX;
+      if (effective <= j.columnW * 0.995) continue;
+      const cur = parseFloat(j.line.style.fontSize) || j.fontSize;
+      fixes.push({ line: j.line, fontPx: Math.max(10, cur * (j.columnW * 0.99) / effective) });
+    }
+    for (const f of fixes) f.line.style.fontSize = `${f.fontPx.toFixed(2)}px`;
+  } catch {
+    /* verification must never break rendering */
   }
 }
