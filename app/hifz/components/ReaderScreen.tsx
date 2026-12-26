@@ -1798,7 +1798,12 @@ export default function ReaderScreen({
    *  preserved, so the restore scroll still measures correctly.
    *  Cleared the moment the restore lands, or when it is cancelled
    *  / gives up. */
-  const [restoreHiding, setRestoreHiding] = useState(false);
+  const [restoreHiding, setRestoreHidingState] = useState(false);
+  const restoreHidingRef = useRef(false);
+  const setRestoreHiding = useCallback((v: boolean) => {
+    restoreHidingRef.current = v;
+    setRestoreHidingState(v);
+  }, []);
   /** Where the restore scroll landed (scrollTop). The upward-extend
    *  branch must not fire off this position (see check()). */
   const restoreLandingScrollTopRef = useRef<number | null>(null);
@@ -2151,6 +2156,32 @@ export default function ReaderScreen({
       cancelRestore();
       return;
     }
+    /* Give-up landing (2026-12-26): a hung/slow fetch must never
+     * reveal the page top (previous surah's tail) under the new
+     * surah's name. Land clamped at the anchor instead — heading
+     * visible, position honest — then reveal. */
+    const landBestEffort = () => {
+      const main = containerRef.current;
+      const el = pending.ayah && main
+        ? main.querySelector(`[data-verse-key="${pending.ayah}"]`)
+        : null;
+      if (!main || !el) {
+        cancelRestore();
+        return;
+      }
+      const top = (el as HTMLElement).getBoundingClientRect().top
+        - main.getBoundingClientRect().top + main.scrollTop;
+      main.scrollTop = Math.max(0, top - RESTORE_TOP_PX);
+      restoreLandingScrollTopRef.current = main.scrollTop;
+      restoreLandedAtRef.current = Date.now();
+      restoreLandedSeqRef.current += 1;
+      pendingRestoreRef.current = null;
+      jumpLandingRef.current = false;
+      restoringRef.current = false;
+      restoreSettleUntilRef.current = Date.now() + 3000;
+      setRestoreHiding(false);
+      main.dispatchEvent(new Event('scroll'));
+    };
     const hasPage = textPages.some((p) => p.page === pending.page);
     if (!hasPage) {
       // The 8s give-up below only fires when this effect re-runs
@@ -2165,10 +2196,10 @@ export default function ReaderScreen({
       // is null when a new pending is armed).
       if (!restoreTimerRef.current) {
         restoreTimerRef.current = setTimeout(() => {
-          if (pendingRestoreRef.current === pending) cancelRestore();
+          if (pendingRestoreRef.current === pending) landBestEffort();
         }, 8000);
       }
-      if (Date.now() - pending.since > 8000) cancelRestore();
+      if (Date.now() - pending.since > 8000) landBestEffort();
       return;
     }
     const mainEl = containerRef.current;
@@ -2328,7 +2359,7 @@ export default function ReaderScreen({
           // not keep resetting the clock).
           if (!restoreTimerRef.current) {
             restoreTimerRef.current = setTimeout(() => {
-              if (pendingRestoreRef.current === pending) cancelRestore();
+              if (pendingRestoreRef.current === pending) landBestEffort();
             }, 8000);
           }
           return;
@@ -6755,7 +6786,11 @@ export default function ReaderScreen({
        * after tapping An-Nas landed on Al-Ikhlas). An anchored jump
        * still scrolls to its ayah on the page already in view. */
       if (target === page) {
-        if (ayah && isContinuous && !busyRef.current) armJumpLanding(target, ayah);
+        if (ayah && isContinuous && !busyRef.current) {
+          armJumpLanding(target, ayah);
+          // Scroll room for a mid-page anchor (see below).
+          if (target < totalPages) fetchPage(target + 1).catch(() => {});
+        }
         return;
       }
       if (busyRef.current) return;
@@ -6770,6 +6805,16 @@ export default function ReaderScreen({
        * unanchored jump (search result, gift, bookmark) keeps the
        * old page-top behaviour. */
       if (ayah && isContinuous) armJumpLanding(target, ayah);
+      /* Fetch the NEXT page alongside the target (2026-12-26): a
+       * mid-page surah start cannot scroll to the top of a
+       * single-page list (desired > maxScroll), so the landing
+       * used to wait hidden on a second fetch — blank below, and
+       * any swipe/give-up revealed the page top (previous surah's
+       * tail). With target+1 already cached the landing has its
+       * scroll room on the first pass. */
+      if (ayah && isContinuous && target < totalPages) {
+        fetchPage(target + 1).catch(() => {});
+      }
       fetchPage(target)
         .then(() => {
           setAnimating(false);
@@ -6781,7 +6826,7 @@ export default function ReaderScreen({
           busyRef.current = false;
         });
     },
-    [page, fetchPage, setJumpSurah, cancelRestore, isContinuous, armJumpLanding],
+    [page, fetchPage, setJumpSurah, cancelRestore, isContinuous, armJumpLanding, totalPages],
   );
 
   /* Swipe: pointer events (touch + mouse). Vertical gestures are
@@ -6954,7 +6999,12 @@ export default function ReaderScreen({
         // The list restarts: any pending prepend baseline belongs to
         // the old list — drop it (see pendingPrependRef).
         clearPrependState();
-        setTextRange({ start: page, end: page });
+        setTextRange({
+        start: page,
+        // Anchored landing needs scroll room below a mid-page
+        // surah start on the first pass (2026-12-26).
+        end: pendingRestoreRef.current?.ayah ? Math.min(page + 1, totalPages) : page,
+      });
         setVisibleText(null);
         // No scrollTo(0) while a restore is pending: the restore
         // landing effect positions the scroll itself, in a layout
@@ -6994,7 +7044,12 @@ export default function ReaderScreen({
       // The list restarts: any pending prepend baseline belongs to
       // the old list — drop it (see pendingPrependRef).
       clearPrependState();
-      setTextRange({ start: page, end: page });
+      setTextRange({
+        start: page,
+        // Anchored landing needs scroll room below a mid-page
+        // surah start on the first pass (2026-12-26).
+        end: pendingRestoreRef.current?.ayah ? Math.min(page + 1, totalPages) : page,
+      });
       setVisibleText(null);
       // As above: no scrollTo(0) while a restore is pending — the
       // restore landing effect owns the scroll position. Same
@@ -7008,7 +7063,7 @@ export default function ReaderScreen({
         }, 0);
       }
     }
-  }, [layoutMode, page, jumpToPage]);
+  }, [layoutMode, page, jumpToPage, totalPages]);
 
   /* One-page keyboard navigation (v1.18). */
   useEffect(() => {
@@ -7332,6 +7387,14 @@ export default function ReaderScreen({
     // 2s gate below reads the same ref: a layout shift no longer
     // suppresses it either.)
     const markUserScroll = () => {
+      /* A gesture while the reader is hidden for a landing (sheet
+       * jump fetching its pages) is a swipe at a blank screen, not
+       * a deliberate scroll away — stamping it cancelled the
+       * landing and revealed the page top with the previous
+       * surah's tail (Mehran, 2026-12-26: Al-Kahf selected, header
+       * Al-Kahf, Al-Isra tail shown). Only gestures on the visible
+       * reader count as the user taking the position. */
+      if (restoreHidingRef.current) return;
       lastUserScrollRef.current = Date.now();
     };
     const onKeyScroll = (e: KeyboardEvent) => {
