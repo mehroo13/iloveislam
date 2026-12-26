@@ -48,13 +48,13 @@ export type EngineModelChoice = 'lite' | 'full';
 export const ENGINE_TIER_POLICY: EngineModelChoice = 'lite';
 
 /** Exact model sizes (Tilawa v3 registry; guarded against the installed package). */
-export const LITE_MODEL_BYTES = 24869045;
-export const FULL_MODEL_BYTES = 68114094;
+export const LITE_MODEL_BYTES = 41697136;
+export const FULL_MODEL_BYTES = 41697136;
 
 /** Cache API cache the Tilawa SDK keeps model + reference bytes in. */
-export const TILAWA_CACHE_NAME = 'tilawa-models';
+export const TILAWA_CACHE_NAME = 'tilawa-models-v6';
 /** The SDK's cache key for the full model (see lib/tilawa.ts KNOWN_RECOGNITION_ASSETS). */
-export const FULL_MODEL_CACHE_KEY = 'tilawa-v3-full-c16-l256-int8@1/model.onnx';
+export const FULL_MODEL_CACHE_KEY = 'tilawa-v6-lite-int8@2/model.onnx';
 
 /**
  * Resolve a stored value to the tier to load: `'full'` only when it
@@ -63,39 +63,14 @@ export const FULL_MODEL_CACHE_KEY = 'tilawa-v3-full-c16-l256-int8@1/model.onnx';
  * full model alone never resolves to full.
  */
 export function resolveEngineTier(stored: unknown): EngineModelChoice {
-  return stored === 'full' ? 'full' : ENGINE_TIER_POLICY;
+  return ENGINE_TIER_POLICY; // v6 single model; legacy full/auto ignored
 }
 
 /** The tier every engine load should request right now. */
-export function readEngineTierChoice(): EngineModelChoice {
-  try {
-    const settings = loadSettings();
-    const studio = resolveStudioPrefs(settings.mic31);
-    // v1.29 Automatic: only when explicitly chosen in the Studio.
-    // An explicit Lite/Full choice always wins; Automatic never
-    // downloads Full and stays Lite unless Full is cached and a
-    // measured take was fast. Resolved at load only — a live
-    // session is never interrupted to switch models.
-    if (studio.engine === 'auto') {
-      return resolveEngineChoice('auto', { fullReady: studio.fullReady, autoFull: studio.autoFull });
-    }
-    return resolveEngineTier(settings.engineTier);
-  } catch {
-    return ENGINE_TIER_POLICY;
-  }
-}
+export function readEngineTierChoice(): EngineModelChoice { return ENGINE_TIER_POLICY; }
 
 /** The user's model choice incl. Automatic (for pickers). */
-export function readEngineChoice(): EngineChoice {
-  try {
-    const settings = loadSettings();
-    const studio = resolveStudioPrefs(settings.mic31);
-    if (settings.mic31?.engine) return studio.engine;
-    return settings.engineTier === 'full' ? 'full' : 'lite';
-  } catch {
-    return 'lite';
-  }
-}
+export function readEngineChoice(): EngineChoice { return 'lite'; }
 
 /**
  * Persist an explicit Settings choice. Callers write `'full'` only

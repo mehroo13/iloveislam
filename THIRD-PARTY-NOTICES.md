@@ -153,3 +153,11 @@ regressed to 0.x, the microphone upgrade must stop.
   WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
   FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
   OTHER DEALINGS IN THE SOFTWARE.
+
+## Tilawa v6 (website, 2026-12-26)
+
+`@tilawa/core` 3.0.0, streaming model `tilawa-v6-lite-int8@2` and
+verifier `tilawa-v6-verifier-int8@2`: MIT Licence, Copyright (c) Tilawa.
+Reference `ref-v6-45.json`: Tanzil Uthmani Quran text CC BY 3.0
+(Tanzil Project, https://tanzil.net), phonemization MIT.
+ONNX Runtime: MIT Licence, Copyright (c) Microsoft Corporation.

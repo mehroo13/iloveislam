@@ -63,7 +63,7 @@ export function ogTwitter(title: string, description: string, url: string) {
  *  Saheeh while every page showed Khattab). Use attributionFor() below
  *  when the reader picked a different translation/tafsir. */
 export const ATTRIBUTION =
-  'Quran text, translation (Dr. Mustafa Khattab, The Clear Quran) and tafsir (Ibn Kathir Abridged) via Quran.com. UthmanicHafs and QPC mushaf fonts by KFGQPC via Quran Foundation; surah-names font and mushaf layout data via Quranic Universal Library (QUL) / Quran Foundation; Indo-Pak Nastaleeq font by QuranWBW (Ayman Siddiqui). Recitation recognition by Tilawa (tilawa.dev), CC BY 4.0.';
+  'Quran text, translation (Dr. Mustafa Khattab, The Clear Quran) and tafsir (Ibn Kathir Abridged) via Quran.com. UthmanicHafs and QPC mushaf fonts by KFGQPC via Quran Foundation; surah-names font and mushaf layout data via Quranic Universal Library (QUL) / Quran Foundation; Indo-Pak Nastaleeq font by QuranWBW (Ayman Siddiqui). Recitation recognition by Tilawa v6 (tilawa.dev), MIT; Quran reference text by Tanzil Project (tanzil.net), CC BY 3.0.';
 
 /** Attribution naming the translation/tafsir actually selected, so the
  *  credit always matches what is on screen. Quran text, translations and
@@ -72,7 +72,7 @@ export const ATTRIBUTION =
 export function attributionFor(translationId = KHATTAB_TRANSLATION_ID, tafsirId: number = TAFSIR_ID): string {
   const tName = TRANSLATIONS.find((t) => t.id === translationId)?.name ?? 'Dr. Mustafa Khattab, The Clear Quran';
   const fName = TAFSIRS.find((t) => t.id === tafsirId)?.name ?? TAFSIR_NAME;
-  return `Quran text, translation (${tName}) and tafsir (${fName}) via Quran.com. UthmanicHafs and QPC mushaf fonts by KFGQPC via Quran Foundation; surah-names font and mushaf layout data via Quranic Universal Library (QUL) / Quran Foundation; Indo-Pak Nastaleeq font by QuranWBW (Ayman Siddiqui). Recitation recognition by Tilawa (tilawa.dev), CC BY 4.0.`;
+  return `Quran text, translation (${tName}) and tafsir (${fName}) via Quran.com. UthmanicHafs and QPC mushaf fonts by KFGQPC via Quran Foundation; surah-names font and mushaf layout data via Quranic Universal Library (QUL) / Quran Foundation; Indo-Pak Nastaleeq font by QuranWBW (Ayman Siddiqui). Recitation recognition by Tilawa v6 (tilawa.dev), MIT; Quran reference text by Tanzil Project (tanzil.net), CC BY 3.0.`;
 }
 
 export interface WordInfo {

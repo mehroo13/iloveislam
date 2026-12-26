@@ -70,7 +70,7 @@ const FAQS: Faq[] = [
   },
   {
     q: 'Can it tell me if my pronunciation is wrong?',
-    a: 'It checks which words you recited, not the fine details of how each sound was pronounced. If you skip a word or say a different word, it flags it. The fine points of pronunciation and tajweed are for a qualified teacher to check.',
+    a: 'Memorisation mode (the default) checks which words you recited and flags skipped or different words. Optional Pronunciation mode adds separate educational notes on some sounds and lengths. It is not tajweed certification — a qualified teacher is still needed for that.',
   },
   {
     q: 'What should I do if it marks a correct word wrong?',
@@ -224,7 +224,7 @@ export default function QuranRecitationCheckerGuide() {
         <div className={card}>
           <h2 className={h2}>What it does not do — stated plainly</h2>
           <ul className={ul}>
-            <li>It does not check tajweed — the rules of recitation, such as lengthening and pronunciation rules. For tajweed, a qualified teacher is still needed.</li>
+            <li>Pronunciation notes are educational feedback only, not tajweed certification. For tajweed, a qualified teacher is still needed.</li>
             <li>It does not judge the beauty of your voice or your recitation style.</li>
             <li>It does not check your understanding of the meaning.</li>
             <li>It is not a teacher, and its feedback is never a substitute for one.</li>

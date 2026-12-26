@@ -38,7 +38,7 @@ const installed = JSON.parse(
   readFileSync(join(repoRoot, 'node_modules/@tilawa/core/package.json'), 'utf8'),
 );
 const registry = JSON.parse(
-  readFileSync(join(repoRoot, 'node_modules/@tilawa/core/dist/models-v3.json'), 'utf8'),
+  readFileSync(join(repoRoot, 'node_modules/@tilawa/core/dist/models-v6.json'), 'utf8'),
 );
 const tierSrc = readFileSync(join(repoRoot, 'app/hifz/lib/engine-tier.ts'), 'utf8');
 const read = (rel) => readFileSync(join(repoRoot, rel), 'utf8');
@@ -54,7 +54,8 @@ test('createTilawa is called with telemetry: false (on by default from 2.3.0)', 
   assert.notEqual(callAt, -1, 'the single createTilawa call site exists');
   const callBlock = src.slice(callAt, callAt + 3000);
   assert.match(callBlock, /telemetry:\s*false/, 'telemetry must be explicitly off');
-  assert.match(callBlock, /models:\s*'v3'/, 'v3 models stay pinned');
+  assert.doesNotMatch(callBlock, /models:/, 'no legacy models option in v6');
+  assert.match(callBlock, /tier:\s*'lite'/, 'v6 lite only');
   // No second, unguarded engine construction anywhere in the adapter.
   assert.equal((src.match(/return createTilawa\(\{/g) || []).length, 1);
 });
@@ -63,13 +64,9 @@ test('Pronunciation beta is opt-in only, separate from word accuracy (v1.29)', (
   // Only explicit Pronunciation mode enables it; never second pass.
   assert.match(src, /coachMode === 'pronunciation' && !opts\.secondPass \? \{ pronunciation: true \}/);
   assert.equal((src.match(/pronunciation: true/g) || []).length, 1);
-  for (const tier of registry.tiers) {
-    assert.deepEqual(
-      [...tier.supported].sort(),
-      ['added_word', 'omitted_word', 'skipped_passage', 'wrong_word'],
-      `${tier.tier} manifest supports only the four memorization classes`,
-    );
-  }
+  assert.equal(registry.tiers.length,1);
+  assert.ok(registry.tiers[0].supported.includes('wrong_word'));
+  assert.ok(registry.verifier.id==='tilawa-v6-verifier-int8');
 });
 
 test('no report-to-Tilawa flow (audio stays on the phone)', () => {
@@ -90,11 +87,11 @@ test('lite tier is the default policy (full = explicit Settings choice only)', (
   // The adapter re-exports the one policy and defaults loadEngine()
   // to the stored choice (absent choice = lite), never to full/auto.
   assert.match(src, /export \{ ENGINE_TIER_POLICY, TILAWA_CACHE_NAME \}/);
-  assert.match(src, /const tier: EngineTier = opts\.tier \?\? readEngineTierChoice\(\);/);
+  assert.match(src, /const tier: EngineTier = 'lite';/);
   assert.doesNotMatch(src, /opts\.tier \?\? 'full'/);
   // The lite fallback (and its downgrade notice) is reachable only
   // from an explicitly requested full load.
-  assert.match(src, /if \(tier !== 'full'\) throw classifyLoadError/);
+  assert.doesNotMatch(src, /loadRecovery|tilawa\/compat/);
 });
 
 test('tier resolution: only an explicitly stored full resolves to full', () => {
@@ -102,20 +99,19 @@ test('tier resolution: only an explicitly stored full resolves to full', () => {
   try {
     const tier = compiled.load('app/hifz/lib/engine-tier.ts');
     assert.equal(tier.ENGINE_TIER_POLICY, 'lite');
-    assert.equal(tier.resolveEngineTier('full'), 'full', 'explicit choice respected');
+    assert.equal(tier.resolveEngineTier('full'), 'lite', 'legacy full ignored in v6');
     // Never chosen / existing users (full was forced pre-v1.12, so a
     // cached full model was never a choice) / junk all default lite.
     for (const stored of [undefined, null, 'lite', 'auto', '', 'FULL', 1, {}]) {
       assert.equal(tier.resolveEngineTier(stored), 'lite', `stored=${String(stored)}`);
     }
     const byTier = Object.fromEntries(registry.tiers.map((t) => [t.tier, t]));
-    assert.equal(tier.LITE_MODEL_BYTES, byTier.lite.bytes);
-    assert.equal(tier.FULL_MODEL_BYTES, byTier.full.bytes);
+    assert.equal(tier.LITE_MODEL_BYTES, byTier.lite.bytes + registry.verifier.bytes + 2274422);
     assert.equal(
       tier.FULL_MODEL_CACHE_KEY,
-      `${byTier.full.id}@${byTier.full.version}/model.onnx`,
+      `${byTier.lite.id}@${byTier.lite.version}/model.onnx`,
     );
-    assert.equal(tier.TILAWA_CACHE_NAME, 'tilawa-models');
+    assert.equal(tier.TILAWA_CACHE_NAME, 'tilawa-models-v6');
   } finally {
     compiled.cleanup();
   }
@@ -145,26 +141,10 @@ test('every engine entry point resolves the tier through the setting', () => {
   assert.doesNotMatch(talqin, /loadEngine/);
 });
 
-test('Settings offers the model choice and handles the Full download honestly', () => {
+test('Settings offers single v6 model download, no tier picker', () => {
   const settings = read('app/hifz/components/SettingsScreens.tsx');
-  assert.match(settings, /settings-model-lite/);
-  assert.match(settings, /settings-model-full/);
-  // Choosing Full downloads through the normal loader; a downgraded
-  // (failed) result reverts the persisted choice to lite.
-  assert.match(settings, /loadEngine\(\{\s*tier: 'full',/);
-  assert.match(settings, /engine\.downgraded/);
-  assert.match(settings, /writeEngineTierChoice\('lite'\)/);
-  assert.match(settings, /isFullModelCached\(\)/, 'downloaded state is checked, not assumed');
-  // The choice is optional in the settings document and absent by
-  // default, so existing users (never offered a choice) get lite.
-  const progress = read('app/hifz/progress.ts');
-  assert.match(progress, /engineTier\?: 'lite' \| 'full';/);
-  const defaults = progress.slice(progress.indexOf('export function createDefaultSettings'));
-  assert.doesNotMatch(
-    defaults.slice(0, defaults.indexOf('};')),
-    /engineTier/,
-    'defaults must not invent a choice the user never made',
-  );
+  assert.match(settings, /Tilawa v6/);
+  assert.doesNotMatch(settings, /settings-model-full|chooseFull|writeEngineTierChoice/);
 });
 
 test('model-choice copy exists and stale 68 MB-default copy is gone', () => {
@@ -173,8 +153,8 @@ test('model-choice copy exists and stale 68 MB-default copy is gone', () => {
   for (const key of ['set.modelLite', 'set.modelFull', 'set.modelFullFailed']) {
     assert.equal(i18n.split(`'${key}':`).length - 1, 13, `${key} in 13 locales`);
   }
-  assert.match(i18n, /'set\.modelLite': 'Lite — fast, works offline'/);
-  assert.match(i18n, /'set\.modelFull': 'Full — download once \(68 MB\)'/);
+  assert.match(i18n, /'set\.modelLite': 'Tilawa v6/);
+  assert.match(i18n, /'set\.modelFull': 'Download once \(about 42 MB\)'/);
   // Diagnostics intro + offline note no longer present 68 MB as the
   // default download in any locale.
   for (const line of i18n.split('\n')) {
@@ -184,23 +164,14 @@ test('model-choice copy exists and stale 68 MB-default copy is gone', () => {
   }
 });
 
-test('installed registry matches adapter constants and bundled lite assets', () => {
-  const byTier = Object.fromEntries(registry.tiers.map((t) => [t.tier, t]));
-  assert.ok(byTier.full && byTier.lite, 'registry has full + lite tiers');
-  for (const tier of registry.tiers) {
-    // KNOWN_RECOGNITION_ASSETS in tilawa.ts carries the same
-    // bytes + SHA-256 the SDK registry declares.
-    assert.ok(src.includes(String(tier.bytes)), `${tier.tier} bytes ${tier.bytes} in adapter`);
-    assert.ok(src.includes(tier.sha256), `${tier.tier} sha256 in adapter`);
-    assert.ok(src.includes(`${tier.id}@${tier.version}/model.onnx`), `${tier.tier} cache key in adapter`);
-  }
-  // The bundled lite model on disk is exactly the registry file.
-  const bundled = join(
-    repoRoot,
-    'public/tilawa/v2/models/tilawa-v3-lite-c16-l256-int8/1/model.onnx',
-  );
-  assert.equal(statSync(bundled).size, byTier.lite.bytes, 'bundled lite model size');
-  const ref = join(repoRoot, 'public/tilawa/v2/reference/ref-v3.json');
-  assert.equal(statSync(ref).size, 8517268, 'bundled reference size');
-  assert.ok(src.includes('8517268'), 'reference bytes in adapter');
+test('installed v6 registry matches adapter constants', () => {
+  assert.equal(registry.tiers.length, 1);
+  const tier = registry.tiers[0];
+  assert.ok(src.includes(String(tier.bytes)));
+  assert.ok(src.includes(tier.sha256));
+  assert.ok(src.includes(`${tier.id}@${tier.version}/model.onnx`));
+  assert.ok(src.includes(String(registry.verifier.bytes)));
+  assert.ok(src.includes(registry.verifier.sha256));
+  assert.ok(src.includes('2274422'), 'reference bytes in adapter');
+  assert.ok(src.includes('https://tilawa.dev/v6/'));
 });

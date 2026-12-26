@@ -178,9 +178,9 @@ export type EngineTier = 'auto' | 'full' | 'lite';
  */
 
 /** CDN base for the full tier (never bundled: 68 MB would breach Play's 150 MB AAB cap). */
-export const TILAWA_CDN_ASSET_BASE = 'https://tilawa.dev/v3/';
+export const TILAWA_CDN_ASSET_BASE = 'https://tilawa.dev/v6/';
 /** Path of the bundled lite assets inside the app (`public/tilawa/v2/`). */
-export const TILAWA_LOCAL_ASSET_PATH = '/tilawa/v2/';
+export const TILAWA_LOCAL_ASSET_PATH = '/tilawa/v6/';
 
 /**
  * Resolve the asset base for one tier (B-1, v1.7). Evaluated lazily at
@@ -333,7 +333,7 @@ export function classifyLoadError(err: unknown, fallbackStage: EngineLoadStage =
   }
   // No explicit stage from the SDK and the message names the
   // reference asset: the failure was the reference, not the model.
-  if (rawStage === undefined && /reference\/ref-v3\.json/i.test(message)) stage = 'reference';
+  if (rawStage === undefined && /reference\/ref-v6-45\.json/i.test(message)) stage = 'reference';
   return new EngineLoadError(stage, kind, err);
 }
 
@@ -1158,29 +1158,6 @@ export function autoTierLabel(): string {
  * once the engine is ready, so prepareMicrophone() always finds it.
  */
 let webModule: typeof import('@tilawa/core/web') | null = null;
-// A failed ORT registry remains failed for the document lifetime. Keep the
-// recognition algorithm and assets unchanged and retry the CPU runtime only.
-type CpuStart = typeof import('@tilawa/core/web')['createTilawa'];
-let recoveryLoader: Promise<CpuStart> | undefined;
-function loadRecovery(): Promise<CpuStart> {
-  if (recoveryLoader) return recoveryLoader;
-  recoveryLoader = new Promise<CpuStart>((resolve, reject) => {
-    const script = document.createElement('script');
-    script.src = new URL('/tilawa/compat/cpu.js', window.location.origin).href;
-    const timer = setTimeout(() => finish(), 15000);
-    function finish(start?: CpuStart) {
-      clearTimeout(timer);
-      script.remove();
-      if (start) resolve(start);
-      else reject(new Error('Cannot initialise bundled CPU recovery'));
-    }
-    script.onload = () => finish((window as Window & {IliRecovery142?: {start: CpuStart}}).IliRecovery142?.start);
-    script.onerror = () => finish();
-    document.head.appendChild(script);
-  }).catch((e) => { recoveryLoader = undefined; throw e; });
-  return recoveryLoader;
-}
-let preferRecovery = false;
 
 
 /**
@@ -1631,17 +1608,17 @@ export function prepareMicrophoneStandalone(): PreparedMicCapture {
  * the first attempt already stored (notably the shared reference).
  */
 const KNOWN_RECOGNITION_ASSETS: Record<string, { bytes: number; sha256: string }> = {
-  'tilawa-v3-lite-c16-l256-int8@1/model.onnx': {
-    bytes: 24869045,
-    sha256: '532f6195f75e4801ce4f99797de891debc5dc6bde27d9cfc4d9a8ab87409533a',
+  'tilawa-v6-lite-int8@2/model.onnx': {
+    bytes: 25730001,
+    sha256: 'fa3afec750979740f4477cee9837f9fbe07290eea239e11743baddb06f19d8a0',
   },
-  'tilawa-v3-full-c16-l256-int8@1/model.onnx': {
-    bytes: 68114094,
-    sha256: '411d8e8b2767953c456bb0fe1daa937b7de8631f8e88e8fbed647c3b09c4f6b0',
+  'tilawa-v6-verifier-int8@2/verifier.onnx': {
+    bytes: 13692713,
+    sha256: '292b3eb01361e3d6c43b4ab07f68770026708e74abd0f9b0a91fc95057299a2a',
   },
-  'reference/ref-v3.json': {
-    bytes: 8517268,
-    sha256: '9e9cdfa8e6cf394306b0980d9a0db33040aa187fbb1ad2c797271eaf555ed077',
+  'reference/ref-v6-45.json': {
+    bytes: 2274422,
+    sha256: '09d628ac59dde4dd5f2c6cb159a3019f1ac95761c012d2eea347991aadc8ee08',
   },
 };
 
@@ -1906,7 +1883,7 @@ if (typeof window !== 'undefined') {
  * construction, so the status line actually paints.
  */
 export async function loadEngine(opts: LoadEngineOptions = {}): Promise<RecitationEngine> {
-  const tier: EngineTier = opts.tier ?? readEngineTierChoice();
+  const tier: EngineTier = 'lite'; // Tilawa v6: single Lite+verifier set; legacy tier choice ignored
   const cached = sharedEnginePromises.get(tier);
   if (cached) {
     sharedEngineRefCount++;
@@ -1961,43 +1938,21 @@ export async function loadEngine(opts: LoadEngineOptions = {}): Promise<Recitati
         console.warn('[tilawa] v2 cache clear failed, will retry next load:', err);
       }
     }
-    let usedRecovery = false;
     const packaged = typeof document !== 'undefined' && typeof window !== 'undefined' &&
       (window.location.origin === 'https://localhost' || !!(window as Window & {Capacitor?: unknown}).Capacitor);
-    const createTilawa: CpuStart = async (options) => {
-      if (!preferRecovery) {
-        try {
-          // Packaged app: even Full uses local runtime files; only the
-          // model tier changes. Website: SDK defaults (CDN runtime).
-          return packaged
-            ? await web.createTilawa({ ...options, threads: 1, providers: ['wasm'],
-                wasmPaths: new URL('/tilawa/v2/runtime/ort/1.30.0/', window.location.origin).href })
-            : await web.createTilawa(options);
-        } catch (error) {
-          if (options?.signal?.aborted || isEngineAbortError(error)) throw error;
-          if (classifyLoadError(error, 'model').kind !== 'provider') throw error;
-          console.warn('[tilawa] Primary backend unavailable. Retrying with local CPU runtime.');
-        }
-      }
+    const createTilawa = async (options: Parameters<typeof web.createTilawa>[0]) => packaged
+      ? web.createTilawa({ ...options, threads: 1, providers: ['wasm'],
+          wasmPaths: new URL('/tilawa/v6/runtime/ort/1.30.0/', window.location.origin).href })
+      : web.createTilawa(options);
+    // One-time v6 cache migration: delete the old tilawa-models cache
+    // (v1/v2/v3/v5 assets) before first v6 load; v6 uses tilawa-models-v6
+    // keys. Fail-soft, flag only after success.
+    if (typeof localStorage !== 'undefined' && !localStorage.getItem('ili_tilawa_v6_migrated')) {
       try {
-        // CPU compatibility recovery (checker-load fix). v2.0 gates
-        // this to the packaged app; the website keeps it too — a
-        // provider failure in a phone browser must not brick the mic.
-        // On the website the recovery loads the LITE tier (the old
-        // website behaviour), never the 68 MB full model on CPU.
-        const start = await loadRecovery();
-        if (options?.signal?.aborted) throw new DOMException('Cancelled', 'AbortError');
-        const engine = await start(packaged ? options : {
-          ...options, tier: 'lite', assetBase: resolveTilawaAssetBase('lite'),
-        });
-        preferRecovery = usedRecovery = true;
-        console.info('[tilawa] Compatibility CPU runtime active');
-        return engine;
-      } catch (error) {
-        if (!isEngineAbortError(error)) recoveryLoader = undefined;
-        throw error;
-      }
-    };
+        if (typeof caches !== 'undefined') await caches.delete('tilawa-models');
+        localStorage.setItem('ili_tilawa_v6_migrated', '1');
+      } catch (err) { console.warn('[tilawa] old cache clear failed, will retry:', err); }
+    }
     // B-3: name a broken Cache API BEFORE the download starts — the
     // probe opens the cache and round-trips a test put/delete. A
     // failed probe does not block the load: the storage below falls
@@ -2015,8 +1970,8 @@ export async function loadEngine(opts: LoadEngineOptions = {}): Promise<Recitati
     // fraction is byte-weighted (model + reference = 0..0.9, warmup =
     // 0.9..1.0) and clamped so it NEVER decreases — including across
     // a lite-fallback retry, which resets the per-stage fractions.
-    const MODEL_BYTES: Record<'full' | 'lite', number> = { full: 68114094, lite: 24869045 };
-    const REFERENCE_BYTES = 8517268;
+    const MODEL_BYTES: Record<'full' | 'lite', number> = { full: 39422714, lite: 39422714 };
+    const REFERENCE_BYTES = 2274422;
     type ProgressStage = 'model' | 'reference' | 'warmup';
     const stageFractions: Record<ProgressStage, number> = { model: 0, reference: 0, warmup: 0 };
     let lastOverall = 0;
@@ -2059,10 +2014,7 @@ export async function loadEngine(opts: LoadEngineOptions = {}): Promise<Recitati
     const loadTier = (loadTier: EngineTier): Promise<Tilawa> => {
       currentLoadTier = loadTier;
       return createTilawa({
-        tier: loadTier,
-        // v3 models, pinned explicitly (2.4.0 defaults to "v3"; the pin
-        // survives any future default change).
-        models: 'v3',
+        tier: 'lite',
         // TELEMETRY OFF, always (2.3.0+): Tilawa sends anonymous usage
         // counts + error stacks to tilawa.dev BY DEFAULT from 2.3.0.
         // Our privacy promise (and the Play data-safety declaration)
@@ -2095,47 +2047,11 @@ export async function loadEngine(opts: LoadEngineOptions = {}): Promise<Recitati
             },
       });
     };
+    const effectiveTier: EngineTier = 'lite';
     let tilawa: Tilawa;
-    let effectiveTier: EngineTier = tier;
-    try {
-      tilawa = await loadTier(tier);
-    } catch (err) {
-      // LITE FALLBACK: full is only ever requested when the user
-      // explicitly chose it in Settings (lite is the default since
-      // 2026-12-14). If its 68 MB download fails (no network, CDN
-      // error), fall back to the lite model bundled in the app —
-      // same scores (v3 A/B) — so the mic is never bricked by a
-      // failed optional download. The failure is logged loudly and
-      // the engine reports its real tier + downgraded flag, so the
-      // fallback is observable, never silent; the downgrade notice
-      // therefore only ever shows to a user who chose full. No
-      // retry on abort: a cancelled load stays cancelled.
-      // Note: the lite retry loads everything from the bundled
-      // localhost assetBase, so it does not need the CDN — but if the
-      // retry itself fails (e.g. a damaged bundle), the load rejects
-      // as before.
-      const aborted = shared.internal.signal.aborted || isEngineAbortError(err);
-      if (aborted) throw err;
-      if (tier !== 'full') throw classifyLoadError(err, 'model');
-      console.error('[tilawa] full-tier load failed, falling back to bundled lite tier:', err);
-      effectiveTier = 'lite';
-      downgradedFlag = true;
-      // The retry starts its own stage fractions; the overall
-      // fraction stays clamped at its high-water mark (see above).
-      stageFractions.model = 0;
-      stageFractions.reference = 0;
-      stageFractions.warmup = 0;
-      try {
-        tilawa = await loadTier('lite');
-      } catch (retryErr) {
-        if (shared.internal.signal.aborted || isEngineAbortError(retryErr)) throw retryErr;
-        throw classifyLoadError(retryErr, 'model');
-      }
-      console.warn('[tilawa] lite fallback active: engine tier is lite, not full');
-    }
-    if (usedRecovery && !packaged) {
-      effectiveTier = 'lite';
-      downgradedFlag = tier !== 'lite';
+    try { tilawa = await loadTier('lite'); } catch (err) {
+      if (shared.internal.signal.aborted || isEngineAbortError(err)) throw err;
+      throw classifyLoadError(err, 'model');
     }
     // Permanent diagnostic: the adapter never reads backend/fallbacks —
     // log them once per load so live verification can report the actual
@@ -2151,12 +2067,12 @@ export async function loadEngine(opts: LoadEngineOptions = {}): Promise<Recitati
     const engine: RecitationEngine = {
       tier: tilawa.model.tier ?? effectiveTier,
       effectiveTier,
-      downgraded: effectiveTier !== tier,
+      downgraded: false,
       storageDegraded: storage.isDegraded(),
       modelId: tilawa.model.id,
       modelVersion: tilawa.model.version,
       backend: tilawa.model.backend,
-      fallbacks: [...(tilawa.model.fallbacks ?? []), ...(usedRecovery ? ['Local CPU compatibility runtime 1.22.0'] : [])],
+      fallbacks: [...(tilawa.model.fallbacks ?? [])],
       prepareMicrophone(): PreparedMicCapture {
         return prepareMicrophoneStandalone();
       },

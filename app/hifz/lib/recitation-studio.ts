@@ -348,6 +348,8 @@ export const PRONUNCIATION_RULES: Record<string, string> = {
   consonant_qaf_kaf: 'ق / ك', consonant_sad_sin: 'ص / س', consonant_dad_dal: 'ض / د',
   consonant_ta_ta: 'ط / ت', consonant_h_ha: 'ح / ه', consonant_ain_hamza: 'ع / ء',
   consonant_dhal_zay: 'ذ / ز', consonant_tha_sin: 'ث / س',
+  long_vowel: 'Long vowel', vowel_length: 'Vowel length', consonant_other: 'Consonant',
+  consonant_zha_dhal: 'ظ / ذ', consonant_kha_ha: 'خ / ح', consonant_shin_sin: 'ش / س',
 };
 
 /**

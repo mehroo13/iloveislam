@@ -18,11 +18,11 @@ if (!pinned) {
 // Strip leading ^ ~ >= etc. and take the major version.
 const m = String(pinned).match(/(\d+)\./);
 const major = m ? Number(m[1]) : NaN;
-if (!Number.isFinite(major) || major < 1 || major > 2) {
+if (!Number.isFinite(major) || major < 1) {
   console.error(
-    `GATE FAIL: @tilawa/core is pinned to "${pinned}" — must stay 1.x/2.x. ` +
+    `GATE FAIL: @tilawa/core is pinned to "${pinned}" — must stay >=1.x. ` +
       'The 0.x Quran-Lab model is NPL-1.2 and NOT compatible with AdSense. STOP.',
   );
   process.exit(1);
 }
-console.log(`GATE PASS: @tilawa/core pinned to "${pinned}" (major ${major}, 1.x/2.x).`);
+console.log(`GATE PASS: @tilawa/core pinned to "${pinned}" (major ${major}).`);

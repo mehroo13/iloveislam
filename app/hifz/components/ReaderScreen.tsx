@@ -7073,7 +7073,7 @@ export default function ReaderScreen({
         Math.max(1000, mainEl.clientHeight * 2)
       ) {
         if (!restoringRef.current) extend(range.end + 1);
-      } else if (mainEl.scrollTop > 0 && mainEl.scrollTop < 400) {
+      } else if (mainEl.scrollTop > 0 && mainEl.scrollTop < Math.max(1000, mainEl.clientHeight * 2)) { // v6: symmetric upward preload (was 400px, caused repeated swipes)
         /* No upward extend from exactly 0: a programmatic scroll
          * to the top (layout switch, jump, restore) fires check()
          * while the list is still in flux, and the prepend then

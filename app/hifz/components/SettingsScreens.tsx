@@ -37,15 +37,6 @@ import { applyReaderTheme, READER_THEME_EVENT, getReaderTheme, type StoredTheme 
 import { saveDisplayPrefs } from '../lib/display-apply';
 import { DisplayButton } from './DisplaySheet';
 import { loadSettings, saveSettings } from '../progress';
-import {
-  FULL_MODEL_BYTES,
-  isFullModelCached,
-  readEngineChoice,
-  readEngineTierChoice,
-  writeEngineAutoChoice,
-  writeEngineTierChoice,
-  type EngineModelChoice,
-} from '../lib/engine-tier';
 import { DEFAULT_TRANSLATION_ID } from '../progress';
 import { RECITERS, TAFSIRS, TRANSLATIONS, groupByLanguage, localizedCatalogueLang, reciterName, tafsirName, translationName } from '../../quran/lib';
 import { SOUND_EFFECTS, playSoundEffect, type SoundEffectId } from '../lib/sounds';
@@ -393,252 +384,36 @@ export function SummaryRow({
  */
 export function RecitationModelPicker() {
   const t = useT();
-  const [choice, setChoice] = useState<'auto' | EngineModelChoice>(() => readEngineChoice());
-  const [fullState, setFullState] = useState<
-    'checking' | 'not-downloaded' | 'downloading' | 'ready' | 'failed'
-  >('checking');
-  const [percent, setPercent] = useState<number | null>(null);
-  // Downloaded for this session but the device could not save it
-  // (Cache API unavailable): Full works now, re-downloads next launch.
-  const [fullNotSaved, setFullNotSaved] = useState(false);
-  const aliveRef = useRef(true);
-  /** AbortController for the in-flight Full download (Cancel
-   * button). Aborting cancels this screen's wait even when it
-   * JOINED a shared load another screen started; the shared
-   * download itself continues only while another caller waits. */
-  const fullAbortRef = useRef<AbortController | null>(null);
-  const fullDownloadingRef = useRef(false);
-  useEffect(() => {
-    aliveRef.current = true;
-    void isFullModelCached().then((cached) => {
-      if (!aliveRef.current) return;
-      setFullState((prev) =>
-        prev === 'checking' ? (cached ? 'ready' : 'not-downloaded') : prev,
-      );
-    });
-    return () => {
-      aliveRef.current = false;
-    };
-  }, []);
-
-  const chooseLite = () => {
-    writeEngineTierChoice('lite');
-    setChoice('lite');
-  };
-  const chooseAuto = async () => {
-    // Automatic never downloads Full; it uses Full only if already
-    // cached and a measured take was fast, otherwise Lite.
-    writeEngineAutoChoice(await isFullModelCached());
-    setChoice('auto');
-  };
-
-  const [modelPrompt, setModelPrompt] = useState(false);
-  const cancelFullDownload = () => {
-    fullAbortRef.current?.abort();
-  };
-
-  const chooseFull = async (confirmedMetered = false) => {
-    if (fullState === 'downloading' || fullDownloadingRef.current) return;
-    // v1.18: the 68 MB model obeys Download-over like every
-    // other large download. Cached model needs no network.
-    if (!confirmedMetered && fullState !== 'ready') {
-      const decision = decideDownload({
-        pref: readDownloadOver(),
-        status: await getNetworkStatus(),
-        kind: 'model',
-      });
-      if (!decision.allowed) {
-        if (decision.needsPrompt) setModelPrompt(true);
-        else setFullState('failed');
-        return;
-      }
-    }
-    setModelPrompt(false);
-    writeEngineTierChoice('full');
-    setChoice('full');
-    setFullState('downloading');
-    setPercent(null);
-    setFullNotSaved(false);
-    fullDownloadingRef.current = true;
-    const abort = new AbortController();
-    fullAbortRef.current = abort;
+  const [state, setState] = useState<'idle'|'downloading'|'ready'|'failed'>('idle');
+  const [percent, setPercent] = useState<number|null>(null);
+  const abortRef = useRef<AbortController|null>(null);
+  const download = async () => {
+    if (state==='downloading') return;
+    setState('downloading'); setPercent(null);
+    const abort = new AbortController(); abortRef.current = abort;
     try {
-      // Dynamic import: the engine adapter stays out of the
-      // Settings bundle until the user actually picks Full.
-      // Joining a load already in flight (reader idle warm, coach)
-      // still reports progress and honours this signal: loadEngine
-      // multiplexes progress to joiners and rejects a cancelled
-      // joiner without killing the shared download for others.
       const { loadEngine } = await import('../lib/tilawa');
-      const engine = await loadEngine({
-        tier: 'full',
-        signal: abort.signal,
-        onProgress: (prog) => {
-          if (aliveRef.current && !abort.signal.aborted) {
-            setPercent(Math.round(prog.overallFraction * 100));
-          }
-        },
-      });
-      // Cancelled while joining a shared load that still resolved
-      // for another caller: the user's cancel stands — do not mark
-      // Full chosen/ready off a load they walked away from.
-      if (abort.signal.aborted) {
-        if (readEngineTierChoice() === 'full') writeEngineTierChoice('lite');
-        if (aliveRef.current) {
-          setChoice(readEngineTierChoice());
-          setFullState('checking');
-          void isFullModelCached().then((cached) => {
-            if (aliveRef.current) setFullState(cached ? 'ready' : 'not-downloaded');
-          });
-        }
-        return;
-      }
-      if (engine.downgraded || engine.effectiveTier !== 'full') {
-        // The download failed and bundled Lite is serving. Revert
-        // the persisted choice (unless the user already switched
-        // back to Lite while it downloaded) and say so plainly.
-        if (readEngineTierChoice() === 'full') writeEngineTierChoice('lite');
-        if (aliveRef.current) {
-          setChoice(readEngineTierChoice());
-          setFullState('failed');
-        }
-        return;
-      }
-      if (aliveRef.current) {
-        // Respect a switch back to Lite made during the download:
-        // the model is ready either way, the choice is theirs.
-        setChoice(readEngineTierChoice());
-        setFullState('ready');
-        setFullNotSaved(engine.storageDegraded);
-      }
-    } catch (err) {
-      const cancelled =
-        abort.signal.aborted ||
-        (err instanceof Error && err.name === 'AbortError');
-      if (readEngineTierChoice() === 'full') writeEngineTierChoice('lite');
-      if (aliveRef.current) {
-        setChoice(readEngineTierChoice());
-        if (cancelled) {
-          // A user cancel is not a failure: back to the honest
-          // cached/not-downloaded state, no error copy.
-          setFullState('checking');
-          void isFullModelCached().then((cached) => {
-            if (aliveRef.current) setFullState(cached ? 'ready' : 'not-downloaded');
-          });
-        } else {
-          setFullState('failed');
-        }
-      }
-    } finally {
-      fullDownloadingRef.current = false;
-      if (fullAbortRef.current === abort) fullAbortRef.current = null;
-      if (aliveRef.current) setPercent(null);
-    }
+      await loadEngine({ signal: abort.signal, onProgress:(p)=>setPercent(Math.round(p.overallFraction*100)) });
+      setState('ready');
+    } catch { setState(abort.signal.aborted ? 'idle' : 'failed'); }
   };
-
-  const fullSub =
-    fullState === 'downloading'
-      ? percent !== null
-        ? t('set.modelFullDownloading').replace('{percent}', String(percent))
-        : t('set.modelFullDownloadingPlain')
-      : fullState === 'ready'
-        ? fullNotSaved
-          ? t('set.modelFullNotSaved')
-          : t('set.modelFullReady')
-        : fullState === 'not-downloaded' || fullState === 'failed'
-          ? t('set.modelFullNotDownloaded')
-          : undefined;
-
   return (
-    <div className="mt-4">
-      <Card>
-        <div className="flex w-full flex-col gap-1 px-4 py-[14px]">
-          <span className="text-[15px] font-semibold" style={{ color: INK }}>
-            {t('set.model')}
-          </span>
-        </div>
-        <Divider />
-        <RadioRow
-          label={t('studio.auto')}
-          sub={t('set.modelNote')}
-          selected={choice === 'auto'}
-          onSelect={() => void chooseAuto()}
-          testId="settings-model-auto"
-        />
-        <Divider />
-        <RadioRow
-          label={t('set.modelLite')}
-          sub={t('set.modelLiteSub')}
-          selected={choice === 'lite'}
-          onSelect={chooseLite}
-          testId="settings-model-lite"
-        />
-        <Divider />
-        <RadioRow
-          label={t('set.modelFull')}
-          sub={fullSub}
-          selected={choice === 'full'}
-          onSelect={() => void chooseFull()}
-          testId="settings-model-full"
-        />
-      </Card>
-      {fullState === 'downloading' && (
-        <button
-          type="button"
-          data-testid="model-download-cancel"
-          onClick={cancelFullDownload}
-          className="mt-2 min-h-12 rounded-full border border-[#D1D5DB] bg-white px-4 py-2 text-sm font-semibold text-[#111827]"
-        >
+    <div>
+      <SummaryRow label={t('set.model')} sub="Tilawa v6" />
+      <Note>{t('set.modelNote')}</Note>
+      {state==='ready' ? <Note>{t('set.modelFullReady')}</Note> : (
+        <button type="button" onClick={()=>void download()} disabled={state==='downloading'}
+          className="mt-2 min-h-12 rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white disabled:opacity-60">
+          {state==='downloading' ? t('set.modelFullDownloading').replace('{percent}', String(percent ?? 0)) : t('set.modelFullNotDownloaded')}
+        </button>
+      )}
+      {state==='downloading' && (
+        <button type="button" onClick={()=>abortRef.current?.abort()}
+          className="ml-2 mt-2 min-h-12 rounded-full border border-[#D1D5DB] bg-white px-4 py-2 text-sm font-semibold text-[#111827]">
           {t('common.cancel')}
         </button>
       )}
-      {modelPrompt && (
-        <div
-          role="alertdialog"
-          aria-label={t('dl.overMobileTitle')}
-          className="mt-2 rounded-lg border border-[#FDE68A] bg-[#FFFBEB] px-3 py-2"
-        >
-          <p className="text-[13px] leading-relaxed text-[#374151]">
-            {t('dl.modelMobileWarn').replace('{size}', formatBytes(FULL_MODEL_BYTES))}
-          </p>
-          <div className="mt-2 flex flex-wrap gap-2">
-            <button
-              type="button"
-              data-testid="model-download-now"
-              onClick={() => void chooseFull(true)}
-              className="min-h-12 rounded-full bg-[#102E26] px-4 py-2 text-sm font-semibold text-white"
-            >
-              {t('dl.downloadNow')}
-            </button>
-            <button
-              type="button"
-              data-testid="model-wait-wifi"
-              onClick={() => setModelPrompt(false)}
-              className="min-h-12 rounded-full border border-[#E8EAED] bg-white px-4 py-2 text-sm font-semibold text-[#111827]"
-            >
-              {t('dl.waitWifi')}
-            </button>
-            <button
-              type="button"
-              data-testid="model-prompt-cancel"
-              onClick={() => setModelPrompt(false)}
-              className="min-h-12 rounded-full px-4 py-2 text-sm font-semibold text-[#6B7280]"
-            >
-              {t('common.cancel')}
-            </button>
-          </div>
-        </div>
-      )}
-      {fullState === 'failed' && (
-        <p
-          role="status"
-          className="mt-2 rounded-lg border border-[#FDE68A] bg-[#FFFBEB] px-3 py-2 text-[13px] font-semibold"
-          style={{ color: '#92400E' }}
-        >
-          {t('set.modelFullFailed')}
-        </p>
-      )}
-      <Note>{t('set.modelNote')}</Note>
+      {state==='failed' && <Note>{t('set.modelFullFailed')}</Note>}
     </div>
   );
 }
