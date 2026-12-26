@@ -164,6 +164,21 @@ async function fetchReaderPageUncoalesced(
     if (local) {local147.set(url,local);if(local147.size>4)local147.delete(local147.keys().next().value!);return local;}
   }
   const cache = await openPageCache();
+  // v6: cache-first for validated hits (Quran page data is immutable);
+  // background revalidate refreshes corrections without blocking scroll.
+  if (cache) {
+    const hit = await cachedPage(cache, page, edition);
+    if (hit) {
+      void fetch(url).then(async (res) => {
+        if (!res.ok) return;
+        const data = (await res.json()) as ReaderPageData;
+        if (validateReaderPage(data, page).ok) {
+          await cache.put(url, new Response(JSON.stringify(data), { headers: { 'content-type': 'application/json' } })).catch(() => {});
+        }
+      }).catch(() => {});
+      return hit;
+    }
+  }
   try {
     const res = await fetch(url);
     if (!res.ok) throw new Error(`reader page ${page}: ${res.status}`);
@@ -187,7 +202,7 @@ async function fetchReaderPageUncoalesced(
     }
     if (cache) {
       try {
-        await cache.put(
+        void cache.put(
           url,
           new Response(JSON.stringify(trimReaderPageData(data)), {
             headers: { 'Content-Type': 'application/json' },

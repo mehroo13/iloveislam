@@ -114,8 +114,8 @@ export default function QuranRecitationCheckerGuide() {
         <div className={card}>
           <p className="text-sm leading-relaxed text-[#6B7280]">
             A Quran recitation checker listens while you recite and tells you, word by word,
-            whether you said the verse correctly. On this site the checker is the AI coach:
-            in your browser. You recite aloud, and it shows you
+            whether you said the verse correctly. On this site the checker is the AI coach
+            in your browser, powered by Tilawa v6 on your device. You recite aloud, and it shows you
             straight away which words were right and which were skipped or wrong — so you can
             fix mistakes at once instead of practising them into habit.
           </p>

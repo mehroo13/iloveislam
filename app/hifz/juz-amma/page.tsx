@@ -56,7 +56,7 @@ export default function JuzAmmaPage() {
         </div>
         <p className="mt-1 text-sm leading-relaxed text-[#6B7280]">
           <T k="juzAmma.introA" n={totalAyahs} />{' '}
-          <TLink k="juzAmma.juz30" href="/hifz/juz/30" className="font-semibold text-[#15803D] underline" />.
+          <TLink k="juzAmma.juz30" href="/hifz/juz-amma" className="font-semibold text-[#15803D] underline" />.
         </p>
         <div className="mt-4 flex flex-wrap gap-2">
           <Link
