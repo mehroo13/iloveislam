@@ -151,7 +151,21 @@ export function regroupEditionPage(
         char_type_name: 'end',
       });
     }
-    out.push({ ...entry.verse, words });
+    // Parity with the client regroup (mushaf-layout-client): a split
+    // ayah carries its COMPLETE reference text + first-token offset,
+    // so mic word numbering and highlight keys stay canonical on
+    // online edition pages too, not only offline-constructed ones
+    // (Workstream C: the server copy omitted both).
+    const full = entry.verse.words.filter((w) => w.char_type_name !== 'end');
+    const split = words[0].position !== 1 || (last !== undefined && last[0] !== editionPage);
+    if (split && full.length > 0) {
+      const readerFirstToken = full.slice(0, words[0].position - 1).reduce((n, w) =>
+        n + (w.text_uthmani.match(/\S+/g)?.length ?? 0), 0);
+      out.push({ ...entry.verse, words, readerFirstToken,
+        readerReference: full.map((w) => w.text_uthmani).join(' ') });
+    } else {
+      out.push({ ...entry.verse, words });
+    }
   }
   out.sort((a, b) => {
     const [sa, aa] = verseKeyParts(a.verse_key);

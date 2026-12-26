@@ -105,6 +105,7 @@ import {
   type AggregatedLoadProgress,
   type StopStage, isCapacitorApp } from '../lib/mic-state';
 import { setMicBackHandler, useModalBackHandler } from './HifzShared';
+import { coachContextAyahs, filterCoachResult } from '../lib/coach-context';
 
 /** One Quran.com audio segment: [wordIndex0, wordPosition1, startMs, endMs]. */
 export type AudioSegment = [number, number, number, number];
@@ -1129,9 +1130,14 @@ export default function RecitationCoach({
     // on a newer take.
     const generation = takeGuardRef.current.next();
     sessionIdRef.current = newSessionId();
-    const expected = [
-      { surah: current.surah, ayah: current.ayah, text: current.text, uthmaniText: current.uthmaniText },
-    ];
+    /* v6.2: declare following ayahs as context when the practised
+     * ayah is too short to lock on its own (1-3 word ayahs never
+     * lit at all). Scoring/display stay target-only: onWord drops
+     * context events and filterCoachResult reduces the result. */
+    const contextAyahs = coachContextAyahs(ayahs, currentIndex);
+    const expected = contextAyahs.map((a) => ({
+      surah: a.surah, ayah: a.ayah, text: a.text, uthmaniText: a.uthmaniText,
+    }));
     // The options object is built first so the call itself can be
     // guarded on one line (see below).
     studioHelpRef.current = new Set(); coachHintPosRef.current=0; try{detectMistakesCacheRef.current=loadSettings().detectMistakes!==false;}catch{}
@@ -1144,9 +1150,10 @@ export default function RecitationCoach({
       verifySecond: readStudioPrefs().verify,
       surah,
       fromAyah: current.ayah,
-      toAyah: current.ayah,
+      toAyah: contextAyahs[contextAyahs.length - 1].ayah,
       expected,
       onWord: (e: WordEvent) => {
+        if (e.surah !== current.surah || e.ayah !== current.ayah) return; // context ayah: evidence only, never displayed/scored
         if (e.status === 'not-reached') return; // live events are correct/wrong/missed/extra/uncertain/self-corrected/provisional/withdrawn
         // Detection off (Settings → Recitation): follow-along only —
         // the live red flags never appear; only confirmed correct
@@ -1365,7 +1372,7 @@ export default function RecitationCoach({
         setMicDeviceLost(true);
       }
     }, 2000);
-  }, [current, surah, settings, stopAudio, abortLiveSession, displayRanksForRef]);
+  }, [current, ayahs, currentIndex, surah, settings, stopAudio, abortLiveSession, displayRanksForRef]);
 
   const stopRecording = useCallback(async () => {
     // D-10 (v1.7): one stop per take — a second stop (double-tap,
@@ -1415,12 +1422,12 @@ export default function RecitationCoach({
     stopAbortRef.current = stopAbort;
     let res: SessionResult;
     try {
-      res = await session.stop({
+      res = filterCoachResult(await session.stop({
         signal: stopAbort.signal,
         onStage: (stage) => {
           setStopStage(stage);
         },
-      });
+      }), current);
     } catch (err) {
       console.error('[RecitationCoach] stop failed', err);
       if (sessionRef.current === session) sessionRef.current = null;

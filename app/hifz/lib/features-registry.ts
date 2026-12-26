@@ -149,8 +149,8 @@ export const FEATURES_REGISTRY: FeatureEntry[] = [
   a('weeklyActivity', 'feat.title.weeklyActivity', 'progress', 'chart', 'teal', dashTab('Activity'), 'weekly activity streak statistics badges achievements', { kind: 'dashboard', descKey: 'feat.desc.progress' }),
   a('achievements', 'feat.title.achievements', 'progress', 'trophy', 'gold', dashTab('Activity'), 'badges achievements streak statistics', { kind: 'dashboard', descKey: 'feat.desc.milestones' }),
   // Community nested
-  a('groups', 'feat.title.groups', 'community', 'trophy', 'teal', dashTab('Community'), 'my groups join group create group community', { kind: 'dashboard', descKey: 'feat.desc.leagues' }),
-  a('joinGroup', 'dash.joinGroup', 'community', 'trophy', 'teal', dashTab('Community'), 'join a group group code', { kind: 'dashboard', descKey: 'feat.desc.leagues' }),
+  a('groups', 'feat.title.groups', 'community', 'trophy', 'teal', dashTab('Community'), 'my groups create group community join', { kind: 'dashboard', descKey: 'feat.desc.leagues' }),
+  a('joinGroup', 'dash.joinGroup', 'community', 'trophy', 'teal', dashTab('Community'), 'join group join a group group code', { kind: 'dashboard', descKey: 'feat.desc.leagues' }),
   a('createGroup', 'dash.createGroup', 'community', 'trophy', 'gold', dashTab('Community'), 'create a group share code', { kind: 'dashboard', descKey: 'feat.desc.leagues' }),
   a('savedLessons', 'lesson.saved', 'community', 'book', 'gold', studio('lessons'), 'saved lessons teacher feedback lesson code', { kind: 'studio', descKey: 'feat.desc.lessons' }),
   // Settings sections (exact section, never destructive actions)
@@ -209,7 +209,7 @@ export function searchFeatures(
     const desc = normaliseSearch(resolve(entry.descKey));
     const cat = normaliseSearch(resolve(catKey.get(entry.category) ?? ''));
     const keys = normaliseSearch(`${entry.keywords} ${entry.id}`);
-    const hay = `${title} ${desc} ${cat} ${keys}`;
+    const hay = `${title} ${desc} ${keys}`;
     if (!terms.every((term) => hay.includes(term))) return;
     let score = 0;
     if (title === q) score += 100;

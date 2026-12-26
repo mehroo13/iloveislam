@@ -31,6 +31,7 @@ export default async function MushafReaderPage() {
   const initial = await fetchReaderPage(1);
   return (
     <>
+      <h1 className="sr-only">Mushaf Reader — Read the Quran Continuously</h1>
       {/* SEO (2026-11-30, audit finding 5): the 604 mushaf pages formed
           a next-only chain 603 hops deep. This server-rendered,
           screen-reader-only index links every page from the landing —

@@ -105,7 +105,9 @@ export function regroupEditionPageClient(
       });
     }
     const full = entry.verse.words.filter(w => w.char_type_name !== 'end');
-    const split = full.length === map.length && (words[0].position !== 1 || last[0] !== editionPage);
+    // A fragment needs its complete reference even when the layout
+    // map's word count differs from the payload's (Workstream C).
+    const split = full.length > 0 && (words[0].position !== 1 || last[0] !== editionPage);
     if (split) {
       const readerFirstToken = full.slice(0,words[0].position-1).reduce((n,w) =>
         n + (w.text_uthmani.match(/\S+/g)?.length ?? 0),0);

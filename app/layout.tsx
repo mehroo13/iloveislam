@@ -33,7 +33,7 @@ export const metadata: Metadata = {
   authors: [{ name: 'I Love Islam', url: 'https://www.iloveislam.life' }],
   robots: { index: true, follow: true },
   alternates: {
-    canonical: 'https://www.iloveislam.life',
+    canonical: 'https://www.iloveislam.life/',
     // No hreflang (SEO 2026-12-25): the 13 UI locales (see
     // SUPPORTED_LOCALES in app/hifz/lib/i18n.ts) are client-side only —
     // one URL per page, no locale-specific URLs and no translated

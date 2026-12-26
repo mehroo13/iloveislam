@@ -36,6 +36,7 @@ import {V150} from '../lib/study150';
 import { bundledRecitations } from '../data/bundled-recitations';
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { useRouter } from 'next/navigation';
 import dynamic from 'next/dynamic';
 import {
@@ -102,7 +103,10 @@ import { migrateToIdb } from '../lib/store';
 import { audioDisplayKeys, readerWordKey } from '../lib/reader-words';
 import { splitWords, splitSpokenWords, type RefWord } from '../lib/alignment';
 import { tokenIndexOfSpoken } from '../lib/word-numbering';
-import { contiguousPassage } from '../lib/mic-page-crossing';
+import { contiguousPassage, ensureEntryContext } from '../lib/mic-page-crossing';
+import { deepLinkMicAnchor, editionSwitchIntent, jumpTargetStillIntent, noLockRescueSurah } from '../lib/mic-start';
+import { chromiumSyncCompensation, prependInsertDecision, upwardPrependAllowed } from '../lib/scroll-prepend';
+import { readerColumnOffset, readerColumnWidth } from '../lib/mushaf-column';
 import { hasGrade, reviewGreens } from '../lib/reader-review';
 import { MIN_READER_SESSION_MS, saveReaderSession, surahName } from '../lib/reader-sessions';
 import { newCoachSessionId } from '../lib/session-records';
@@ -1080,6 +1084,11 @@ export default function ReaderScreen({
     (id: MushafEditionId) => {
       const switchSequence = ++editionSwitchSequence.current;
       if (id === editionRef.current) return;
+      // Capture the mic start intent before cancelRestore clears it:
+      // the same ayah/surah stays chosen in the new print, or the
+      // mic falls back to the new page head (Workstream C).
+      const prevJumpSurah = jumpSurahRef.current;
+      const prevRestoreAyah = lastRestoreRef.current?.ayah ?? null;
       // A deliberate edition switch wins over a pending restore.
       cancelRestore();
       // Same ayah, different print: convert by verse, not page number
@@ -1102,9 +1111,19 @@ export default function ReaderScreen({
           pagesEditionRef.current = { [target]: id };
           setEdition(id);
           if (target !== page) setPage(target);
-          // The stored jump target belongs to the old edition's
-          // layout (surah first pages differ per edition).
-          setJumpSurah(null);
+          // Carry the start intent into the new edition (its page
+          // numbers differ, the ayah does not) — Workstream C.
+          const intent = editionSwitchIntent({
+            jumpSurah: prevJumpSurah,
+            lastRestoreAyah: prevRestoreAyah,
+            topAyah: topAyah ?? null,
+            targetPage: target,
+            jumpSurahPage: prevJumpSurah
+              ? (surahFirstPageForEdition(id)[prevJumpSurah.id] ?? null)
+              : null,
+          });
+          setJumpSurah(intent.jumpSurah);
+          lastRestoreRef.current = intent.lastRestore;
           setPages({ [target]: data });
           /* Continuous mode: restart the list at the new edition's
            * page — the range's other pages belong to the old
@@ -1298,6 +1317,18 @@ export default function ReaderScreen({
    * a second range change before the compensation runs would
    * overwrite it (see extend). */
   const pendingPrependRef = useRef<number | null>(null);
+  /* v6.2 wobble fix: a fetched upward page whose INSERTION is held
+   * until the scroll settles (WebKit deferred compensation would
+   * otherwise push the reading text down then snap back). The
+   * token invalidates the hold poll whenever prepend state is
+   * cleared (jump / edition switch / cancel), so a stale timer
+   * can never insert into a reset list. */
+  const prependHoldTokenRef = useRef(0);
+  /* Last upward gesture at the top of the loaded range (wheel up,
+   * swipe down, scroll-up key): at scrollTop 0 it produces no
+   * scroll event, so check() reads this stamp instead (B1). */
+  const gestureUpAtRef = useRef(0);
+  const prependHoldTimerRef = useRef<number | null>(null);
   /* Anchor for the prepend compensation (2026-11-29 jump-back fix):
    * the topmost ayah at the moment the prepend was armed, with its
    * document offset. The compensation measures how far THAT element
@@ -1396,6 +1427,11 @@ export default function ReaderScreen({
    * change) — a baseline from the old list would corrupt the
    * next compensation. */
   const clearPrependState = () => {
+    prependHoldTokenRef.current += 1;
+    if (prependHoldTimerRef.current !== null) {
+      window.clearTimeout(prependHoldTimerRef.current);
+      prependHoldTimerRef.current = null;
+    }
     stopPrependSampler();
     if (compensationTimerRef.current !== null) {
       window.clearTimeout(compensationTimerRef.current);
@@ -1961,7 +1997,10 @@ export default function ReaderScreen({
         }
         return 'text' as ReaderLayoutMode;
       })();
-    const ayah = hasLocation ? link.ayah : saved?.ayah ?? null;
+    // A bare ?surah=N is a chosen surah start, not a page: anchor on
+    // its first ayah (often mid-page under the previous surah's
+    // tail) so landing AND the mic start there (Workstream C).
+    const ayah = hasLocation ? deepLinkMicAnchor(link) : saved?.ayah ?? null;
     // Book has no scroll to land: the page commit IS the restore,
     // so there is no restoring window and saving stays live. (An
     // earlier version set restoringRef here unconditionally and
@@ -1978,11 +2017,14 @@ export default function ReaderScreen({
     pendingRestoreRef.current =
       layout === 'book' ? null : { page: target, ayah, since: Date.now() };
     if (layout !== 'book') restoreArmedAtRef.current = Date.now();
+    // The mic start intent is recorded in EVERY layout (one-page
+    // included): a mid-page surah start must not fall back to the
+    // page head at mic tap (Workstream C).
+    lastRestoreRef.current = { page: target, ayah };
     if (layout !== 'book') {
       // Arm the restore: hide the reader until the landing scroll
       // has put the saved ayah in place (see restoreHiding), and
       // reset the landing/verification bookkeeping.
-      lastRestoreRef.current = { page: target, ayah };
       restoreLandingsRef.current = 0;
       restoreLandedAtRef.current = 0;
       fontsHookedRef.current = false;
@@ -2009,7 +2051,9 @@ export default function ReaderScreen({
         /* storage unavailable */
       }
     }
-    setJumpSurah(null);
+    // A deep-linked surah stays the chosen surah (pill + mic start),
+    // exactly as a chapter-sheet tap sets it (Workstream C).
+    setJumpSurah(link.surah ? { id: link.surah, page: target } : null);
     // Move the anchor NOW (synchronously), then fetch the target
     // page in its edition: the layout-mode effect restarts the
     // continuous list at the new anchor page, and the
@@ -2487,6 +2531,11 @@ export default function ReaderScreen({
     setBookmarked(loadBookmarks().some((b) => b.kind === 'page' && b.page === visiblePage));
   }, [visiblePage]);
   const [contentWidth, setContentWidth] = useState(390);
+  /* Uncapped <main> width: the page column (contentWidth, capped
+   * at the 760px control column) is centred inside it on desktop
+   * (v6.2 desktop layout fix — the 520px cap left the Mushaf at
+   * the extreme left while controls centred at 760px). */
+  const [containerWidth, setContainerWidth] = useState(390);
   /* Measured <main> height (v1.18): flex leftover after header,
    * tip, control strip, status strip, footer, banner reserve and
    * safe areas. One-page fit scale reads width AND height. */
@@ -3349,6 +3398,10 @@ export default function ReaderScreen({
    *  (offline / surah tail not loaded) — do not retry the fetch +
    *  restart every poll for the same end. */
   const rolloverFailedEndRef = useRef<string | null>(null);
+  /** Start ayah of the current/last take: Retry re-declares the
+   *  SAME start instead of re-inferring from the topmost ayah
+   *  (which, for a mid-page surah start, is the previous surah). */
+  const lastMicStartRef = useRef<{ surah: number; ayah: number } | null>(null);
 
   /**
    * Build the session options for one segment of a take (mic round 2,
@@ -4417,11 +4470,20 @@ export default function ReaderScreen({
         const r = (el as HTMLElement).getBoundingClientRect();
         return r.bottom > vhTop && r.top < vhBottom;
       };
-      // (a) Last jump/restore target, if still visible (tap only).
+      // (a) Last jump/restore target, if it still expresses intent
+      // (tap only). Visible is not enough in a continuous list: a
+      // target scrolled past / far down the viewport is stale and
+      // must not override the live topmost ayah (Workstream C).
       const target = includeJumpTarget ? lastRestoreRef.current?.ayah : undefined;
       if (target) {
         const el = mainEl.querySelector(`[data-verse-key="${target}"]`);
-        if (el && visible(el)) {
+        if (el && jumpTargetStillIntent({
+          continuous: isContinuous,
+          visible: visible(el),
+          targetTop: (el as HTMLElement).getBoundingClientRect().top,
+          viewportTop: vhTop,
+          viewportHeight: vhBottom - vhTop,
+        })) {
           const [s, a] = target.split(':').map(Number);
           if (Number.isFinite(s) && Number.isFinite(a)) return { surah: s, ayah: a };
         }
@@ -4562,7 +4624,7 @@ export default function ReaderScreen({
           expected = rebuilt;
           startPos = pos;
         }
-        const sliced = contiguousPassage(expected.ayahs,startPos);
+        const sliced = ensureEntryContext(contiguousPassage(expected.ayahs,startPos), expected.ayahs, startAyah);
         // v1.37: cap applies to the extended passage.
         const sessionAyahs = capSessionAyahs(sliced);
         // v1.37 no-churn guard: a page-boundary rollover that cannot
@@ -4711,6 +4773,36 @@ export default function ReaderScreen({
           void restartTake('page-boundary', { surah: anchor.surah, ayah: anchor.ayah });
           return;
         }
+      }
+    }
+    // No-lock rescue (Workstream C): never locked + tracker holding
+    // + a different surah's first ayah visible in the upper half —
+    // the mid-page start deadlock (declared previous-surah tail,
+    // reciting the new surah). Roll onto that surah instead of
+    // highlighting nothing for the whole take.
+    if (!lastLockedAyahRef.current && holdingMsEarly >= 3000 && containerRef.current) {
+      const mainEl = containerRef.current;
+      const view = mainEl.getBoundingClientRect();
+      const starts: { surah: number; top: number }[] = [];
+      for (const el of Array.from(mainEl.querySelectorAll('[data-verse-key$=":1"]'))) {
+        const key = (el as HTMLElement).dataset.verseKey ?? '';
+        const surah = Number(key.split(':')[0]);
+        if (!Number.isFinite(surah)) continue;
+        const r = (el as HTMLElement).getBoundingClientRect();
+        if (r.bottom > view.top && r.top < view.bottom) starts.push({ surah, top: r.top });
+      }
+      const rescue = noLockRescueSurah({
+        segmentSurah: currentSegmentSurahRef.current,
+        lastLocked: lastLockedAyahRef.current,
+        holdingMs: holdingMsEarly,
+        visibleSurahStarts: starts,
+        viewportTop: view.top,
+        viewportHeight: view.bottom - view.top,
+      });
+      if (rescue !== null) {
+        console.log('[reader-mic] no-lock-rescue:', JSON.stringify({ from: currentSegmentSurahRef.current, to: rescue }));
+        void restartTake('surah-boundary', { surah: rescue, ayah: 1 });
+        return;
       }
     }
     if (!start) return;
@@ -4994,6 +5086,7 @@ export default function ReaderScreen({
     // never start the mic, v1.36) wins over the topmost/jump-target
     // inference, in both continuous and one-page modes.
     const startAyah = explicitStart ?? micStartAyah(true) ?? { surah: expected.surah, ayah: expected.fromAyah };
+    lastMicStartRef.current = startAyah;
     // MID-PAGE FIX (2026-12-01): declare the session passage from the
     // floor ayah — the ayah before the start ayah — not the page head.
     // Tilawa is a sequential tracker: on a mid-page start it spent
@@ -5034,7 +5127,7 @@ export default function ReaderScreen({
       try {
         const basePage = visibleTextRef.current?.page ?? pageRef.current;
         const fetched = await Promise.race([
-          Promise.all([basePage + 1, basePage + 2]
+          Promise.all([basePage - 1, basePage + 1, basePage + 2]
             .filter((n) => n >= 1 && n <= totalPages)
             .map((n) => fetchPage(n).catch(() => null))),
           new Promise<null[]>((resolve) => setTimeout(() => resolve([]), 240)),
@@ -5078,7 +5171,7 @@ export default function ReaderScreen({
     }
     // The page history may contain remote jumps within one surah.
     // Do not treat an unread gap as a sequence of omitted words.
-    const slicedAyahs = contiguousPassage(expected.ayahs,startPos);
+    const slicedAyahs = ensureEntryContext(contiguousPassage(expected.ayahs,startPos), expected.ayahs, startAyah);
     const sessionAyahs = capSessionAyahs(slicedAyahs);
     const sessionFromAyah = sessionAyahs[0].ayah;
     // TOKEN lists for this take's ayahs (see sessionExpectedTokensRef):
@@ -5337,8 +5430,26 @@ export default function ReaderScreen({
       return;
     }
     if (micStateRef.current === 'loading' || micStateRef.current === 'processing') return;
+    // A jump-surah the user has scrolled away from in a continuous
+    // list is stale intent: clear it so the live topmost ayah wins
+    // (Workstream C). One-page keeps it — the whole page is visible.
+    const mainEl = containerRef.current;
+    const jump = jumpSurahRef.current;
+    if (mainEl && jump && isContinuous) {
+      const el = mainEl.querySelector(`[data-verse-key^="${jump.id}:"]`);
+      const mainRect = mainEl.getBoundingClientRect();
+      const r = el?.getBoundingClientRect();
+      const still = r ? jumpTargetStillIntent({
+        continuous: true,
+        visible: r.bottom > mainRect.top && r.top < mainRect.bottom,
+        targetTop: r.top,
+        viewportTop: mainRect.top,
+        viewportHeight: mainRect.bottom - mainRect.top,
+      }) : false;
+      if (!still) setJumpSurah(null);
+    }
     V150.start(containerRef.current,startMic,jumpSurahRef.current,lastRestoreRef.current);
-  }, [startMic,stopMic,t]);
+  }, [startMic,stopMic,t,isContinuous,setJumpSurah]);
 
   // C4/C10 (v1.7): Back during a live take stops the take first —
   // the mic back handler runs before the reader's layer unwind in
@@ -5448,7 +5559,8 @@ export default function ReaderScreen({
       }
       sessionRef.current = null;
     }
-    void startMic();
+    // Same start ayah as the abandoned take (Workstream C).
+    void startMic(lastMicStartRef.current ?? undefined);
   }, [startMic, clearLiveMonitor]);
 
   /* ---------------- Phase 7 — Listen (audio playback) -------------
@@ -6546,13 +6658,15 @@ export default function ReaderScreen({
     return () => ro.disconnect();
   }, [page, layoutMode, pages, runShrinkCheck]);
 
-  // Track the content width (viewport, capped at phone width) so the
-  // scale and the slide distance follow resizes / rotations.
+  // Track the content width (viewport, capped at the 760px reader
+  // column) so the scale and the slide distance follow resizes /
+  // rotations. The uncapped container width centres that column.
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     const update = () => {
-      setContentWidth(Math.min(el.clientWidth, 520));
+      setContainerWidth(el.clientWidth);
+      setContentWidth(readerColumnWidth(el.clientWidth));
       setContentHeight(el.clientHeight);
     };
     update();
@@ -6978,48 +7092,81 @@ export default function ReaderScreen({
       } else if (target === range.start - 1 && target >= 1) {
         textExtendingRef.current = true;
         pendingPrependRef.current = mainEl.scrollHeight;
-        /* Capture scrollTop at arm time (2026-11-29 WebKit
-         * follow-up): the compensation subtracts movement the
-         * browser already applied (see the compensation effect). */
-        prependScrollTopAtArmRef.current = mainEl.scrollTop;
-        /* Prepend sampler baseline (2026-11-29 first-touch fix):
-         * the sampler keeps a ≤ 1-frame-old live scrollTop while
-         * the prepend is pending, so the compensation effect can
-         * tell browser-applied movement apart from the user's own
-         * scrolling (scroll events cannot — iOS defers them during
-         * momentum). */
         prependSampledScrollTopRef.current = mainEl.scrollTop;
         prependBrowserAppliedRef.current = null;
         prependLastMoveAtRef.current = Date.now();
         startPrependSampler();
-        /* Capture the compensation anchor (2026-11-29): the topmost
-         * ayah now, with its document offset. The compensation
-         * measures how far this element moved, so only height
-         * added above the viewport is compensated for. */
-        const anchorEl = topmostAyahIn(mainEl, visibleAnchors());
-        prependAnchorRef.current =
-          anchorEl && typeof anchorEl.dataset.verseKey === 'string'
-            ? {
-                key: anchorEl.dataset.verseKey,
-                top:
-                  anchorEl.getBoundingClientRect().top -
-                  mainEl.getBoundingClientRect().top +
-                  mainEl.scrollTop,
-              }
-            : null;
-        textRangeRef.current = { start: target, end: range.end };
-        setTextRange(textRangeRef.current);
+        const thresholdPx = Math.max(1000, mainEl.clientHeight * 2);
+        const token = ++prependHoldTokenRef.current;
+        /* v6.2 wobble fix: fetch at the two-viewport preload
+         * threshold (fast bidirectional loading preserved), but
+         * INSERT only when prependInsertDecision allows — on
+         * WebKit that is once the scroll settles, so the
+         * compensation write lands in the same quiet window and
+         * the reading text never visibly shifts. The anchor and
+         * baselines are captured at insertion, not at arm. */
+        const tryInsert = () => {
+          if (token !== prependHoldTokenRef.current) return;
+          const rangeNow = textRangeRef.current;
+          if (!rangeNow || rangeNow.start - 1 !== target) {
+            clearPrependState();
+            textExtendingRef.current = false;
+            return;
+          }
+          const decision = prependInsertDecision({
+            settled: isCompensationSettled(),
+            scrollTop: mainEl.scrollTop,
+            thresholdPx,
+            syncCompensation: chromiumSyncCompensation(navigator.userAgent),
+          });
+          if (decision === 'cancel') {
+            clearPrependState();
+            textExtendingRef.current = false;
+            return;
+          }
+          if (decision === 'hold') {
+            prependHoldTimerRef.current = window.setTimeout(tryInsert, 80);
+            return;
+          }
+          pendingPrependRef.current = mainEl.scrollHeight;
+          prependScrollTopAtArmRef.current = mainEl.scrollTop;
+          prependSampledScrollTopRef.current = mainEl.scrollTop;
+          prependBrowserAppliedRef.current = null;
+          const anchorEl = topmostAyahIn(mainEl, visibleAnchors());
+          prependAnchorRef.current =
+            anchorEl && typeof anchorEl.dataset.verseKey === 'string'
+              ? {
+                  key: anchorEl.dataset.verseKey,
+                  top:
+                    anchorEl.getBoundingClientRect().top -
+                    mainEl.getBoundingClientRect().top +
+                    mainEl.scrollTop,
+                }
+              : null;
+          textRangeRef.current = { start: target, end: rangeNow.end };
+          /* Insert + compensation in ONE synchronous commit: a
+           * deferred React render can paint the inserted page
+           * before the compensation layout effect runs (measured
+           * 615.9px displacement / layout-shift on prepend, B3).
+           * flushSync forces the render and its layout effects —
+           * including the compensation scroll — before paint. */
+          flushSync(() => setTextRange(textRangeRef.current));
+          textExtendingRef.current = false;
+        };
         fetchPage(target)
+          .then(() => {
+            tryInsert();
+          })
           .catch(() => {
             /* The prepended page never arrived: release the
              * compensation baseline, or the guard above would block
              * every further extension for the rest of the session
              * (the ref is otherwise only cleared when a prepend
              * actually lands). */
-            clearPrependState();
-          })
-          .finally(() => {
-            textExtendingRef.current = false;
+            if (token === prependHoldTokenRef.current) {
+              clearPrependState();
+              textExtendingRef.current = false;
+            }
           });
       }
     };
@@ -7072,12 +7219,15 @@ export default function ReaderScreen({
        * mount window (visible+3) is always inside the range and
        * upcoming pages render before they enter view. Still one
        * page per extend, re-checked on each range change. */
+      const upwardThreshold = Math.max(1000, mainEl.clientHeight * 2);
+      const atRangeTop = mainEl.scrollTop <= 0 && range.start > 1;
       if (
+        !atRangeTop &&
         mainEl.scrollHeight - mainEl.scrollTop - mainEl.clientHeight <
-        Math.max(1000, mainEl.clientHeight * 2)
+        upwardThreshold
       ) {
         if (!restoringRef.current) extend(range.end + 1);
-      } else if (mainEl.scrollTop > 0 && mainEl.scrollTop < Math.max(1000, mainEl.clientHeight * 2)) { // v6: symmetric upward preload (was 400px, caused repeated swipes)
+      } else if (mainEl.scrollTop < upwardThreshold) { // v6: symmetric upward preload (was 400px, caused repeated swipes); B1: exactly 0 included
         /* No upward extend from exactly 0: a programmatic scroll
          * to the top (layout switch, jump, restore) fires check()
          * while the list is still in flux, and the prepend then
@@ -7123,11 +7273,20 @@ export default function ReaderScreen({
         const stationary =
           prevTop !== null && Math.abs(mainEl.scrollTop - prevTop) <= 4;
         const quiet = Date.now() - lastUserScrollRef.current > 500;
-        const mayPrepend =
-          !scrollingDown &&
-          (scrollingUp || (stationary && quiet) || prevTop === null);
-        if (!restoringRef.current && !atLanding && mayPrepend)
-          extend(range.start - 1);
+        const mayPrepend = upwardPrependAllowed({
+          scrollTop: mainEl.scrollTop,
+          thresholdPx: upwardThreshold,
+          rangeStart: range.start,
+          restoring: restoringRef.current,
+          atLanding,
+          scrollingDown,
+          scrollingUp,
+          stationary,
+          quiet,
+          prevTopNull: prevTop === null,
+          gestureUpRecent: Date.now() - gestureUpAtRef.current < 1000,
+        });
+        if (mayPrepend) extend(range.start - 1);
       }
       const prevCheckTop = lastCheckScrollTopRef.current;
       if (prevCheckTop !== null && Math.abs(mainEl.scrollTop - prevCheckTop) > 24) {
@@ -7206,7 +7365,43 @@ export default function ReaderScreen({
     const onPointerUp = () => {
       pointerDownRef.current = false;
     };
+    /* B1 dead-end: at scrollTop 0 an upward gesture moves nothing
+     * and fires no scroll event, so check() would never run and
+     * the previous page could never load. Stamp the gesture and
+     * run check() directly (wheel up, swipe down, scroll-up key). */
+    const scheduleCheck = () => {
+      if (scheduled) return;
+      scheduled = true;
+      rafId = requestAnimationFrame(check);
+    };
+    const onWheelUp = (e: WheelEvent) => {
+      if (e.deltaY < 0 && mainEl.scrollTop <= 0) {
+        gestureUpAtRef.current = Date.now();
+        scheduleCheck();
+      }
+    };
+    let touchStartY: number | null = null;
+    const onTouchStartY = (e: TouchEvent) => {
+      touchStartY = e.touches[0]?.clientY ?? null;
+    };
+    const onTouchMoveDown = (e: TouchEvent) => {
+      const y = e.touches[0]?.clientY;
+      if (y !== undefined && touchStartY !== null && y - touchStartY > 12 && mainEl.scrollTop <= 0) {
+        gestureUpAtRef.current = Date.now();
+        scheduleCheck();
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (['ArrowUp', 'PageUp', 'Home'].includes(e.key) && mainEl.scrollTop <= 0) {
+        gestureUpAtRef.current = Date.now();
+        scheduleCheck();
+      }
+    };
     mainEl.addEventListener('scroll', onScroll, { passive: true });
+    mainEl.addEventListener('wheel', onWheelUp, { passive: true });
+    mainEl.addEventListener('touchstart', onTouchStartY, { passive: true });
+    mainEl.addEventListener('touchmove', onTouchMoveDown, { passive: true });
+    document.addEventListener('keydown', onKeyUp);
     mainEl.addEventListener('wheel', markUserScroll, { passive: true });
     mainEl.addEventListener('touchstart', onTouchStart, { passive: true });
     mainEl.addEventListener('touchmove', markUserScroll, { passive: true });
@@ -7220,6 +7415,10 @@ export default function ReaderScreen({
     return () => {
       observer?.disconnect();
       mainEl.removeEventListener('scroll', onScroll);
+      mainEl.removeEventListener('wheel', onWheelUp);
+      mainEl.removeEventListener('touchstart', onTouchStartY);
+      mainEl.removeEventListener('touchmove', onTouchMoveDown);
+      document.removeEventListener('keydown', onKeyUp);
       mainEl.removeEventListener('wheel', markUserScroll);
       mainEl.removeEventListener('touchstart', onTouchStart);
       mainEl.removeEventListener('touchmove', markUserScroll);
@@ -7355,7 +7554,7 @@ export default function ReaderScreen({
     // view. Read back now so normal finger movement in the next frame
     // cannot be mistaken for a failed write and apply the delta twice.
     // Keep the deferred path on WebKit, which can drop mid-touch writes.
-    if (/\b(?:HeadlessChrome|Chrome|Chromium)\//.test(navigator.userAgent)) {
+    if (chromiumSyncCompensation(navigator.userAgent)) {
       const start = mainEl.scrollTop;
       const goal = Math.min(start + delta, mainEl.scrollHeight - mainEl.clientHeight);
       mainEl.scrollTo({ top: goal, behavior: 'instant' });
@@ -7788,6 +7987,7 @@ export default function ReaderScreen({
         )
       : undefined,
   );
+  const columnOffset = readerColumnOffset(containerWidth);
   const mushafScale = mushafBox.renderScale;
   const mushafVisualWidth = mushafBox.scaledW;
   const mushafInnerWidth = mushafBox.innerW;
@@ -7813,8 +8013,8 @@ export default function ReaderScreen({
           while the sheet is open, so the top bar stays undimmed. */}
       {!immersive && (
       <header
-        className={`reader-header-safe relative flex shrink-0 items-center gap-2 border-b border-[#E8E8E4] px-3 py-2.5 ${openModal === 'sheet' ? 'z-50' : ''}`}
-        style={{ backgroundColor: PAGE_BG, ...(restoreHiding ? { visibility: 'hidden' as const } : null) }}
+        className={`reader-header-safe relative flex shrink-0 items-center gap-2 border-b border-[#E8E8E4] py-2.5 ${openModal === 'sheet' ? 'z-50' : ''}`}
+        style={{ backgroundColor: PAGE_BG, paddingInline: columnOffset + 12, ...(restoreHiding ? { visibility: 'hidden' as const } : null) }}
       >
         <button
           type="button"
@@ -7890,8 +8090,8 @@ export default function ReaderScreen({
       {showWordTip && !immersive && (
         <div
           data-testid="word-tip"
-          className="flex shrink-0 items-center justify-between gap-3 border-b border-[#E8E8E4] px-3 py-2"
-          style={{ backgroundColor: PAGE_BG, ...(restoreHiding ? { visibility: 'hidden' as const } : null) }}
+          className="flex shrink-0 items-center justify-between gap-3 border-b border-[#E8E8E4] py-2"
+          style={{ backgroundColor: PAGE_BG, paddingInline: columnOffset + 12, ...(restoreHiding ? { visibility: 'hidden' as const } : null) }}
         >
           <p className="text-[13px] leading-snug" style={{ color: MUTED }}>
             {t('reader.tipHoldWord')}
@@ -7928,7 +8128,9 @@ export default function ReaderScreen({
           className="shrink-0 border-b border-[#E8E8E4] pt-2"
           style={{ backgroundColor: PAGE_BG, ...(restoreHiding ? { visibility: 'hidden' as const } : null) }}
         >
-          {renderHeaderRow(pillMeta, true, layoutMode === 'text')}
+          <div style={{ width: contentWidth, marginInline: 'auto' }}>
+            {renderHeaderRow(pillMeta, true, layoutMode === 'text')}
+          </div>
           {playError && (
             <p role="alert" data-testid="play-error" className="px-2 pb-1 text-center text-[13px] leading-snug" style={{ color: 'var(--reader-danger)' }}>
               {playError}
@@ -8015,11 +8217,16 @@ export default function ReaderScreen({
       >
         <div
           data-mushaf-inner={layoutMode === 'text' ? '1' : undefined}
-          className={`flex min-h-full flex-col justify-start pb-2 ${isContinuous || isOnePage ? 'pt-0' : 'pt-2'} ${layoutMode === 'text' ? '' : 'mx-auto w-full max-w-[520px] overflow-x-clip'}`}
+          className={`flex min-h-full flex-col justify-start pb-2 ${isContinuous || isOnePage ? 'pt-0' : 'pt-2'} ${layoutMode === 'text' ? (isContinuous || isOnePage ? '' : 'overflow-x-clip') : 'mx-auto w-full overflow-x-clip'}`}
           style={
             layoutMode === 'text'
               ? {
                   width: mushafInnerWidth,
+                  // Centre the page column in the full-width <main>
+                  // (auto margins collapse to 0 when zoomed wider
+                  // than the container, so pan reaches both edges;
+                  // on phones inner == container, Fit edge-to-edge).
+                  marginInline: 'auto',
                   // v1.19 bottom clipping: the continuous list ends
                   // with scroll room >= toolbar + banner + safe
                   // area, so the last page's bottom line always
@@ -8030,7 +8237,7 @@ export default function ReaderScreen({
                     ? { paddingBottom: CONTINUOUS_BOTTOM_SCROLL_SPACE }
                     : null),
                 }
-              : undefined
+              : { maxWidth: contentWidth }
           }
         >
           {/* Book: a three-column track [page+1, page, page-1] in a
@@ -8412,7 +8619,7 @@ export default function ReaderScreen({
             itself now passes pointer events through; only its
             interactive children re-enable them. Non-interactive
             children (the toast) stay pass-through. */}
-        <div className="mic-dock-safe pointer-events-none absolute right-3 flex flex-col items-end">
+        <div className="mic-dock-safe pointer-events-none absolute flex flex-col items-end" style={{ right: columnOffset + 12 }}>
           {/* Live waveform + level (Phase 2): real mic data from the
               take's AnalyserNode copy — never an animation. Pause /
               Resume keep the same take; Retry starts again. The banner
@@ -8586,7 +8793,7 @@ export default function ReaderScreen({
                     colouring and starts a fresh take in this tap. */}
                 <button
                   type="button"
-                  onClick={() => void startMic()}
+                  onClick={() => toggleMic()}
                   data-testid="reader-recite-again"
                   className="mt-3 flex min-h-11 w-full items-center justify-center rounded-full bg-[#15803D] text-[15px] font-bold text-white"
                 >
@@ -8775,7 +8982,7 @@ export default function ReaderScreen({
                 disabled={isLiveMicState(micState)}
                 onClick={() => {
                   setTestScore(null);
-                  void startMic();
+                  toggleMic();
                 }}
                 className="h-11 flex-1 rounded-full bg-[#15803D] text-[15px] font-bold text-white disabled:opacity-50"
               >

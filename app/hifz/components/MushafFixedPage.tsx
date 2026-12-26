@@ -951,7 +951,7 @@ function MushafFixedPage(props: MushafFixedPageProps) {
                     e.stopPropagation();
                     if (!wordTapsSuppressed() && tapGuard.ok(e)) onRosetteClick(g.verseKey);
                   }}
-                  className="m-0 inline-flex items-center justify-center border-0 bg-transparent p-0 align-middle"
+                  className="hit-48 m-0 inline-flex items-center justify-center border-0 bg-transparent p-0 align-middle"
                 >
                   {markerNode}
                 </button>
