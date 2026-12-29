@@ -271,6 +271,18 @@ const TOPMOST_PX = 24;
 const NO_HIGHLIGHT: ReadonlySet<string> = new Set();
 const NO_MISTAKES: ReadonlyMap<string, ReaderMistake> = new Map();
 const RESTORE_TOP_PX = 14;
+/* Surah-start landing (2026-12-29 sliver fix): a surah's first-ayah
+ * element includes its heading/Bismillah block, so landing it
+ * RESTORE_TOP_PX below the top leaves a 14px gap showing a sliver
+ * of the previous surah's last line above the heading (seen desktop
+ * + mobile: Al-Kahf/Ya-Sin/Hud). Land surah starts flush (0px):
+ * heading at the very top, no previous line visible. The
+ * TOPMOST_PX line still cuts the heading/first ayah, and the
+ * predecessor's bottom sits at the container top, above the line,
+ * so the tracker still names the new surah. Non-start restores
+ * keep the matched 14px pair above. */
+const landingTopPx = (ayah: string | null | undefined) =>
+  ayah && /:1$/.test(ayah) ? 0 : RESTORE_TOP_PX;
 
 /** Dashboard deep-link intent (2026-12-03): a same-tab sessionStorage
  *  flag that survives the service worker's one-time takeover reload.
@@ -2157,7 +2169,7 @@ export default function ReaderScreen({
       }
       const top = (el as HTMLElement).getBoundingClientRect().top
         - main.getBoundingClientRect().top + main.scrollTop;
-      main.scrollTop = Math.max(0, top - RESTORE_TOP_PX);
+      main.scrollTop = Math.max(0, top - landingTopPx(pending.ayah));
       restoreLandingScrollTopRef.current = main.scrollTop;
       restoreLandedAtRef.current = Date.now();
       restoreLandedSeqRef.current += 1;
@@ -2293,7 +2305,7 @@ export default function ReaderScreen({
           (el as HTMLElement).getBoundingClientRect().top -
           mainEl.getBoundingClientRect().top +
           mainEl.scrollTop;
-        const desired = Math.max(0, top - RESTORE_TOP_PX);
+        const desired = Math.max(0, top - landingTopPx(pending.ayah));
         // The list is still a single page at restore time, so the
         // scroll clamps at scrollHeight - clientHeight — an ayah in
         // the lower half of the page can never become topmost (its

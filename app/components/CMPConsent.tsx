@@ -1,6 +1,7 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { usePathname } from 'next/navigation';
 import { useT } from '../hifz/lib/i18n';
 import { isCapacitorApp } from '../hifz/lib/mic-state';
 
@@ -35,7 +36,35 @@ const LEGACY_CONSENT_KEY = 'ads_consent';
 
 export default function CMPConsent() {
   const t = useT();
+  const pathname = usePathname();
+  const countedPathRef = useRef<string | null>(null);
   const [showBanner, setShowBanner] = useState(false);
+
+  // Visitor counting (2026-12-29 stability plan): GA was loaded once
+  // with the first page_path only, so every in-app (SPA) navigation
+  // after that was invisible and traffic source could not be read.
+  // Count each route change as a page_view — only after consent has
+  // loaded GA (gtagLoaded), never before, never in the packaged app.
+  // Privacy-safe: anonymised IP, no Google Signals/ad personalisation
+  // from analytics, no audio, no identity, no query strings (paths
+  // only, so surah/ayah params and tokens never leave the device).
+  useEffect(() => {
+    if (!pathname || isCapacitorApp()) return;
+    const w = window as any;
+    if (!w.gtagLoaded || typeof w.gtag !== 'function') return;
+    if (countedPathRef.current === pathname) return;
+    if (countedPathRef.current === null) {
+      // First route was already counted by the GA config call.
+      countedPathRef.current = pathname;
+      return;
+    }
+    countedPathRef.current = pathname;
+    w.gtag('event', 'page_view', {
+      page_path: pathname,
+      page_location: window.location.origin + pathname,
+      page_referrer: document.referrer || undefined,
+    });
+  }, [pathname]);
 
   useEffect(() => {
     // Packaged app: never show the website cookie banner and never
@@ -111,9 +140,12 @@ export default function CMPConsent() {
     document.head.appendChild(s);
 
     const inline = document.createElement('script');
-    inline.innerHTML = `window.dataLayer = window.dataLayer || []; function gtag(){dataLayer.push(arguments);} gtag('js', new Date()); gtag('config','${GA_MEASUREMENT_ID}',{page_path: location.pathname, transport_type:'beacon'});`;
+    inline.innerHTML = `window.dataLayer = window.dataLayer || []; function gtag(){dataLayer.push(arguments);} gtag('js', new Date()); gtag('config','${GA_MEASUREMENT_ID}',{page_path: location.pathname, page_referrer: document.referrer || undefined, transport_type:'beacon', anonymize_ip:true, allow_google_signals:false, allow_ad_personalization_signals:false});`;
     document.head.appendChild(inline);
     (window as any).gtagLoaded = true;
+    // The config call counts this route; SPA changes after it are
+    // counted by the pathname effect above.
+    countedPathRef.current = window.location.pathname;
   }
 
   if (!showBanner) return null;
