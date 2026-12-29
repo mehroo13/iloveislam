@@ -34,12 +34,13 @@ export async function GET() {
   // Last-change dates per page type (see the rule above; git log
   // 2026-12-25, including this round's template changes).
   const LASTMOD = {
-    home: '2026-12-23', // app/page.tsx (v2.0 website sync)
+    home: '2026-12-25', // app/page.tsx (SEO round; was stamped 23rd)
     hub: '2026-12-25', // app/hifz/page.tsx metadata
     surah: '2026-12-25', // app/hifz/[slug]/page.tsx SSR verses
     ayah: '2026-12-25', // app/hifz/[slug]/[ref]/page.tsx on-demand SSR
-    juz: '2026-12-25', // app/hifz/juz/[n]/page.tsx + juz-amma metadata
-    mushafLanding: '2026-12-19', // app/hifz/mushaf/page.tsx
+    juz: '2026-12-25', // app/hifz/juz/[n]/page.tsx metadata
+    juzAmma: '2026-12-26', // app/hifz/juz-amma/page.tsx (v6.2)
+    mushafLanding: '2026-12-29', // app/hifz/mushaf/page.tsx og:image fix
     guides: '2026-12-25', // app/guides/* (footer links + index card)
     trust: '2026-12-25', // app/{about,contact,privacy,terms} + TrustShell
     plans: '2026-12-25', // app/hifz/plans/page.tsx metadata
@@ -59,7 +60,7 @@ export async function GET() {
     // Hifz hub
     { loc: '/hifz', lastmod: LASTMOD.hub },
     { loc: '/features', lastmod: '2026-12-25' },
-    { loc: '/hifz/juz-amma', lastmod: LASTMOD.juz },
+    { loc: '/hifz/juz-amma', lastmod: LASTMOD.juzAmma },
     { loc: '/hifz/plans', lastmod: LASTMOD.plans },
     { loc: '/hifz/ayat-al-kursi', lastmod: LASTMOD.ayatAlKursi },
     // Group challenges (spec §15.9) — low priority.

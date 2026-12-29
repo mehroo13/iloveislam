@@ -61,6 +61,17 @@ test('indexable pages carry their own OG/Twitter, not the homepage card', () => 
   }
 });
 
+test('mushaf landing carries og:image + own twitter card (sitewalk 2026-12-29)', () => {
+  const m = read('app/hifz/mushaf/page.tsx');
+  assert.ok(m.includes("url: '/optimized/og-image.webp'"), 'mushaf og:image missing');
+  assert.ok(m.includes("card: 'summary_large_image'"), 'mushaf twitter card missing');
+});
+
+test('hub juz list links Juz 30 direct, not via the /hifz/juz/30 redirect', () => {
+  const s = read('app/hifz/components/SurahList.tsx');
+  assert.ok(s.includes("j.n === 30 ? '/hifz/juz-amma'"), 'juz 30 direct link missing');
+});
+
 test('no meta keywords, no og-image preload, no fake hreflang', () => {
   const layout = read('app/layout.tsx');
   assert.ok(!layout.includes('keywords:'), 'meta keywords must stay out');

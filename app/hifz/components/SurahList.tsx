@@ -318,7 +318,10 @@ export default function SurahList({ variant = 'full' }: { variant?: 'full' | 'dr
             const first = getSurahById(j.segments[0]?.surahId ?? 1);
             return (
               <li key={j.n}>
-                <Link href={`/hifz/juz/${j.n}`} className="flex min-w-0 items-center gap-3 px-4 py-3 hover:bg-[#F3F4F6]">
+                {/* Juz 30's canonical URL is /hifz/juz-amma; linking
+                    /hifz/juz/30 would send crawlers (and taps) through
+                    a 308 redirect hop (sitewalk 2026-12-29). */}
+                <Link href={j.n === 30 ? '/hifz/juz-amma' : `/hifz/juz/${j.n}`} className="flex min-w-0 items-center gap-3 px-4 py-3 hover:bg-[#F3F4F6]">
                   <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#E4FFF2] text-xs font-bold text-[#15803D]">
                     {j.n}
                   </span>

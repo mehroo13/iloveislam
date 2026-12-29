@@ -18,6 +18,24 @@ export const metadata: Metadata = {
     url: 'https://www.iloveislam.life/hifz/mushaf',
     siteName: 'I Love Islam',
     type: 'website',
+    // Sitewalk 2026-12-29: this was the only indexable page with no
+    // og:image (its hand-written openGraph block replaced the layout
+    // card), and its Twitter card fell back to the homepage's.
+    images: [
+      {
+        url: '/optimized/og-image.webp',
+        width: 1200,
+        height: 630,
+        alt: 'Mushaf Reader — Read the Quran Continuously | I Love Islam',
+      },
+    ],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: 'Mushaf Reader — Read the Quran Continuously | I Love Islam',
+    description:
+      'Your chosen Mushaf edition in one continuous reader, or one page at a time.',
+    images: ['/optimized/og-image.webp'],
   },
 };
 
