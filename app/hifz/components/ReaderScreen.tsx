@@ -43,6 +43,10 @@ import {
   surahsOnMushafPageForEdition,
 } from '../lib/mushaf-surah-pages';
 import { JUZ_PAGES } from '../juz';
+import {
+  chromiumSyncCompensation,
+  prependHoldDecision,
+} from '../lib/scroll-prepend';
 import type { ReaderPageData } from '../lib/reader-page';
 import ReaderPage from './ReaderPage';
 import type { SettingsScreenId } from './ReaderSettings';
@@ -1378,6 +1382,23 @@ export default function ReaderScreen({
   } | null>(null);
   const prependSamplerRafRef = useRef(0);
   const compensationTimerRef = useRef<number | null>(null);
+  /* Held upward insertion (2026-12-29 wobble fix, see
+   * lib/scroll-prepend): on non-Chromium engines the previous
+   * page is fetched immediately but only INSERTED once the
+   * scroll settles (or a 3s no-progress deadline passes), so the deferred
+   * compensation never lets the reading text jump a page height
+   * and snap back. Token identity invalidates a hold superseded
+   * by a jump/edition switch. */
+  const heldPrependRef = useRef<{ target: number } | null>(null);
+  const heldPrependTimerRef = useRef<number | null>(null);
+  const syncCompensationRef = useRef<boolean | null>(null);
+  const syncCompensation = () => {
+    if (syncCompensationRef.current === null)
+      syncCompensationRef.current = chromiumSyncCompensation(
+        typeof navigator !== 'undefined' ? navigator.userAgent : '',
+      );
+    return syncCompensationRef.current;
+  };
   const stopPrependSampler = () => {
     if (prependSamplerRafRef.current) {
       cancelAnimationFrame(prependSamplerRafRef.current);
@@ -1430,6 +1451,11 @@ export default function ReaderScreen({
       window.clearTimeout(compensationTimerRef.current);
       compensationTimerRef.current = null;
     }
+    if (heldPrependTimerRef.current !== null) {
+      window.clearTimeout(heldPrependTimerRef.current);
+      heldPrependTimerRef.current = null;
+    }
+    heldPrependRef.current = null;
     pendingPrependRef.current = null;
     prependAnchorRef.current = null;
     prependScrollTopAtArmRef.current = null;
@@ -1458,6 +1484,27 @@ export default function ReaderScreen({
       max,
     );
     mainEl.scrollTo({ top: target, behavior: 'instant' });
+    if (syncCompensation()) {
+      /* Chromium applies the write synchronously: verify in the
+       * same frame, before paint and before the user's next
+       * scroll movement can contaminate the read-back (a
+       * next-frame check would mistake fast upward momentum for
+       * a dropped write and re-apply the delta — a second jump).
+       * A shortfall retries only the exact remainder, settled. */
+      const now = mainEl.scrollTop;
+      if (Math.abs(now - target) <= 2 || now >= max - 1) {
+        clearPrependState();
+        return;
+      }
+      if (pending.writesLeft > 0) {
+        pending.writesLeft -= 1;
+        pending.delta = target - now;
+        scheduleCompensationAttempt();
+      } else {
+        clearPrependState();
+      }
+      return;
+    }
     requestAnimationFrame(() => {
       const el = containerRef.current;
       const still = pendingCompensationRef.current;
@@ -7148,50 +7195,121 @@ export default function ReaderScreen({
           });
       } else if (target === range.start - 1 && target >= 1) {
         textExtendingRef.current = true;
-        pendingPrependRef.current = mainEl.scrollHeight;
-        /* Capture scrollTop at arm time (2026-11-29 WebKit
-         * follow-up): the compensation subtracts movement the
-         * browser already applied (see the compensation effect). */
-        prependScrollTopAtArmRef.current = mainEl.scrollTop;
-        /* Prepend sampler baseline (2026-11-29 first-touch fix):
-         * the sampler keeps a ≤ 1-frame-old live scrollTop while
-         * the prepend is pending, so the compensation effect can
-         * tell browser-applied movement apart from the user's own
-         * scrolling (scroll events cannot — iOS defers them during
-         * momentum). */
-        prependSampledScrollTopRef.current = mainEl.scrollTop;
-        prependBrowserAppliedRef.current = null;
-        prependLastMoveAtRef.current = Date.now();
-        startPrependSampler();
-        /* Capture the compensation anchor (2026-11-29): the topmost
-         * ayah now, with its document offset. The compensation
-         * measures how far this element moved, so only height
-         * added above the viewport is compensated for. */
-        const anchorEl = topmostAyahIn(mainEl, visibleAnchors());
-        prependAnchorRef.current =
-          anchorEl && typeof anchorEl.dataset.verseKey === 'string'
-            ? {
-                key: anchorEl.dataset.verseKey,
-                top:
-                  anchorEl.getBoundingClientRect().top -
-                  mainEl.getBoundingClientRect().top +
-                  mainEl.scrollTop,
-              }
-            : null;
-        textRangeRef.current = { start: target, end: range.end };
-        setTextRange(textRangeRef.current);
-        fetchPage(target)
-          .catch(() => {
-            /* The prepended page never arrived: release the
-             * compensation baseline, or the guard above would block
-             * every further extension for the rest of the session
-             * (the ref is otherwise only cleared when a prepend
-             * actually lands). */
-            clearPrependState();
-          })
-          .finally(() => {
+        /* Insert the previous page above the viewport, arming the
+         * compensation baseline at INSERTION time (not fetch time)
+         * so every measurement describes the commit that moves
+         * the text. */
+        const insertPrepend = (settledInsert = false) => {
+          const cur = textRangeRef.current;
+          if (!cur || target !== cur.start - 1) {
             textExtendingRef.current = false;
-          });
+            return;
+          }
+          pendingPrependRef.current = mainEl.scrollHeight;
+          prependScrollTopAtArmRef.current = mainEl.scrollTop;
+          prependSampledScrollTopRef.current = mainEl.scrollTop;
+          prependBrowserAppliedRef.current = null;
+          /* Held insertion already waited for a still viewport:
+           * stamp last-move in the past so compensation writes in
+           * the insertion commit, not 150ms later (that gap was
+           * the visible jump-then-snap). */
+          prependLastMoveAtRef.current = settledInsert
+            ? Date.now() - 1000
+            : Date.now();
+          startPrependSampler();
+          const anchorEl = topmostAyahIn(mainEl, visibleAnchors());
+          prependAnchorRef.current =
+            anchorEl && typeof anchorEl.dataset.verseKey === 'string'
+              ? {
+                  key: anchorEl.dataset.verseKey,
+                  top:
+                    anchorEl.getBoundingClientRect().top -
+                    mainEl.getBoundingClientRect().top +
+                    mainEl.scrollTop,
+                }
+              : null;
+          textRangeRef.current = { start: target, end: cur.end };
+          setTextRange(textRangeRef.current);
+        };
+        if (syncCompensation()) {
+          /* Chromium compensates synchronously before paint:
+           * immediate insertion, exactly the pre-V6 behaviour. */
+          insertPrepend();
+          fetchPage(target)
+            .catch(() => {
+              /* Page never arrived: release the baseline, or the
+               * guard would block every further extension. */
+              clearPrependState();
+            })
+            .finally(() => {
+              textExtendingRef.current = false;
+            });
+        } else {
+          /* WebKit/Safari/Firefox (2026-12-29 wobble fix): fetch
+           * now, insert once the scroll settles so insertion +
+           * compensation land in the same quiet window and the
+           * reading text never jumps. Hard 3s no-progress deadline and
+           * cancel-on-scroll-down release the guard — the
+           * reverted V6.2 hold had neither and wedged loading. */
+          const token = { target };
+          heldPrependRef.current = token;
+          let fetched = false;
+          let fetchFailed = false;
+          let armedAt = Date.now();
+          let lastTop = mainEl.scrollTop;
+          let lastMoveAt = armedAt;
+          fetchPage(target).then(
+            () => { fetched = true; },
+            () => { fetchFailed = true; },
+          );
+          const poll = () => {
+            if (heldPrependRef.current !== token) return;
+            heldPrependTimerRef.current = null;
+            if (fetchFailed) {
+              heldPrependRef.current = null;
+              textExtendingRef.current = false;
+              return;
+            }
+            const now = Date.now();
+            if (Math.abs(mainEl.scrollTop - lastTop) > 0.5) {
+              /* Still travelling up: the hold is doing its job,
+               * so the deadline runs from last upward progress,
+               * not from arming — a long continuous drag/fling
+               * must not force a mid-gesture insertion. */
+              if (mainEl.scrollTop < lastTop - 0.5) armedAt = now;
+              lastTop = mainEl.scrollTop;
+              lastMoveAt = now;
+            }
+            const settled =
+              !touchActiveRef.current &&
+              now - lastTouchEndRef.current >= 150 &&
+              now - lastMoveAt >= 150;
+            const decision = prependHoldDecision({
+              settled,
+              fetched,
+              scrollTop: mainEl.scrollTop,
+              cancelAbovePx: 800,
+              elapsedMs: now - armedAt,
+              deadlineMs: 3000,
+              touchActive: touchActiveRef.current,
+              msSinceTouchEnd: now - lastTouchEndRef.current,
+            });
+            if (decision === 'cancel') {
+              heldPrependRef.current = null;
+              textExtendingRef.current = false;
+              requestAnimationFrame(() => scrollCheckRef.current?.());
+              return;
+            }
+            if (decision === 'insert') {
+              heldPrependRef.current = null;
+              insertPrepend(settled);
+              textExtendingRef.current = false;
+              return;
+            }
+            heldPrependTimerRef.current = window.setTimeout(poll, 80);
+          };
+          heldPrependTimerRef.current = window.setTimeout(poll, 80);
+        }
       }
     };
     const check = () => {
@@ -7536,7 +7654,14 @@ export default function ReaderScreen({
      * the watcher already owns the write, so do not re-arm it. */
     if (pendingCompensationRef.current) return;
     pendingCompensationRef.current = { delta, waitsLeft: 30, writesLeft: 3 };
-    if (isCompensationSettled()) attemptCompensationWrite();
+    /* Chromium: write now, in this layout effect before paint,
+     * even mid-gesture — deferring it was the upward wobble
+     * (inserted page pushes text down ~616px, snap back on
+     * settle). Other engines insert only once settled (held
+     * insertion in extend), so this branch is already quiet
+     * there; the deadline path still defers as before. */
+    if (syncCompensation() || isCompensationSettled())
+      attemptCompensationWrite();
     else scheduleCompensationAttempt();
   }, [textPages]);
 

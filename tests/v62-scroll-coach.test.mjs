@@ -85,10 +85,15 @@ test('filterCoachResult: context-only take is unclear for the practised ayah', (
   assert.equal(out.unclear, true);
 });
 
-test('reader wiring: pre-V6 scroll restored, no held insertion', () => {
+test('reader wiring: pre-V6 scroll restored, wobble hold has deadline', () => {
   const src = read('app/hifz/components/ReaderScreen.tsx');
   assert.match(src, /mainEl\.scrollTop > 0 && mainEl\.scrollTop < 400/);
-  assert.doesNotMatch(src, /prependInsertDecision|upwardPrependAllowed|scroll-prepend/);
+  // 2026-12-29: upward wobble fix reintroduces a held insertion
+  // ONLY on non-Chromium engines, with the deadline + cancel the
+  // reverted V6.2 hold lacked (see scroll-prepend-wobble.test).
+  assert.doesNotMatch(src, /prependInsertDecision|upwardPrependAllowed/);
+  assert.match(src, /prependHoldDecision\(/);
+  assert.match(src, /deadlineMs: 3000/);
   assert.doesNotMatch(src, /const upwardThreshold/);
   const cache = read('app/hifz/lib/reader-page-cache.ts');
   assert.doesNotMatch(cache, /cache-first for validated hits/);
