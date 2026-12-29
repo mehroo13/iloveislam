@@ -9,6 +9,7 @@
 import type { Metadata } from 'next';
 import { Onboarding, ThemeApplier } from './components/AppShell';
 import SyncWatcher from './components/SyncWatcher';
+import ReaderFontPreloads from '../components/ReaderFontPreloads';
 
 export const metadata: Metadata = {
   metadataBase: new URL('https://www.iloveislam.life'),
@@ -24,6 +25,7 @@ const PREFS_SCRIPT = `(function(){try{var s=JSON.parse(localStorage.getItem('ili
 export default function HifzLayout({ children }: { children: React.ReactNode }) {
   return (
     <div className="min-h-screen text-[#1C2420]" style={{ background: 'var(--page-grad)' }}>
+      <ReaderFontPreloads />
       <script dangerouslySetInnerHTML={{ __html: PREFS_SCRIPT }} />
       <ThemeApplier />
       <SyncWatcher />

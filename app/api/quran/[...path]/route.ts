@@ -31,7 +31,10 @@ const ALLOWED_PATH = /^(?:verses\/(?:by_chapter\/\d+|by_juz\/\d+|by_page\/\d+|by
 const TIMEOUT_MS = 7000;
 const MAX_ATTEMPTS = 3;
 const STATIC_REVALIDATE = 86400; // Quran text, chapters, tafsir never change
-const CACHE_CONTROL = `public, s-maxage=${STATIC_REVALIDATE}, stale-while-revalidate=${STATIC_REVALIDATE}, stale-if-error=${STATIC_REVALIDATE}`;
+// max-age (browser) added 2026-12-29 speed audit: s-maxage alone
+// left browsers revalidating every Quran text fetch. 3600 matches
+// the reader-page route; CDN keeps the day-long s-maxage.
+const CACHE_CONTROL = `public, max-age=3600, s-maxage=${STATIC_REVALIDATE}, stale-while-revalidate=${STATIC_REVALIDATE}, stale-if-error=${STATIC_REVALIDATE}`;
 const STALE_CACHE_CONTROL = 'public, s-maxage=300, stale-while-revalidate=86400, stale-if-error=86400';
 
 /* Last-good responses per warm instance. Bounded; oldest evicted first. */

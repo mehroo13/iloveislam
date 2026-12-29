@@ -5,6 +5,7 @@
 
 import type { Metadata } from 'next';
 import OpeningScreen from './components/OpeningScreen';
+import ReaderFontPreloads from './components/ReaderFontPreloads';
 import ReaderScreen from './hifz/components/ReaderScreen';
 import { fetchReaderPage } from './hifz/lib/reader-page';
 
@@ -72,6 +73,7 @@ export default async function HomePage() {
           component owns show/hide (v1.11's external opening.js never
           re-ran on soft navigation back home, so the screen stuck);
           see app/components/OpeningScreen.tsx. */}
+      <ReaderFontPreloads />
       <OpeningScreen />
       <script
         type="application/ld+json"

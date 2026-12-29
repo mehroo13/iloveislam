@@ -85,16 +85,11 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         {/* No og-image preload (SEO/perf 2026-12-25): it is the social
             card image, never rendered on the page, yet the preload
             fetched it on every route. */}
-        {/* Preload the two Arabic text fonts (2026-11-29 WebKit
-            follow-up, item e): Scheherazade New renders the
-            Indo-Pak text, Amiri the Madani (Uthmani) text — both
-            are font-display: swap, so on a cold cache the fallback
-            serif paints first and the swap shifts line heights.
-            crossorigin is required: @font-face fetches are CORS,
-            and without it the preload is ignored and the font is
-            fetched twice. */}
-        <link rel="preload" href="/fonts/scheherazade-new-arabic-400.woff2?v=20261220" as="font" type="font/woff2" crossOrigin="anonymous" />
-        <link rel="preload" href="/fonts/amiri-arabic-400.woff2" as="font" type="font/woff2" crossOrigin="anonymous" />
+        {/* Arabic font preloads live on reader routes only
+            (app/components/ReaderFontPreloads.tsx, speed audit
+            2026-12-29): in the root layout they cost every route
+            ~480 KB before first paint, including Features/guides
+            which render no Mushaf text. */}
 
         {/* Runs before first paint: apply the saved theme + language straight
             from localStorage so a returning user never flashes the light LTR
@@ -131,9 +126,6 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
         <meta name="apple-mobile-web-app-title" content="I Love Islam" />
-        <link rel="preload" href="/fonts/uthmanic-hafs.woff2?v=20261220" as="font" type="font/woff2" crossOrigin="anonymous" />
-        <link rel="preload" href="/fonts/indopak-nastaleeq.woff2?v=20261220" as="font" type="font/woff2" crossOrigin="anonymous" />
-        <link rel="preload" href="/fonts/sura-names.woff2?v=20261220" as="font" type="font/woff2" crossOrigin="anonymous" />
         <meta name="mobile-web-app-capable" content="yes" />
 
         {/* No hreflang links: single-language URLs (see metadata above). */}

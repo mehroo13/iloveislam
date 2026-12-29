@@ -137,6 +137,35 @@ const nextConfig: NextConfig = {
         ],
       },
       {
+        // Speed audit 2026-12-29: public/ assets were served
+        // max-age=0, must-revalidate, so every repeat visit
+        // revalidated every font (5 preloads, ~480 KB) and the
+        // 2.3 MB Silero VAD model. Fonts and the pinned VAD model
+        // change only with a new filename/version query, so 30
+        // days fresh + long stale-while-revalidate is safe (a
+        // replaced file still refreshes in the background, never
+        // immutable-stale). Website only: headers() does not run
+        // in the Capacitor static export, Android untouched.
+        source: '/fonts/:all*',
+        headers: [
+          { key: 'Cache-Control', value: 'public, max-age=2592000, stale-while-revalidate=31536000' },
+        ],
+      },
+      {
+        source: '/vad/:all*',
+        headers: [
+          { key: 'Cache-Control', value: 'public, max-age=2592000, stale-while-revalidate=31536000' },
+        ],
+      },
+      {
+        // Similar-verses dataset (1.7 MB): rebuilt only when the
+        // canonical text tooling reruns; a week fresh is safe.
+        source: '/mutashabihat.json',
+        headers: [
+          { key: 'Cache-Control', value: 'public, max-age=604800, stale-while-revalidate=2592000' },
+        ],
+      },
+      {
         // Security and SEO headers for all pages
         source: '/(.*)',
         headers: [

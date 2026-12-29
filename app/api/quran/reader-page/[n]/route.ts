@@ -25,7 +25,18 @@ export async function GET(req: Request, ctx: { params: Promise<{ n: string }> })
   }
   try {
     const data = await fetchReaderPage(page, edition.id);
-    return NextResponse.json(data);
+    // Speed audit 2026-12-29: this scroll-path response had no
+    // Cache-Control, so Vercel MISSed and browsers revalidated
+    // every ~60 KB page fetch. Quran page data never changes;
+    // max-age matches the route revalidate (3600) so a server
+    // data correction still lands within the hour, while the CDN
+    // may serve stale for a week revalidating in background.
+    return NextResponse.json(data, {
+      headers: {
+        'Cache-Control':
+          'public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800, stale-if-error=604800',
+      },
+    });
   } catch (e) {
     return NextResponse.json(
       { error: e instanceof Error ? e.message : 'reader page failed' },

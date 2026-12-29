@@ -3906,10 +3906,33 @@ export default function ReaderScreen({
      * warm. A tap landing before the warm finishes joins the same
      * load, keeps the 30 s in-tap buffer and the staged preparing
      * toast, and adopts the warm's AbortController so Cancel/Back
-     * still work. The small JS module warms at mount as before so
-     * the tap can prepare the microphone inside the gesture. */
-    void warmWebModule();
+     * still work. The JS module warm is deferred to the same idle
+     * slot (speed audit 2026-12-29): @tilawa/core/web bundles
+     * onnxruntime-web (~288 KB brotli, ~1.1 MB to parse), so
+     * warming at mount competed with first paint, landing and
+     * scroll on slow connections for a mic most readers have not
+     * tapped yet. A tap before the idle warm still works exactly
+     * as a tap that beat the old mount warm did: startMic awaits
+     * warmWebModule() then prepares (see startMic). */
     let lastInteractionAt = 0;
+    const cancelModuleWarm = scheduleIdleWarm(
+      () => { void warmWebModule(); },
+      {
+        now: () => performance.now(),
+        setTimeout: (cb, ms) => window.setTimeout(cb, ms),
+        clearTimeout: (id) => window.clearTimeout(id),
+        requestIdleCallback:
+          typeof window.requestIdleCallback === 'function'
+            ? (cb, opts) => window.requestIdleCallback(cb, opts)
+            : undefined,
+        cancelIdleCallback:
+          typeof window.cancelIdleCallback === 'function'
+            ? (id) => window.cancelIdleCallback(id)
+            : undefined,
+        isHidden: () => document.hidden,
+        lastInteractionAt: () => lastInteractionAt,
+      },
+    );
     const markInteraction = () => {
       lastInteractionAt = performance.now();
     };
@@ -3966,6 +3989,7 @@ export default function ReaderScreen({
     );
     return () => {
       cancel();
+      cancelModuleWarm();
       for (const ev of events) window.removeEventListener(ev, markInteraction, { capture: true });
       window.removeEventListener('scroll', markInteraction, { capture: true });
     };
